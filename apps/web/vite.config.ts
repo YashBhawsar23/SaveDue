@@ -25,25 +25,33 @@ function resolveProxyTarget(env: Record<string, string | undefined>): string {
   return `http://${formattedHost}:${port}`;
 }
 
-export default defineConfig(({ mode }) => {
-  // Load root `.env` values while letting explicit process.env variables win.
-  // Only `VITE_*` variables are ever exposed to browser bundles by Vite.
-  const fileEnv = loadEnv(mode, repoRoot, "");
-  const effectiveEnv: Record<string, string | undefined> = {
-    ...fileEnv,
-    API_HOST: process.env.API_HOST || fileEnv.API_HOST,
-    API_PORT: process.env.API_PORT || fileEnv.API_PORT,
-  };
+export default defineConfig(({ command, mode }) => {
+  // Only load root API_HOST/API_PORT for the dev proxy (`serve`).
+  // Skipping loadEnv("", ...) during `build` prevents `.env`'s `NODE_ENV=development`
+  // from switching React into development mode inside production bundles.
+  let proxyTarget = "http://127.0.0.1:3001";
+  if (command === "serve") {
+    const fileEnv = loadEnv(mode, repoRoot, "API_");
+    proxyTarget = resolveProxyTarget({
+      API_HOST: process.env.API_HOST || fileEnv.API_HOST,
+      API_PORT: process.env.API_PORT || fileEnv.API_PORT,
+    });
+  }
 
   return {
     envDir: repoRoot,
+    // Ensure root `.env` containing `NODE_ENV=development` never forces React's
+    // development runtime into `vite build` production bundles.
+    ...(command === "build"
+      ? { define: { "process.env.NODE_ENV": JSON.stringify("production") } }
+      : {}),
     plugins: [react(), tailwindcss()],
     server: {
       host: "127.0.0.1",
       port: 5173,
       proxy: {
         "/api": {
-          target: resolveProxyTarget(effectiveEnv),
+          target: proxyTarget,
           changeOrigin: true,
           rewrite: (p) => p.replace(/^\/api/, ""),
         },

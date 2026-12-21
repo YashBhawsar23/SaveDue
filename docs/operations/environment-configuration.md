@@ -4,19 +4,42 @@
 
 All variables are documented in [`.env.example`](../../.env.example). Every Stage 01 variable has a safe local default so the foundation runs without requiring a `.env` file or external credentials.
 
-| Variable            | Scope            | Required | Default       | Purpose                                                                                                              |
-| ------------------- | ---------------- | -------- | ------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `NODE_ENV`          | API, Worker      | No       | `development` | Runtime mode: `development`, `test`, or `production`. Controls error detail sanitisation.                            |
-| `LOG_LEVEL`         | API, Worker      | No       | `info`        | Structured log verbosity (`fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent`).                             |
-| `API_HOST`          | API (private)    | No       | `127.0.0.1`   | Network interface to bind. Defaults to loopback for safe local dev.                                                  |
-| `API_PORT`          | API (private)    | No       | `3001`        | TCP port (`1`–`65535`).                                                                                              |
-| `WORKER_MODE`       | Worker (private) | No       | `smoke`       | Stage 01 supports `smoke` only (bounded lifecycle check; no job queue).                                              |
-| `VITE_API_BASE_URL` | Web (public)     | No       | `""`          | Optional origin prefix for API calls when not using the Vite dev proxy. **Never put secrets in `VITE_*` variables.** |
+| Variable                                   | Scope               | Required | Default                           | Purpose                                                                                                              |
+| ------------------------------------------ | ------------------- | -------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                                 | API, Worker         | No       | `development`                     | Runtime mode: `development`, `test`, or `production`. Controls error detail sanitisation.                            |
+| `LOG_LEVEL`                                | API, Worker         | No       | `info`                            | Structured log verbosity (`fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent`).                             |
+| `API_HOST`                                 | API (private)       | No       | `127.0.0.1`                       | Network interface to bind. Defaults to loopback for safe local dev.                                                  |
+| `API_PORT`                                 | API (private)       | No       | `3001`                            | TCP port (`1`–`65535`).                                                                                              |
+| `WORKER_MODE`                              | Worker (private)    | No       | `smoke`                           | Stage 01 supports `smoke` only (bounded lifecycle check; no job queue).                                              |
+| `API_DOCS_ENABLED`                         | API (private)       | No       | `true` (dev/test), `false` (prod) | Controls `/openapi.json` and `/docs` Swagger UI availability.                                                        |
+| `DATABASE_URL`                             | API (private)       | Prod     | Unset (dev)                       | Least-privilege runtime role URL (`saved_resources_app`).                                                            |
+| `DATABASE_MIGRATION_URL`                   | Scripts (private)   | Migrate  | Unset                             | Least-privilege migration role URL (`saved_resources_migrator`).                                                     |
+| `DATABASE_TEST_URL`                        | Tests (private)     | Int test | Unset                             | Isolated `*_test` database URL (never falls back to `DATABASE_URL`).                                                 |
+| `DATABASE_TEST_MIGRATION_URL`              | Tests (private)     | Int test | Unset                             | Optional migration URL targeting the isolated `*_test` database.                                                     |
+| `ADMIN_DATABASE_URL`                       | Bootstrap (private) | Setup    | Unset                             | Used **only** by `npm run db:bootstrap-roles`.                                                                       |
+| `MIGRATOR_DB_PASSWORD` / `APP_DB_PASSWORD` | Bootstrap (private) | Setup    | Unset                             | Distinct random role passwords for bootstrap.                                                                        |
+| `DATABASE_POOL_MAX`                        | API/DB (private)    | No       | `10`                              | Pool max connections (`1`–`50`).                                                                                     |
+| `DATABASE_CONNECT_TIMEOUT_MS`              | API/DB (private)    | No       | `5000`                            | Connection acquisition timeout (`500`–`30000`).                                                                      |
+| `DATABASE_QUERY_TIMEOUT_MS`                | API/DB (private)    | No       | `5000`                            | Query/statement timeout (`500`–`60000`).                                                                             |
+| `DATABASE_IDLE_TIMEOUT_MS`                 | API/DB (private)    | No       | `30000`                           | Idle client eviction (`1000`–`300000`).                                                                              |
+| `DATABASE_READINESS_TIMEOUT_MS`            | API/DB (private)    | No       | `2000`                            | Bounded `/ready` check timeout (`250`–`10000`).                                                                      |
+| `VITE_API_BASE_URL`                        | Web (public)        | No       | `""`                              | Optional origin prefix for API calls when not using the Vite dev proxy. **Never put secrets in `VITE_*` variables.** |
 
-## 2. Loading Precedence & Validation Behaviour
+## 2. Scoped Environment Files & Precedence (Updated Stage 02-R)
 
-1. **Explicit process environment variables** (`process.env`) — highest precedence; never overwritten by `.env`.
-2. **Optional root `.env` file** — loaded automatically by `apps/api`, `apps/worker`, and `scripts/dev.mjs` via Node's native `process.loadEnvFile` (`@saved-resources/shared/env`), and by `apps/web/vite.config.ts` via Vite's `loadEnv(..., repoRoot, "")` with `envDir: repoRoot`. Missing `.env` files are ignored cleanly.
+Credentials are isolated into separate gitignored files loaded via Node's native `util.parseEnv` (`@saved-resources/shared/env`):
+
+| File           | Tracked Template       | Loaded By                                                            | Contents                                                                                                            |
+| -------------- | ---------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `.env`         | `.env.example`         | `apps/api` (dev only), `apps/worker` (dev only), `scripts/dev.mjs`   | Runtime settings & `DATABASE_URL` (`saved_resources_app`) ONLY. Never auto-loaded in `NODE_ENV=production`.         |
+| `.env.admin`   | `.env.admin.example`   | `scripts/db-bootstrap-roles.mjs` ONLY                                | `LOCAL_PG_PORT`, `ADMIN_DATABASE_URL`, and 4 distinct role bootstrap passwords.                                     |
+| `.env.migrate` | `.env.migrate.example` | `npm run db:migrate`, `db:status`, `db:rollback` ONLY                | `DATABASE_MIGRATION_URL` (`saved_resources_migrator`).                                                              |
+| `.env.test`    | `.env.test.example`    | `npm run test:integration`, `db:migrate:test`, `db:status:test` ONLY | `DATABASE_TEST_URL` (`saved_resources_test_app`) & `DATABASE_TEST_MIGRATION_URL` (`saved_resources_test_migrator`). |
+
+Precedence:
+
+1. **Explicit process environment variables** (`process.env`) — highest precedence; never overwritten.
+2. **Scoped env file** (when present; missing optional files are ignored cleanly).
 3. **Safe Zod defaults** — lowest precedence.
 
 - `apps/api/src/config.ts` and `apps/worker/src/config.ts` validate `process.env` once at startup using Zod.

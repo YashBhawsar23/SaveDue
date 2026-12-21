@@ -1,13 +1,13 @@
 # Development Roadmap
 
-> **Governance Rule:** This project follows a strict **stage-gated development lifecycle**. Only **Stage 01** is authorised for implementation in this cycle. No subsequent stage may be marked complete or started without explicit review and approval.
+> **Governance Rule:** This project follows a strict **stage-gated development lifecycle**. Stage 01 is approved (`95c2ac6`). Only **Stage 02** is currently authorised for implementation; no subsequent stage may be marked complete or started without explicit review and approval.
 
 ## Stage Summary
 
 | Stage | Title                                                     | Status                                       |
 | ----- | --------------------------------------------------------- | -------------------------------------------- |
-| 01    | Product Planning, Architecture and Engineering Foundation | **Implemented — Pending Independent Review** |
-| 02    | Backend Foundation and Database Infrastructure            | Not started                                  |
+| 01    | Product Planning, Architecture and Engineering Foundation | **Approved (`95c2ac6`)**                     |
+| 02    | Backend Foundation and Database Infrastructure            | **Implemented — Pending Independent Review** |
 | 03    | Authentication, Accounts and Data Isolation               | Not started                                  |
 | 04    | Core Link and Resource Management                         | Not started                                  |
 | 05    | Categories, Tags, Notes and Resource Organisation         | Not started                                  |
@@ -40,7 +40,7 @@
 - **Quality gates:** `format:check`, `lint`, `typecheck`, `test`, `test:coverage`, `build`, `check`, dependency audit review, secret hygiene check.
 - **Acceptance criteria:** See `docs/stages/stage-01/05-requirements-traceability.md`.
 - **Explicit exclusions:** Auth, database schemas/migrations, CRUD, fetching, AI, job queues, reminders, email, search, extension, billing, branding, production deployment.
-- **Completion status:** Implemented — **pending independent review and approval**.
+- **Completion status:** Approved (`95c2ac6`).
 
 ### Stage 02 — Backend Foundation and Database Infrastructure
 
@@ -51,7 +51,7 @@
 - **Quality gates:** Clean migration up/re-apply, readiness reflects DB state, integration tests pass against real PostgreSQL.
 - **Acceptance criteria:** Reproducible DB setup and passing real-DB integration tests with least-privilege roles.
 - **Exclusions:** User accounts, resource tables, auth flows, job queues.
-- **Completion status:** Not started.
+- **Completion status:** Implemented — **pending independent review and approval** (`pg@8.23.1`, `node-pg-migrate@9.0.1`, PostgreSQL 18.6 isolated cluster, least-privilege roles, `GET /ready`, OpenAPI/Zod validation, real DB integration tests, CI service container).
 
 ### Stage 03 — Authentication, Accounts and Data Isolation
 

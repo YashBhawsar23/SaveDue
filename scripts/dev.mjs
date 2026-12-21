@@ -87,28 +87,27 @@ export function validateDevApiConfig(env = process.env) {
 }
 
 /**
- * Builds `@saved-resources/shared` once synchronously before launching services
- * so fresh checkouts work reliably without concurrent writes to `dist/`.
+ * Builds `@saved-resources/shared` and `@saved-resources/database` once
+ * synchronously before launching services so fresh checkouts work reliably
+ * without concurrent writes to `dist/`.
  */
 export function ensureSharedBuilt(platform = process.platform, env = process.env) {
-  const spec = resolveNpmInvocation(
-    ["run", "build", "--workspace=@saved-resources/shared"],
-    platform,
-    env,
-  );
-  const result = spawnSync(spec.command, spec.args, {
-    stdio: "inherit",
-    shell: false,
-    env,
-  });
+  for (const workspace of ["@saved-resources/shared", "@saved-resources/database"]) {
+    const spec = resolveNpmInvocation(["run", "build", `--workspace=${workspace}`], platform, env);
+    const result = spawnSync(spec.command, spec.args, {
+      stdio: "inherit",
+      shell: false,
+      env,
+    });
 
-  if (result.error) {
-    throw result.error;
-  }
-  if (result.status !== 0) {
-    throw new Error(
-      `Failed to build @saved-resources/shared (exit=${result.status ?? "null"}, signal=${result.signal ?? "none"}).`,
-    );
+    if (result.error) {
+      throw result.error;
+    }
+    if (result.status !== 0) {
+      throw new Error(
+        `Failed to build ${workspace} (exit=${result.status ?? "null"}, signal=${result.signal ?? "none"}).`,
+      );
+    }
   }
 }
 

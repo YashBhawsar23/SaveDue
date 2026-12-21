@@ -5,7 +5,9 @@ import { createWorkerLogger } from "./logger.js";
 import { runWorkerSmoke } from "./worker.js";
 
 async function start(): Promise<void> {
-  loadRootEnv();
+  if (process.env.NODE_ENV !== "production") {
+    loadRootEnv();
+  }
   const config = loadWorkerConfig();
   const logger = createWorkerLogger(config.LOG_LEVEL);
   const controller = new AbortController();

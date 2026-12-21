@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { parseEnv } from "node:util";
 
 /**
  * Walks upward from `startDir` to locate the monorepo root (a directory
@@ -27,7 +28,7 @@ export function findWorkspaceRoot(startDir: string = process.cwd()): string {
   }
 }
 
-export interface LoadRootEnvOptions {
+export interface LoadEnvFileOptions {
   rootDir?: string;
   targetEnv?: NodeJS.ProcessEnv;
 }
@@ -38,46 +39,55 @@ export interface LoadRootEnvResult {
 }
 
 /**
- * Loads the optional root `.env` file using Node's native `process.loadEnvFile`.
- * Explicit variables already present in `process.env` always take precedence.
- * Missing `.env` files are ignored cleanly.
+ * Reads a scoped environment file using Node's native `util.parseEnv` without
+ * mutating `process.env`. Missing files return `{}`.
  */
-export function loadRootEnv(options: LoadRootEnvOptions = {}): LoadRootEnvResult {
+export function readScopedEnvFile(
+  fileName: string,
+  options: Pick<LoadEnvFileOptions, "rootDir"> = {},
+): Record<string, string | undefined> {
   const rootDir = options.rootDir ?? findWorkspaceRoot();
-  const envPath = path.join(rootDir, ".env");
+  const envPath = path.join(rootDir, fileName);
+
+  if (!fs.existsSync(envPath)) {
+    return {};
+  }
+
+  return parseEnv(fs.readFileSync(envPath, "utf8"));
+}
+
+/**
+ * Loads a single explicitly named environment file (e.g. `.env`, `.env.migrate`,
+ * `.env.test`, `.env.admin`) using Node's native `util.parseEnv`.
+ * Explicit variables already present in `targetEnv` always take precedence.
+ * Missing optional files are ignored cleanly.
+ */
+export function loadScopedEnvFile(
+  fileName: string,
+  options: LoadEnvFileOptions = {},
+): LoadRootEnvResult {
+  const rootDir = options.rootDir ?? findWorkspaceRoot();
+  const envPath = path.join(rootDir, fileName);
+  const targetEnv = options.targetEnv ?? process.env;
 
   if (!fs.existsSync(envPath)) {
     return { loaded: false, path: envPath };
   }
 
-  // Node's loadEnvFile writes directly to process.env without overwriting existing keys.
-  // When a custom targetEnv is supplied (for isolated tests), parse into targetEnv safely.
-  if (options.targetEnv && options.targetEnv !== process.env) {
-    const raw = fs.readFileSync(envPath, "utf8");
-    for (const line of raw.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (trimmed === "" || trimmed.startsWith("#")) {
-        continue;
-      }
-      const eqIndex = trimmed.indexOf("=");
-      if (eqIndex <= 0) {
-        continue;
-      }
-      const key = trimmed.slice(0, eqIndex).trim();
-      let value = trimmed.slice(eqIndex + 1).trim();
-      if (
-        (value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))
-      ) {
-        value = value.slice(1, -1);
-      }
-      if (!(key in options.targetEnv) || options.targetEnv[key] === undefined) {
-        options.targetEnv[key] = value;
-      }
+  const parsed = parseEnv(fs.readFileSync(envPath, "utf8"));
+  for (const [key, value] of Object.entries(parsed)) {
+    if (value !== undefined && (!(key in targetEnv) || targetEnv[key] === undefined)) {
+      targetEnv[key] = value;
     }
-    return { loaded: true, path: envPath };
   }
 
-  process.loadEnvFile(envPath);
   return { loaded: true, path: envPath };
+}
+
+/**
+ * Loads ONLY the optional root runtime `.env` file. Never loads `.env.admin`,
+ * `.env.migrate`, or `.env.test`.
+ */
+export function loadRootEnv(options: LoadEnvFileOptions = {}): LoadRootEnvResult {
+  return loadScopedEnvFile(".env", options);
 }
