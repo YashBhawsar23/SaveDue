@@ -14,15 +14,16 @@ The system uses a **modular monolith** paired with a **separate background worke
 - **Shared Package (`packages/shared`):** Minimal shared schemas, constants, and pure validation helpers shared cleanly across workspaces.
 - **Persistence (Planned — Stage 02+):** PostgreSQL as primary relational database, full-text search engine, initial durable job queue backing store, and optional `pgvector` store (Stage 16).
 
-## 2. Currently Implemented (Stage 01) vs. Planned Components
+## 2. Currently Implemented (Stage 02) vs. Planned Components
 
-| Component                                                                                     | Stage 01 Status       |
+| Component                                                                                     | Stage 02 Status       |
 | --------------------------------------------------------------------------------------------- | --------------------- |
 | `apps/web` (React + Vite + Tailwind minimal shell)                                            | **Implemented**       |
-| `apps/api` (Fastify + `GET /health` + validated env + structured logging)                     | **Implemented**       |
+| `apps/api` (Fastify + `/health`, `/ready`, OpenAPI `/openapi.json`, configurable `/docs`)     | **Implemented**       |
 | `apps/worker` (Standalone lifecycle + validated env + bounded smoke mode + graceful shutdown) | **Implemented**       |
-| `packages/shared` (Health schema, temporary working name metadata, safe Zod error formatting) | **Implemented**       |
-| PostgreSQL database & migrations                                                              | Planned (Stage 02)    |
+| `packages/shared` (Contracts, working name, safe Zod/logging/env helpers)                     | **Implemented**       |
+| `packages/database` (`pg` pool, transactions, readiness, `node-pg-migrate` SQL runner)        | **Implemented**       |
+| Isolated PostgreSQL 18.6 local cluster (`127.0.0.1:55432`) & least-privilege roles            | **Implemented**       |
 | Authentication & session management (Better Auth)                                             | Planned (Stage 03)    |
 | Durable PostgreSQL job queue                                                                  | Planned (Stage 08)    |
 | Safe webpage extraction (LinkeDOM + Readability)                                              | Planned (Stage 09)    |

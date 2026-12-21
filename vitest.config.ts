@@ -8,12 +8,14 @@ export default defineConfig({
       reportsDirectory: "./coverage",
       include: [
         "packages/shared/src/**/*.ts",
+        "packages/database/src/**/*.ts",
         "apps/api/src/**/*.ts",
         "apps/worker/src/**/*.ts",
         "apps/web/src/**/*.{ts,tsx}",
       ],
       exclude: [
         "**/*.test.{ts,tsx}",
+        "**/*.integration.test.{ts,tsx}",
         "**/src/test-setup.ts",
         "apps/web/src/main.tsx",
         "apps/api/src/index.ts",
@@ -30,9 +32,20 @@ export default defineConfig({
       },
       {
         test: {
+          name: "database",
+          environment: "node",
+          include: ["packages/database/src/**/*.test.ts"],
+          exclude: ["packages/database/src/**/*.integration.test.ts"],
+        },
+      },
+      {
+        test: {
           name: "api",
           environment: "node",
           include: ["apps/api/src/**/*.test.ts"],
+          exclude: ["apps/api/src/**/*.integration.test.ts"],
+          // First Fastify + Swagger UI registration can exceed 5s under parallel suite contention on Windows.
+          testTimeout: 15000,
         },
       },
       {

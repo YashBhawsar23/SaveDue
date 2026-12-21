@@ -10,8 +10,12 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
+    "@fastify/swagger": "^9.10.0",
+    "@fastify/swagger-ui": "^6.1.5",
+    "@saved-resources/database": "0.1.0",
     "@saved-resources/shared": "0.1.0",
     "fastify": "^5.12.10",
+    "fastify-type-provider-zod": "^7.0.0",
     "zod": "^4.6.7"
   }
 }

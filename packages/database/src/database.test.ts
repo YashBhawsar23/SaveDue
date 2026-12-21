@@ -1,0 +1,444 @@
+import type { Pool, PoolClient } from "pg";
+import { describe, expect, it, vi } from "vitest";
+import {
+  assertSafeTestDatabaseUrl,
+  assertSameTestDatabaseTarget,
+  loadDatabasePoolBounds,
+  loadDatabaseRuntimeConfig,
+  loadMigrationDatabaseUrl,
+  loadTestDatabaseConfig,
+  loadTestMigrationDatabaseUrl,
+  parseEffectiveConnectionTarget,
+  redactDatabaseUrl,
+  verifyConnectedDatabaseIdentity,
+} from "./config.js";
+import { awaitPendingReadinessChecks, checkDatabaseReadiness } from "./health.js";
+import { withTransaction } from "./transactions.js";
+
+function createMockClient(overrides: {
+  query?: (sql: string, values?: unknown[]) => Promise<unknown>;
+  release?: (err?: Error | boolean) => void;
+}) {
+  const release = overrides.release ?? vi.fn();
+  const query = overrides.query ?? vi.fn(async () => ({ rows: [] }));
+  return {
+    client: { query, release } as unknown as PoolClient,
+    query: query as ReturnType<typeof vi.fn>,
+    release: release as ReturnType<typeof vi.fn>,
+  };
+}
+
+describe("database configuration validation (FIX-02 & FIX-05)", () => {
+  it("accepts valid runtime configuration and applies safe default pool bounds", () => {
+    const config = loadDatabaseRuntimeConfig({
+      DATABASE_URL: "postgresql://app_user:secret@127.0.0.1:55432/saved_resources_dev",
+    });
+    expect(config.poolMax).toBe(10);
+    expect(config.connectTimeoutMs).toBe(5000);
+    expect(config.queryTimeoutMs).toBe(5000);
+    expect(config.idleTimeoutMs).toBe(30000);
+    expect(config.readinessTimeoutMs).toBe(2000);
+  });
+
+  it("rejects missing or malformed DATABASE_URL without echoing credentials", () => {
+    expect(() => loadDatabaseRuntimeConfig({})).toThrow(/Invalid DATABASE_URL configuration/);
+    const badUrl = "http://admin:SUPER_SECRET_PW_999@127.0.0.1:55432/db";
+    expect(() => loadDatabaseRuntimeConfig({ DATABASE_URL: badUrl })).toThrow(/connectionString/);
+    expect(() => loadDatabaseRuntimeConfig({ DATABASE_URL: badUrl })).not.toThrow(
+      /SUPER_SECRET_PW_999/,
+    );
+  });
+
+  it("rejects out-of-range pool and timeout settings without echoing raw input", () => {
+    const secretVal = "SECRET_BAD_POOL_VALUE";
+    expect(() => loadDatabasePoolBounds({ DATABASE_POOL_MAX: secretVal })).toThrow(/poolMax/);
+    expect(() => loadDatabasePoolBounds({ DATABASE_POOL_MAX: secretVal })).not.toThrow(
+      /SECRET_BAD_POOL_VALUE/,
+    );
+    expect(() => loadDatabasePoolBounds({ DATABASE_POOL_MAX: "500" })).toThrow(/poolMax/);
+    expect(() => loadDatabasePoolBounds({ DATABASE_CONNECT_TIMEOUT_MS: "10" })).toThrow(
+      /connectTimeoutMs/,
+    );
+  });
+
+  it("redacts username, password, and query parameters from PostgreSQL URLs", () => {
+    expect(
+      redactDatabaseUrl(
+        "postgresql://migrator:TOP_SECRET@127.0.0.1:55432/saved_resources_dev?sslmode=disable",
+      ),
+    ).toBe("postgresql://[REDACTED]@127.0.0.1:55432/saved_resources_dev");
+  });
+
+  it("requires explicit DATABASE_MIGRATION_URL and DATABASE_TEST_MIGRATION_URL (no fallback)", () => {
+    expect(() => loadMigrationDatabaseUrl({})).toThrow(/DATABASE_MIGRATION_URL/);
+    expect(() =>
+      loadTestMigrationDatabaseUrl({
+        DATABASE_MIGRATION_URL: "postgresql://mig:pw@127.0.0.1:55432/saved_resources_dev",
+      }),
+    ).toThrow(/DATABASE_TEST_MIGRATION_URL/);
+  });
+
+  it("compares effective targets and rejects alternate URLs, query overrides, or shared roles", () => {
+    const t1 = parseEffectiveConnectionTarget("postgresql://u1:p1@localhost/my_test");
+    const t2 = parseEffectiveConnectionTarget("postgresql://u2:p2@127.0.0.1:5432/my_test");
+    expect(t1.canonicalHost).toBe("loopback");
+    expect(t2.canonicalHost).toBe("loopback");
+    expect(t1.port).toBe(5432);
+
+    expect(() =>
+      assertSafeTestDatabaseUrl("postgresql://u:p@127.0.0.1:55432/saved_resources_dev"),
+    ).toThrow(/must end with "_test"/);
+
+    expect(() =>
+      assertSafeTestDatabaseUrl("postgresql://other_user:other_pw@localhost:55432/shared_test", {
+        DATABASE_URL: "postgresql://dev_user:dev_pw@127.0.0.1:55432/shared_test",
+      }),
+    ).toThrow(/same effective database/);
+
+    expect(() =>
+      assertSafeTestDatabaseUrl("postgresql://saved_resources_app:p1@127.0.0.1:55432/db_test", {
+        DATABASE_URL: "postgresql://saved_resources_app:p2@127.0.0.1:55432/saved_resources_dev",
+      }),
+    ).toThrow(/distinct from DATABASE_URL/);
+
+    expect(() =>
+      assertSafeTestDatabaseUrl(
+        "postgresql://t:p@127.0.0.1:55432/ok_test?dbname=saved_resources_dev",
+      ),
+    ).toThrow(/disallowed connection-override query parameters/);
+
+    expect(() =>
+      loadTestDatabaseConfig({
+        DATABASE_URL: "postgresql://u:p@127.0.0.1:55432/saved_resources_dev",
+      }),
+    ).toThrow(/DATABASE_TEST_URL/);
+
+    expect(() =>
+      assertSameTestDatabaseTarget(
+        "postgresql://test_app:p1@127.0.0.1:55432/a_test",
+        "postgresql://test_mig:p2@127.0.0.1:55432/b_test",
+      ),
+    ).toThrow(/same effective database/);
+    expect(() =>
+      assertSameTestDatabaseTarget(
+        "postgresql://same:p1@127.0.0.1:55432/a_test",
+        "postgresql://same:p2@127.0.0.1:55432/a_test",
+      ),
+    ).toThrow(/distinct database roles/);
+  });
+
+  it("fails closed when connected database or role identity mismatches", async () => {
+    const query = vi.fn(async () => ({
+      rows: [
+        {
+          db: "wrong_db",
+          role: "saved_resources_test_app",
+          rolsuper: false,
+          rolcreatedb: false,
+          rolcreaterole: false,
+          rolbypassrls: false,
+        },
+      ],
+    }));
+    const pool = { query } as unknown as Pool;
+    await expect(
+      verifyConnectedDatabaseIdentity(pool, {
+        expectedDatabase: "saved_resources_test",
+        expectedRole: "saved_resources_test_app",
+        requireRestricted: true,
+      }),
+    ).rejects.toThrow(/database identity mismatch/);
+
+    query.mockResolvedValueOnce({
+      rows: [
+        {
+          db: "saved_resources_test",
+          role: "postgres",
+          rolsuper: true,
+          rolcreatedb: true,
+          rolcreaterole: true,
+          rolbypassrls: true,
+        },
+      ],
+    });
+    await expect(
+      verifyConnectedDatabaseIdentity(pool, {
+        expectedDatabase: "saved_resources_test",
+        expectedRole: "saved_resources_test_app",
+        requireRestricted: true,
+      }),
+    ).rejects.toThrow(/role identity mismatch/);
+  });
+});
+
+describe("checkDatabaseReadiness true single-flight & bounded work (FIX-03 & FIX-R2-01)", () => {
+  it("reports not_configured cleanly when pool is undefined", async () => {
+    expect(await checkDatabaseReadiness(undefined)).toEqual({
+      ready: false,
+      reason: "not_configured",
+    });
+  });
+
+  it("keeps max outstanding acquisitions at 1 across 4 sequential timeouts, executes zero SQL after expiry, and recovers", async () => {
+    const mock = createMockClient({
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes("foundation_metadata")) {
+          return { rows: [{ stage_version: "stage-02" }] };
+        }
+        return { rows: [] };
+      }),
+    });
+
+    let resolveConnect!: (client: PoolClient) => void;
+    let shouldDelay = true;
+    const connect = vi.fn(() => {
+      if (!shouldDelay) {
+        return Promise.resolve(mock.client);
+      }
+      return new Promise<PoolClient>((resolve) => {
+        resolveConnect = resolve;
+      });
+    });
+    const pool = { connect } as unknown as Pool;
+
+    // 4 consecutive requests that individually time out while the 1st acquisition is still pending.
+    for (let i = 0; i < 4; i++) {
+      const res = await checkDatabaseReadiness(pool, { timeoutMs: 50 });
+      expect(res).toEqual({ ready: false, reason: "timeout" });
+    }
+
+    // True single-flight: only ONE pool.connect() call ever occurred!
+    expect(connect).toHaveBeenCalledTimes(1);
+
+    // Concurrent calls arriving while abandoned probe is still cleaning up also stay at 1.
+    const burst = await Promise.all([
+      checkDatabaseReadiness(pool, { timeoutMs: 50 }),
+      checkDatabaseReadiness(pool, { timeoutMs: 50 }),
+    ]);
+    expect(burst).toEqual([
+      { ready: false, reason: "timeout" },
+      { ready: false, reason: "timeout" },
+    ]);
+    expect(connect).toHaveBeenCalledTimes(1);
+
+    // Resolve delayed acquisition AFTER timeout -> releases client immediately with ZERO SQL.
+    resolveConnect(mock.client);
+    await awaitPendingReadinessChecks(pool, 500);
+    expect(mock.query).not.toHaveBeenCalled();
+    expect(mock.release).toHaveBeenCalledTimes(1);
+    expect(mock.release).toHaveBeenCalledWith(undefined);
+
+    // Recovery: next readiness request creates a fresh probe and succeeds.
+    shouldDelay = false;
+    const recovered = await checkDatabaseReadiness(pool, { timeoutMs: 500 });
+    expect(recovered).toEqual({ ready: true });
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(mock.release).toHaveBeenCalledTimes(2);
+  });
+
+  it("handles delayed acquisition rejection cleanly and allows subsequent recovery", async () => {
+    let rejectConnect!: (error: Error) => void;
+    let shouldFail = true;
+    const mock = createMockClient({
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes("foundation_metadata")) {
+          return { rows: [{ stage_version: "stage-02" }] };
+        }
+        return { rows: [] };
+      }),
+    });
+
+    const connect = vi.fn(() => {
+      if (!shouldFail) {
+        return Promise.resolve(mock.client);
+      }
+      return new Promise<PoolClient>((_resolve, reject) => {
+        rejectConnect = reject;
+      });
+    });
+    const pool = { connect } as unknown as Pool;
+
+    expect(await checkDatabaseReadiness(pool, { timeoutMs: 50 })).toEqual({
+      ready: false,
+      reason: "timeout",
+    });
+    expect(await checkDatabaseReadiness(pool, { timeoutMs: 50 })).toEqual({
+      ready: false,
+      reason: "timeout",
+    });
+    expect(connect).toHaveBeenCalledTimes(1);
+
+    rejectConnect(new Error("connect failed after timeout"));
+    await awaitPendingReadinessChecks(pool, 500);
+
+    shouldFail = false;
+    expect(await checkDatabaseReadiness(pool, { timeoutMs: 500 })).toEqual({ ready: true });
+    expect(connect).toHaveBeenCalledTimes(2);
+  });
+
+  it("rolls back safely and does not start further SQL when timeout fires during an active query", async () => {
+    let resolveSelect!: () => void;
+    const executedSql: string[] = [];
+    const mock = createMockClient({
+      query: vi.fn(async (sql: string) => {
+        executedSql.push(sql);
+        if (sql === "SELECT 1 AS ok") {
+          await new Promise<void>((resolve) => {
+            resolveSelect = resolve;
+          });
+        }
+        return { rows: [] };
+      }),
+    });
+    const pool = { connect: vi.fn(async () => mock.client) } as unknown as Pool;
+
+    const result = await checkDatabaseReadiness(pool, { timeoutMs: 60 });
+    expect(result).toEqual({ ready: false, reason: "timeout" });
+
+    resolveSelect();
+    await awaitPendingReadinessChecks(pool, 500);
+
+    expect(executedSql).toContain("BEGIN READ ONLY");
+    expect(executedSql).toContain("SELECT 1 AS ok");
+    expect(executedSql).toContain("ROLLBACK");
+    expect(executedSql.some((s) => s.includes("foundation_metadata"))).toBe(false);
+    expect(mock.release).toHaveBeenCalledTimes(1);
+    expect(mock.release).toHaveBeenCalledWith(undefined);
+  });
+
+  it("shares a single in-flight probe across concurrent readiness requests before timeout", async () => {
+    const mock = createMockClient({
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes("foundation_metadata")) {
+          return { rows: [{ stage_version: "stage-02" }] };
+        }
+        return { rows: [] };
+      }),
+    });
+
+    let resolveConnect!: (client: PoolClient) => void;
+    const connect = vi.fn(
+      () =>
+        new Promise<PoolClient>((resolve) => {
+          resolveConnect = resolve;
+        }),
+    );
+    const pool = { connect } as unknown as Pool;
+
+    const calls = [
+      checkDatabaseReadiness(pool, { timeoutMs: 500 }),
+      checkDatabaseReadiness(pool, { timeoutMs: 500 }),
+      checkDatabaseReadiness(pool, { timeoutMs: 500 }),
+    ];
+
+    resolveConnect(mock.client);
+    const results = await Promise.all(calls);
+    expect(results).toEqual([{ ready: true }, { ready: true }, { ready: true }]);
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(mock.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("maps PostgreSQL query_canceled (57014) to timeout without destroying healthy client", async () => {
+    const mock = createMockClient({
+      query: vi.fn(async (sql: string) => {
+        if (sql === "SELECT 1 AS ok") {
+          throw Object.assign(new Error("canceling statement due to statement timeout"), {
+            code: "57014",
+          });
+        }
+        return { rows: [] };
+      }),
+    });
+    const pool = { connect: vi.fn(async () => mock.client) } as unknown as Pool;
+
+    expect(await checkDatabaseReadiness(pool, { timeoutMs: 500 })).toEqual({
+      ready: false,
+      reason: "timeout",
+    });
+    expect(mock.release).toHaveBeenCalledTimes(1);
+    expect(mock.release).toHaveBeenCalledWith(undefined);
+  });
+});
+
+describe("withTransaction unsafe client disposal (FIX-04)", () => {
+  it("releases client normally on successful commit and successful rollback", async () => {
+    const mock = createMockClient({});
+    const pool = { connect: vi.fn(async () => mock.client) } as unknown as Pool;
+
+    await withTransaction(pool, async (tx) => {
+      await tx.query("SELECT 1");
+    });
+    expect(mock.release).toHaveBeenCalledTimes(1);
+    expect(mock.release).toHaveBeenCalledWith(undefined);
+
+    const mock2 = createMockClient({});
+    const pool2 = { connect: vi.fn(async () => mock2.client) } as unknown as Pool;
+    await expect(
+      withTransaction(pool2, async () => {
+        throw new Error("business error");
+      }),
+    ).rejects.toThrow("business error");
+    expect(mock2.release).toHaveBeenCalledTimes(1);
+    expect(mock2.release).toHaveBeenCalledWith(undefined);
+  });
+
+  it("destroys client on rollback failure while preserving original error", async () => {
+    const mock = createMockClient({
+      query: vi.fn(async (sql: string) => {
+        if (sql === "ROLLBACK") {
+          throw new Error("connection lost during rollback");
+        }
+        return { rows: [] };
+      }),
+    });
+    const onRollbackError = vi.fn(() => {
+      throw new Error("diagnostic logger crashed");
+    });
+    const pool = { connect: vi.fn(async () => mock.client) } as unknown as Pool;
+
+    await expect(
+      withTransaction(
+        pool,
+        async () => {
+          throw new Error("original tx error");
+        },
+        { onRollbackError },
+      ),
+    ).rejects.toThrow("original tx error");
+
+    expect(onRollbackError).toHaveBeenCalledTimes(1);
+    expect(mock.release).toHaveBeenCalledTimes(1);
+    expect(mock.release).toHaveBeenCalledWith(true);
+  });
+
+  it("destroys client on COMMIT failure or BEGIN failure", async () => {
+    const commitMock = createMockClient({
+      query: vi.fn(async (sql: string) => {
+        if (sql === "COMMIT") {
+          throw new Error("network drop during commit");
+        }
+        return { rows: [] };
+      }),
+    });
+    const commitPool = { connect: vi.fn(async () => commitMock.client) } as unknown as Pool;
+
+    await expect(withTransaction(commitPool, async () => "value")).rejects.toThrow(
+      "network drop during commit",
+    );
+    expect(commitMock.release).toHaveBeenCalledTimes(1);
+    expect(commitMock.release).toHaveBeenCalledWith(true);
+
+    const beginMock = createMockClient({
+      query: vi.fn(async (sql: string) => {
+        if (sql === "BEGIN") {
+          throw new Error("begin failed");
+        }
+        return { rows: [] };
+      }),
+    });
+    const beginPool = { connect: vi.fn(async () => beginMock.client) } as unknown as Pool;
+    await expect(withTransaction(beginPool, async () => "value")).rejects.toThrow("begin failed");
+    expect(beginMock.release).toHaveBeenCalledTimes(1);
+    expect(beginMock.release).toHaveBeenCalledWith(true);
+  });
+});

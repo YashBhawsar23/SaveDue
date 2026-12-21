@@ -49,12 +49,14 @@
 | **TH-20** | Dependency supply-chain compromise / CI secret leakage                                   | Build, runtime, users            | TB6            | Arbitrary code execution                      | Lockfile (`npm ci`), `npm audit` review, minimal Stage 01 deps, GitHub Actions `permissions: contents: read`, no secrets in PR CI.                    | Stage 01+        | CI workflow review + `npm audit` in Stage 01.                 | **Baseline implemented in Stage 01**             |
 | **TH-21** | Incomplete data deletion or lingering personal data in logs/exports                      | User privacy                     | TB3, TB5       | Privacy violation                             | Cascading deletion design; no private notes in logs or AI payloads; CSV formula injection neutralisation in exports.                                  | Stage 03, 14, 17 | Account deletion & export adversarial tests.                  | Planned                                          |
 
-## 4. Stage 01 Implemented Controls Summary
+## 4. Implemented Controls Summary (Stages 01 & 02)
 
-- Loopback-only default API binding (`127.0.0.1`).
-- Zero permissive production CORS headers.
-- Sanitised API error responses (no stack traces or internal exception details in production).
-- Sanitised environment validation errors (field path and message only; never echoes raw env values).
-- `.gitignore` excludes `.env`, `.env.*` (except `.env.example`), keys, and local state.
-- Minimal GitHub Actions CI permissions (`contents: read`) with zero secrets exposed.
-- No sensitive backend dependencies installed or bundled in `apps/web`.
+- Loopback-only default API binding (`127.0.0.1`) and isolated local PostgreSQL binding (`127.0.0.1:55432` with `scram-sha-256`).
+- Zero permissive production CORS headers; Swagger UI / OpenAPI disabled by default in `production`.
+- Least-privilege PostgreSQL role separation (`saved_resources_migrator` vs. restricted `saved_resources_app` with `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOBYPASSRLS`, `NOINHERIT`, and DML-only defaults); `public` schema locked down; verified against real PostgreSQL (`42501`).
+- Guardrails blocking integration tests from running against non-`_test` databases or matching `DATABASE_URL`/`DATABASE_MIGRATION_URL`.
+- Parameterised SQL across database utilities and integration tests; advisory-locked single-transaction migrations.
+- Sanitised API error responses (`VALIDATION_ERROR`, `SERVICE_UNAVAILABLE`, `INTERNAL_SERVER_ERROR`), Pino header/cookie redaction, query-string stripping, strict error-code allowlist (`toSafeErrorMeta`), and `redactDatabaseUrl`.
+- `.gitignore` excludes `.env`, `.env.*` (except `.env.example`), `.local/`, `pgdata/`, keys, and local state.
+- Minimal GitHub Actions CI permissions (`contents: read`) using disposable CI-only PostgreSQL credentials.
+- Strict workspace boundary: `apps/web` bundle contains zero database code, zero Zod runtime, and zero private env values (`vite.config.ts` enforces `NODE_ENV=production` during `vite build`).

@@ -105,4 +105,27 @@ describe("logging helpers", () => {
     expect(serialised).not.toContain("SECRET_CAUSE_PASSWORD");
     expect(serialised).not.toContain("SECRET_CUSTOM_FIELD");
   });
+
+  it("drops untrusted error codes that do not match strict allowlisted patterns", () => {
+    const err = Object.assign(new Error("boom"), {
+      name: "CustomSecretName",
+      code: "SECRET_TOKEN_XYZ_999",
+    });
+    expect(toSafeErrorMeta(err)).toEqual({
+      errorType: "Error",
+      hasCause: false,
+    });
+  });
+
+  it("accepts PostgreSQL 5-character SQLSTATE codes", () => {
+    const err = Object.assign(new Error("permission denied"), {
+      name: "DatabaseError",
+      code: "42501",
+    });
+    expect(toSafeErrorMeta(err)).toEqual({
+      errorType: "DatabaseError",
+      errorCode: "42501",
+      hasCause: false,
+    });
+  });
 });

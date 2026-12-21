@@ -1,6 +1,6 @@
 # Saved Resources _(Working Title)_
 
-> **Project status:** **Stage 01 — Engineering Foundation** (pending independent review).
+> **Project status:** **Stage 02 — Backend Foundation and PostgreSQL Infrastructure** (pending independent review). Stage 01 approved at `95c2ac6`.
 > **Temporary identifier:** `saved-resources`. Final product name and brand identity remain undecided.
 
 AI-powered, multi-user actionable link and resource management web application — currently at the **foundation stage only**. Accounts, database persistence, resource CRUD, webpage extraction, AI enrichment, search, reminders, notifications, and browser extensions belong to future approved stages.
@@ -34,8 +34,15 @@ Prerequisites: **Node.js `>=26.15.1 <27`** (`.nvmrc` pinned to `26.15.1` Lithium
 
 ```sh
 npm ci
-npm run check
+npm run check               # format:check, lint, typecheck, unit tests, build
+npm run db:local:start      # Isolated PostgreSQL 18.6 on 127.0.0.1:55432
+npm run db:bootstrap-roles  # Create dev/test DBs + least-privilege roles
+npm run db:migrate          # Apply versioned SQL migrations
+npm run db:status           # Inspect applied/pending migrations
+npm run test:integration    # Real PostgreSQL integration tests
 ```
+
+See [Database Setup Guide](docs/operations/database-setup.md) and [Database Migrations Guide](docs/operations/database-migrations.md) for full instructions.
 
 Run services locally:
 

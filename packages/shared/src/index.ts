@@ -9,6 +9,38 @@ export const healthResponseSchema = z.object({
 
 export type HealthResponse = z.infer<typeof healthResponseSchema>;
 
+export const readyResponseSchema = z.object({
+  status: z.literal("ready"),
+  service: z.literal("api"),
+});
+
+export type ReadyResponse = z.infer<typeof readyResponseSchema>;
+
+export const notReadyResponseSchema = z.object({
+  status: z.literal("not_ready"),
+  service: z.literal("api"),
+});
+
+export type NotReadyResponse = z.infer<typeof notReadyResponseSchema>;
+
+export const errorResponseSchema = z.object({
+  error: z.object({
+    code: z.string().min(1),
+    message: z.string().min(1),
+    details: z
+      .array(
+        z.object({
+          path: z.string(),
+          message: z.string(),
+        }),
+      )
+      .optional(),
+  }),
+  requestId: z.string().min(1),
+});
+
+export type ErrorResponse = z.infer<typeof errorResponseSchema>;
+
 export const logLevelSchema = z.enum([
   "fatal",
   "error",

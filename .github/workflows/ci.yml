@@ -2,9 +2,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feature-testing]
   push:
-    branches: [main]
+    branches: [main, feature-testing]
   workflow_dispatch:
 
 permissions:
@@ -16,9 +16,24 @@ concurrency:
 
 jobs:
   verify:
-    name: Format, Lint, Typecheck, Test & Build
+    name: Format, Lint, Typecheck, Unit, PostgreSQL Integration & Build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_ephemeral_admin_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
 
     steps:
       - name: Check out repository
@@ -42,8 +57,34 @@ jobs:
       - name: Run TypeScript type checks
         run: npm run typecheck
 
-      - name: Run automated tests
+      - name: Run unit & launcher tests (incl. POSIX process-tree tests)
         run: npm test
+
+      - name: Bootstrap disposable CI PostgreSQL roles and databases
+        env:
+          CI: "true"
+          ALLOW_CI_DB_BOOTSTRAP: "true"
+          ADMIN_DATABASE_URL: postgresql://postgres:ci_ephemeral_admin_password@127.0.0.1:5432/postgres
+          MIGRATOR_DB_PASSWORD: ci_ephemeral_dev_migrator_password
+          APP_DB_PASSWORD: ci_ephemeral_dev_app_password
+          TEST_MIGRATOR_DB_PASSWORD: ci_ephemeral_test_migrator_password
+          TEST_APP_DB_PASSWORD: ci_ephemeral_test_app_password
+        run: npm run db:bootstrap-roles
+
+      - name: Run dev migrations and verify status
+        env:
+          DATABASE_MIGRATION_URL: postgresql://saved_resources_migrator:ci_ephemeral_dev_migrator_password@127.0.0.1:5432/saved_resources_dev
+        run: |
+          npm run db:migrate
+          npm run db:status
+
+      - name: Run test migrations and PostgreSQL integration tests
+        env:
+          DATABASE_TEST_URL: postgresql://saved_resources_test_app:ci_ephemeral_test_app_password@127.0.0.1:5432/saved_resources_test
+          DATABASE_TEST_MIGRATION_URL: postgresql://saved_resources_test_migrator:ci_ephemeral_test_migrator_password@127.0.0.1:5432/saved_resources_test
+        run: |
+          npm run db:migrate:test
+          npm run test:integration
 
       - name: Build production assets
         run: npm run build
