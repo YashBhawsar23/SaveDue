@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Build and generated outputs
+dist/
+coverage/
+*.tsbuildinfo
+
+# Environment and secrets (keep example files tracked)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local runtime state and logs
+.local/
+logs/
+*.log
+npm-debug.log*
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

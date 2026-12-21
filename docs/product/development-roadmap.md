@@ -1,0 +1,252 @@
+# Development Roadmap
+
+> **Governance Rule:** This project follows a strict **stage-gated development lifecycle**. Only **Stage 01** is authorised for implementation in this cycle. No subsequent stage may be marked complete or started without explicit review and approval.
+
+## Stage Summary
+
+| Stage | Title                                                     | Status                                       |
+| ----- | --------------------------------------------------------- | -------------------------------------------- |
+| 01    | Product Planning, Architecture and Engineering Foundation | **Implemented — Pending Independent Review** |
+| 02    | Backend Foundation and Database Infrastructure            | Not started                                  |
+| 03    | Authentication, Accounts and Data Isolation               | Not started                                  |
+| 04    | Core Link and Resource Management                         | Not started                                  |
+| 05    | Categories, Tags, Notes and Resource Organisation         | Not started                                  |
+| 06    | Core Application UI and Design System                     | Not started                                  |
+| 07    | Search, Filters, Sorting and Pagination                   | Not started                                  |
+| 08    | Durable Background Job Infrastructure                     | Not started                                  |
+| 09    | Secure Webpage Extraction                                 | Not started                                  |
+| 10    | AI Enrichment and Intelligent Categorisation              | Not started                                  |
+| 11    | Reminders and Resource Lifecycle                          | Not started                                  |
+| 12    | Notification and Email Delivery                           | Not started                                  |
+| 13    | Dashboard and Integrated User Experience                  | Not started                                  |
+| 14    | Import, Export and Data Portability                       | Not started                                  |
+| 15    | Browser Extension                                         | Not started                                  |
+| 16    | Advanced Intelligence and Semantic Search                 | Not started                                  |
+| 17    | Privacy, Security and Abuse Prevention Audit              | Not started                                  |
+| 18    | Performance, Accessibility and Quality Audit              | Not started                                  |
+| 19    | Production Infrastructure, CI/CD and Observability        | Not started                                  |
+| 20    | Final Acceptance, Deployment and Launch                   | Not started                                  |
+
+---
+
+## Stage Details
+
+### Stage 01 — Product Planning, Architecture and Engineering Foundation
+
+- **Objective:** Establish product requirements, architecture decisions, security baseline, workspace structure, minimal runnable web/API/worker foundations, testing infrastructure, and CI.
+- **Scope:** Docs (PRD, roadmap, architecture, ADRs, domain model, quality attributes, threat model, privacy, testing, operations), npm workspace (`apps/web`, `apps/api`, `apps/worker`, `packages/shared`), strict TS/ESLint/Prettier, baseline tests, GitHub Actions CI.
+- **Dependencies:** None.
+- **Expected deliverables:** Complete repository skeleton, Stage 01 documents, passing local checks, Stage 01 reports and traceability matrix.
+- **Quality gates:** `format:check`, `lint`, `typecheck`, `test`, `test:coverage`, `build`, `check`, dependency audit review, secret hygiene check.
+- **Acceptance criteria:** See `docs/stages/stage-01/05-requirements-traceability.md`.
+- **Explicit exclusions:** Auth, database schemas/migrations, CRUD, fetching, AI, job queues, reminders, email, search, extension, billing, branding, production deployment.
+- **Completion status:** Implemented — **pending independent review and approval**.
+
+### Stage 02 — Backend Foundation and Database Infrastructure
+
+- **Objective:** Introduce PostgreSQL connectivity, Drizzle ORM (or verified alternative), versioned migrations, least-privilege DB roles, and API readiness checks.
+- **Scope:** DB config, migration runner, initial health vs. readiness endpoints, local PostgreSQL setup instructions, DB integration test harness.
+- **Dependencies:** Stage 01 approval.
+- **Deliverables:** Schema tooling, migration workflow, integration test harness, updated ADRs.
+- **Quality gates:** Clean migration up/re-apply, readiness reflects DB state, integration tests pass against real PostgreSQL.
+- **Acceptance criteria:** Reproducible DB setup and passing real-DB integration tests with least-privilege roles.
+- **Exclusions:** User accounts, resource tables, auth flows, job queues.
+- **Completion status:** Not started.
+
+### Stage 03 — Authentication, Accounts and Data Isolation
+
+- **Objective:** Implement user registration, login/logout, email verification, password reset, session management, user preferences, account deletion, and strict data isolation (including RLS evaluation).
+- **Scope:** Better Auth integration, local dev email outbox adapter, profile/timezone API, account deletion flow, cross-account isolation tests.
+- **Dependencies:** Stage 02 approval.
+- **Deliverables:** Auth endpoints, session middleware, account UI, RLS/ownership policies, negative isolation test suite.
+- **Quality gates:** Auth abuse/token expiry tests, CSRF/origin protection, cross-account access denied tests.
+- **Acceptance criteria:** Verified end-to-end account lifecycle and strict user-level isolation.
+- **Exclusions:** Resource CRUD, AI, reminders, social OAuth (unless separately approved).
+- **Completion status:** Not started.
+
+### Stage 04 — Core Link and Resource Management
+
+- **Objective:** Implement URL-first resource creation, manual editing, URL normalisation, per-user duplicate detection, favourite/archive/restore/delete, and user-vs-AI field separation.
+- **Scope:** Resource schema/migrations, REST API (OpenAPI draft), Zod schemas, unit and DB integration tests.
+- **Dependencies:** Stage 03 approval.
+- **Deliverables:** Resource CRUD endpoints, duplicate detection, lifecycle state rules.
+- **Quality gates:** URL validation, cross-account isolation, idempotent/safe deletion, no dependency on AI/fetching.
+- **Acceptance criteria:** Resources persist instantly with only a URL and stay isolated per user.
+- **Exclusions:** Webpage fetching, AI enrichment, reminders, full-text search.
+- **Completion status:** Not started.
+
+### Stage 05 — Categories, Tags, Notes and Resource Organisation
+
+- **Objective:** Add custom categories, tags, resource-tag associations, private notes, and bulk resource organisation operations.
+- **Scope:** Migrations, CRUD APIs, ownership invariants, bulk operation transaction safety and limits.
+- **Dependencies:** Stage 04 approval.
+- **Deliverables:** Category/tag/note APIs, bulk action endpoints, tests.
+- **Quality gates:** Cross-account tag/category linking forbidden; bulk limits enforced.
+- **Acceptance criteria:** Users organise resources cleanly with strict ownership guarantees.
+- **Exclusions:** AI-assigned tags/categories, semantic clustering.
+- **Completion status:** Not started.
+
+### Stage 06 — Core Application UI and Design System
+
+- **Objective:** Build the accessible, responsive application shell, design tokens, reusable UI primitives, routing, and TanStack Query integration for resource management.
+- **Scope:** Navigation, resource list/detail/edit views, category/tag/note UI, loading/empty/error states, Playwright + axe-core smoke suite.
+- **Dependencies:** Stage 05 approval.
+- **Deliverables:** Working responsive web UI for accounts and resources.
+- **Quality gates:** Keyboard navigation, focus management, mobile viewport tests, automated axe checks.
+- **Acceptance criteria:** Full core save/organise workflow works across desktop and mobile viewports.
+- **Exclusions:** Marketing site, AI UI, reminders, browser extension.
+- **Completion status:** Not started.
+
+### Stage 07 — Search, Filters, Sorting and Pagination
+
+- **Objective:** Implement PostgreSQL full-text search across title, description, URL, private notes, and tags with filters, sorting, and deterministic pagination.
+- **Scope:** Search vector/indexes, query builder with parameterised SQL, UI search/filter bar, URL query sync.
+- **Dependencies:** Stage 06 approval.
+- **Deliverables:** Search API, DB indexes, filter/sort UI, performance baseline tests.
+- **Quality gates:** SQL injection immunity, cross-account isolation, stable pagination on ties.
+- **Acceptance criteria:** Accurate, fast, user-isolated search and filtering.
+- **Exclusions:** Semantic/vector search (`pgvector`).
+- **Completion status:** Not started.
+
+### Stage 08 — Durable Background Job Infrastructure
+
+- **Objective:** Replace the Stage 01 worker smoke mode with a PostgreSQL-backed durable job queue supporting retries, leases, graceful shutdown, and recovery.
+- **Scope:** Final queue ADR, job tables, claim/heartbeat/retry/dead-letter logic, worker runner, crash-recovery tests.
+- **Dependencies:** Stage 04 approval (and Stage 07 for linear sequence).
+- **Deliverables:** Queue library/module, worker loop, job status inspection, recovery tests.
+- **Quality gates:** Idempotency, bounded retries, stale-lease reclamation, clean SIGTERM shutdown.
+- **Acceptance criteria:** Jobs survive worker crashes and execute reliably without duplicates.
+- **Exclusions:** Webpage extraction logic, AI API calls, email sending.
+- **Completion status:** Not started.
+
+### Stage 09 — Secure Webpage Extraction
+
+- **Objective:** Safely retrieve publicly accessible saved URLs and extract metadata plus readable text using LinkeDOM and Mozilla Readability.
+- **Scope:** SSRF guardrails (DNS/IP validation, redirect re-checking, private/loopback/metadata blocks), byte/time limits, safe HTML parsing, extraction status & manual fallback.
+- **Dependencies:** Stage 08 approval.
+- **Deliverables:** Extraction pipeline, mocked/fixture security test suite, status visibility in UI.
+- **Quality gates:** SSRF/DNS-rebinding/redirect/zip-bomb/oversized-body negative tests.
+- **Acceptance criteria:** Malicious or unreachable URLs fail safely without leaking internal network access or breaking saved resources.
+- **Exclusions:** Server-side headless browser automation, paywall/CAPTCHA bypassing, AI prompts.
+- **Completion status:** Not started.
+
+### Stage 10 — AI Enrichment and Intelligent Categorisation
+
+- **Objective:** Implement provider-independent AI adapter, prompt-injection hardening, structured schema-validated enrichment, existing-category awareness, and optional deadline suggestions.
+- **Scope:** AI adapter interface, explicit exclusion of private notes, provenance flags (AI vs. user), retry/fallback handling, deadline confirmation flow.
+- **Dependencies:** Stage 09 approval.
+- **Deliverables:** Enrichment worker handler, UI labels & edit-preservation rules, prompt-safety tests.
+- **Quality gates:** Schema rejection of invalid AI output, zero silent overwrites of user edits, private-note exclusion verified.
+- **Acceptance criteria:** App functions fully when AI is disabled; AI enrichments remain clearly distinguishable and editable.
+- **Exclusions:** Unconfirmed auto-reminders, semantic embeddings.
+- **Completion status:** Not started.
+
+### Stage 11 — Reminders and Resource Lifecycle
+
+- **Objective:** Implement UTC-stored, timezone-aware one-time revisit reminders, upcoming/overdue views, snooze/reschedule, and cancellation on archive/delete.
+- **Scope:** Reminder schema, lifecycle rules, deadline-suggestion confirmation, reminder UI.
+- **Dependencies:** Stage 06 & Stage 08 approvals (Stage 10 for AI deadline suggestions).
+- **Deliverables:** Reminder APIs, upcoming/overdue views, DST/timezone edge-case tests.
+- **Quality gates:** Timezone conversion accuracy across DST transitions, cancellation consistency on delete.
+- **Acceptance criteria:** Reminders behave accurately across timezones and lifecycle transitions.
+- **Exclusions:** External email delivery (Stage 12).
+- **Completion status:** Not started.
+
+### Stage 12 — Notification and Email Delivery
+
+- **Objective:** Deliver in-app notifications and optional email reminders reliably with preference controls, deduplication, and retries.
+- **Scope:** Notification tables, email provider adapter interface, idempotent scheduler dispatch, unsubscribe/preference controls, delivery retry handling.
+- **Dependencies:** Stage 11 approval.
+- **Deliverables:** In-app notification centre, email adapter + templates, duplicate-prevention tests.
+- **Quality gates:** Zero duplicate sends under concurrent worker claims, preference enforcement verified.
+- **Acceptance criteria:** Users receive timely, deduplicated notifications matching their preferences.
+- **Exclusions:** Push notifications or SMS unless separately approved.
+- **Completion status:** Not started.
+
+### Stage 13 — Dashboard and Integrated User Experience
+
+- **Objective:** Deliver a cohesive home dashboard uniting quick-save, upcoming/overdue reminders, recent saves, processing status, favourites, and inbox triage.
+- **Scope:** Dashboard aggregation endpoints, refined responsive flows, empty/onboarding states.
+- **Dependencies:** Stages 07, 10, 12 approval.
+- **Deliverables:** Unified dashboard UX and end-to-end Playwright journeys.
+- **Quality gates:** E2E pass across desktop and mobile, query count/latency checks.
+- **Acceptance criteria:** Smooth end-to-end experience from capture to enrichment to reminder completion.
+- **Exclusions:** Billing, extension, semantic search.
+- **Completion status:** Not started.
+
+### Stage 14 — Import, Export and Data Portability
+
+- **Objective:** Support browser bookmark HTML import, CSV/JSON import/export, and full user account data export.
+- **Scope:** Safe parsing with size/item limits, duplicate detection during import, background import jobs, streaming/safe export escaping (CSV formula injection protection).
+- **Dependencies:** Stage 08 & Stage 13 approval.
+- **Deliverables:** Import/export endpoints, UI workflows, adversarial file tests.
+- **Quality gates:** Oversized/malformed file rejection, CSV formula neutralisation, user isolation.
+- **Acceptance criteria:** Reliable round-trip export and safe import without data corruption.
+- **Exclusions:** Third-party SaaS live sync integrations.
+- **Completion status:** Not started.
+
+### Stage 15 — Browser Extension
+
+- **Objective:** Build a minimal-permission browser extension for one-click saving and explicit user-authorised extraction of currently viewed pages.
+- **Scope:** Manifest V3 extension, explicit consent UX, secure API auth flow, extension packaging.
+- **Dependencies:** Stage 13 approval.
+- **Deliverables:** Extension workspace package, permission justification doc, automated smoke tests.
+- **Quality gates:** Least-privilege host permissions, no passive browsing history collection, XSS-safe popup.
+- **Acceptance criteria:** Users can save URLs and explicitly opt into extracting active tab content.
+- **Exclusions:** Automatic background scraping of visited sites.
+- **Completion status:** Not started.
+
+### Stage 16 — Advanced Intelligence and Semantic Search
+
+- **Objective:** Evaluate and optionally introduce `pgvector` semantic search, related-resource suggestions, smart collections, and usage metering foundations.
+- **Scope:** Embedding pipeline ADR, provider-independent embedding adapter, hybrid ranking evaluation, usage tracking schema.
+- **Dependencies:** Stage 10 & Stage 13 approval.
+- **Deliverables:** Evaluated semantic search prototype/feature, usage tracking, cost/privacy review.
+- **Quality gates:** Cost/latency benchmarks, strict user-scoped vector queries, privacy opt-out.
+- **Acceptance criteria:** Measurable retrieval improvement without degrading privacy or isolation.
+- **Exclusions:** Billing checkout or payment processing.
+- **Completion status:** Not started.
+
+### Stage 17 — Privacy, Security and Abuse Prevention Audit
+
+- **Objective:** Conduct a comprehensive pre-launch security and privacy audit covering threat model verification, rate limiting, abuse prevention, and dependency hygiene.
+- **Scope:** SSRF/XSS/CSRF/SQLi/auth/prompt-injection audit, rate limits, quotas, log scrubbing, deletion verification, legal policy prep.
+- **Dependencies:** Feature stages 02–16 (or chosen launch scope).
+- **Deliverables:** Updated threat model, audit report, remediations, re-verification evidence.
+- **Quality gates:** Zero unresolved critical/high findings.
+- **Acceptance criteria:** All planned security controls verified with evidence.
+- **Exclusions:** Production deployment.
+- **Completion status:** Not started.
+
+### Stage 18 — Performance, Accessibility and Quality Audit
+
+- **Objective:** Measure and tune API latency, database queries, worker throughput, Core Web Vitals, and WCAG 2.2 AA accessibility.
+- **Scope:** Representative load testing, query plans (`EXPLAIN ANALYZE`), keyboard/screen-reader testing, axe-core + manual checks, bundle optimisation.
+- **Dependencies:** Stage 17 approval.
+- **Deliverables:** Benchmark report, accessibility audit report, remediation evidence.
+- **Quality gates:** Targets met or gaps formally documented and accepted.
+- **Acceptance criteria:** Evidence-backed performance and accessibility posture.
+- **Exclusions:** Production cutover.
+- **Completion status:** Not started.
+
+### Stage 19 — Production Infrastructure, CI/CD and Observability
+
+- **Objective:** Provision hosting, managed PostgreSQL, backups/restore testing, secret management, structured telemetry, alerts, and staged deployment pipelines.
+- **Scope:** Infrastructure-as-code / config, migration strategy, rollback procedure, metrics/tracing/error reporting, backup restore drill.
+- **Dependencies:** Stage 18 approval.
+- **Deliverables:** Staging environment, runbooks, observability dashboards, restore-drill evidence.
+- **Quality gates:** Verified restore drill, zero hardcoded secrets, least-privilege IAM.
+- **Acceptance criteria:** Staging mirrors production reliably with tested rollback.
+- **Exclusions:** Public launch announcement.
+- **Completion status:** Not started.
+
+### Stage 20 — Final Acceptance, Deployment and Launch
+
+- **Objective:** Complete final acceptance checklist, configure public security contact, run smoke verification on production, and authorise launch.
+- **Scope:** Production deployment, smoke tests, post-launch monitoring, handover docs.
+- **Dependencies:** Stage 19 approval and explicit launch sign-off.
+- **Deliverables:** Final launch readiness report, live production deployment, operational handover.
+- **Quality gates:** Independent sign-off on all prior gates, security contact active, monitoring live.
+- **Acceptance criteria:** Approved production release.
+- **Exclusions:** Unapproved post-launch feature expansion.
+- **Completion status:** Not started.

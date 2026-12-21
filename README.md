@@ -1,0 +1,55 @@
+# Saved Resources _(Working Title)_
+
+> **Project status:** **Stage 01 — Engineering Foundation** (pending independent review).
+> **Temporary identifier:** `saved-resources`. Final product name and brand identity remain undecided.
+
+AI-powered, multi-user actionable link and resource management web application — currently at the **foundation stage only**. Accounts, database persistence, resource CRUD, webpage extraction, AI enrichment, search, reminders, notifications, and browser extensions belong to future approved stages.
+
+## Workspace Layout
+
+```text
+apps/
+  web/       # React 19 + TypeScript + Vite + Tailwind CSS v4 minimal shell
+  api/       # Fastify 5 + TypeScript + Zod REST API foundation (GET /health)
+  worker/    # Standalone Node.js + TypeScript worker lifecycle (smoke mode only)
+packages/
+  shared/    # Shared health contract, temporary naming constants, safe Zod error formatting
+scripts/
+  dev.mjs    # Cross-platform local dev runner
+docs/
+  product/       # PRD and 20-stage roadmap
+  architecture/  # System architecture, domain model, quality attributes
+  decisions/     # Numbered Architecture Decision Records (ADR-0001..0012)
+  security/      # Threat model and privacy/data-handling guidelines
+  testing/       # Testing strategy
+  operations/    # Local development and environment configuration
+  stages/        # Stage 01 preflight, plan, implementation, verification, traceability, issues
+.github/
+  workflows/ci.yml
+```
+
+## Quick Start
+
+Prerequisites: **Node.js `22.14.0`** (`.nvmrc`) and **npm `>=10.9.0`**. No Docker, database, or external API keys are required for Stage 01.
+
+```sh
+npm ci
+npm run check
+```
+
+Run services locally:
+
+```sh
+npm run dev         # Starts web (:5173), api (:3001), and runs worker smoke check
+npm run dev:web     # Frontend only (http://127.0.0.1:5173)
+npm run dev:api     # Backend API only (http://127.0.0.1:3001/health)
+npm run dev:worker  # Standalone worker smoke lifecycle
+```
+
+## Documentation Index
+
+- **Product:** [Product Requirements Document](docs/product/product-requirements.md) · [Development Roadmap](docs/product/development-roadmap.md)
+- **Architecture:** [System Architecture](docs/architecture/system-architecture.md) · [Domain Model](docs/architecture/domain-model.md) · [Quality Attributes](docs/architecture/quality-attributes.md) · [ADRs](docs/decisions/)
+- **Security & Privacy:** [Threat Model](docs/security/threat-model.md) · [Privacy & Data Handling](docs/security/privacy-and-data-handling.md) · [Security Policy](SECURITY.md)
+- **Engineering:** [Testing Strategy](docs/testing/testing-strategy.md) · [Local Development](docs/operations/local-development.md) · [Environment Configuration](docs/operations/environment-configuration.md) · [Contributing](CONTRIBUTING.md)
+- **Stage 01 Records:** [Preflight](docs/stages/stage-01/01-preflight-assessment.md) · [Plan](docs/stages/stage-01/02-implementation-plan.md) · [Implementation Report](docs/stages/stage-01/03-implementation-report.md) · [Verification Report](docs/stages/stage-01/04-verification-report.md) · [Traceability](docs/stages/stage-01/05-requirements-traceability.md) · [Known Issues & Decisions](docs/stages/stage-01/06-known-issues-and-decisions.md)
