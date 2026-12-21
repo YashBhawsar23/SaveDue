@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- **Node.js:** `22.14.0` (see [`.nvmrc`](../../.nvmrc); `engines` permits `>=22.14.0 <23`).
+- **Node.js:** `>=26.15.1 <27` ([`.nvmrc`](../../.nvmrc) pinned to `26.15.1` Lithium LTS; verified compatible with the entire lockfile).
 - **npm:** `10.9.0` or newer (repository uses `npm` workspaces and `package-lock.json`).
 - **External services:** **None required** for Stage 01 (no Docker, PostgreSQL, AI key, or email account needed yet).
 
@@ -34,7 +34,11 @@ Optionally copy `.env.example` to `.env` if you want to override local defaults 
 ## Cross-Platform Notes (Windows PowerShell & POSIX)
 
 - All root scripts avoid Bash-only syntax (`export`, `&&` reliance inside OS-specific wrappers where avoidable, `rm -rf`).
-- `scripts/dev.mjs` uses Node.js `child_process.spawn` with clean `SIGINT`/`SIGTERM` forwarding so `Ctrl+C` stops all child processes on Windows, macOS, and Linux.
+- `scripts/dev.mjs` builds `@saved-resources/shared` once synchronously before launching services (so fresh checkouts work cleanly without concurrent writes to `dist/`), loads the optional root `.env` file via Node's native `process.loadEnvFile` (explicit `process.env` always takes precedence), and validates `API_HOST`/`API_PORT` before startup so the API and Vite `/api` proxy stay synchronised.
+- On **Windows**, `scripts/dev.mjs` invokes `cmd.exe /d /s /c npm.cmd` (`shell: false`, avoiding Node `DEP0190` warnings) and uses `taskkill /pid <pid> /t /f` — note this is **forced process-tree termination**, not graceful `SIGTERM`.
+- On **POSIX** (Linux/macOS), each service spawns in an isolated process group (`detached: true`) and shutdown signals `-pid` with `SIGTERM`, waits up to 3 seconds, then escalates to `SIGKILL` as a bounded fallback.
+- Standalone commands (`dev:web`, `dev:api`, `dev:worker`) each run `build:shared` first so they work reliably from a clean checkout.
+- Note: `dev:api` uses `tsx watch src/index.ts`, which intentionally stays alive waiting for file changes after startup errors (such as an invalid `API_PORT` or busy port). Check terminal output if `:3001` does not become reachable; non-watch child exits terminate the combined launcher cleanly.
 - Line endings are normalised to `LF` via `.editorconfig` and `.prettierrc.json`.
 
 ## Running Built Artifacts Directly

@@ -5,23 +5,26 @@
 
 ## Context
 
-Local development runs on **Node.js `v22.14.0`** (LTS) with `npm 10.9.2` on Windows. The project requires strong static safety, clean ESM support, and reliable tooling compatibility across ESLint, Vite, Fastify, and Vitest.
+Initial Stage 01 inspection ran on **Node.js `v22.14.0`** (LTS) with `npm 10.9.2` on Windows. During Stage 01-R dependency verification, ESLint 10 transitive dev dependencies `hashery@3.0.6` and `hookified@3.3.0` declared `engines.node >=22.18.0`. Querying `nodejs.org/dist/index.json` confirmed **`v22.24.0`** (released 2026-12-07) as the current Node.js 22 LTS release.
 
 ## Requirements
 
 - Strict static typing across frontend, API, worker, and shared contracts.
-- Supported stable Node.js LTS runtime compatible with Windows, macOS, and Linux CI.
+- Supported stable Node.js LTS runtime satisfying the **entire** dependency graph across Windows, macOS, and Linux CI.
 - Verified peer compatibility across all installed packages.
 
 ## Alternatives Considered
 
 1. **Plain JavaScript with JSDoc:** Higher risk of contract drift across API/web/worker.
 2. **TypeScript 7 (latest major on npm):** Rejected for Stage 01 because `typescript-eslint@8.76.0` declares peer compatibility `>=4.8.4 <6.1.0`.
-3. **TypeScript 5.x stable + Node.js 22 LTS + ESM (`"type": "module"`):** Broadly supported across the entire ecosystem.
+3. **Downgrade ESLint to v9:** Rejected because `eslint@9.39.5` is deprecated/EOL.
+4. **TypeScript 5.x stable + Node.js `>=22.18.0 <23` (`.nvmrc`: `22.24.0`) + ESM (`"type": "module"`):** Satisfies every package in the lockfile while staying on the Node.js 22 LTS major line.
 
 ## Decision
 
-Standardise on **Node.js `22.x` LTS** (`.nvmrc` pinned to `22.14.0`), **ESM (`"type": "module"`)**, and **TypeScript strict mode** (exact compatible version documented in `package-lock.json` and Stage 01 reports). Pin `@types/node` to the `22.x` line to match the actual runtime API surface.
+Standardise on **Node.js `>=26.15.1 <27`** (`.nvmrc` pinned to `26.15.1` Lithium LTS, verified against `nodejs.org/dist/index.json` released 2026-12-17), **ESM (`"type": "module"`)**, and **TypeScript 5.9.x strict mode**. Pin `@types/node` to the `22.x` line for conservative baseline compatibility with shared tooling until upgraded separately.
+
+> **Update (Stage 01-R2):** The local workstation was upgraded to Node.js `v26.15.1` (`npm 11.21.3`). All 322 packages in `package-lock.json` satisfy Node `26.15.1` with zero upper-bound conflicts.
 
 ## Rationale
 

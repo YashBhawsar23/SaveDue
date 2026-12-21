@@ -1,21 +1,59 @@
 import { randomUUID } from "node:crypto";
 import { healthResponseSchema } from "@saved-resources/shared";
-import Fastify, { LogController, type FastifyInstance, type FastifyServerOptions } from "fastify";
+import { stripUrlQuery, toSafeErrorMeta } from "@saved-resources/shared/logging";
+import Fastify, {
+  LogController,
+  type FastifyInstance,
+  type FastifyRequest,
+  type FastifyServerOptions,
+} from "fastify";
 import type { ApiConfig } from "./config.js";
 
 export interface BuildAppOptions {
   logger?: FastifyServerOptions["logger"];
 }
 
+const REDACTED_LOG_PATHS = [
+  "req.headers.authorization",
+  "req.headers.cookie",
+  "req.headers['set-cookie']",
+  "req.headers['x-api-key']",
+  "res.headers['set-cookie']",
+];
+
 /**
  * Builds the Fastify API application without binding a network port.
  * Used by both the server entry point and injection-based tests.
  */
 export function buildApp(config: ApiConfig, options: BuildAppOptions = {}): FastifyInstance {
-  const app = Fastify({
-    logger: options.logger ?? {
-      level: config.LOG_LEVEL,
+  const defaultLogger = {
+    level: config.LOG_LEVEL,
+    redact: { paths: REDACTED_LOG_PATHS, censor: "[REDACTED]" },
+    serializers: {
+      req(request: FastifyRequest) {
+        return {
+          method: request.method,
+          path: stripUrlQuery(request.url),
+          remoteAddress: request.ip,
+        };
+      },
+      res(reply: { statusCode?: number }) {
+        return {
+          statusCode: reply.statusCode ?? 0,
+        };
+      },
     },
+  };
+
+  const logger =
+    typeof options.logger === "boolean"
+      ? options.logger
+      : options.logger !== undefined
+        ? { ...defaultLogger, ...options.logger }
+        : defaultLogger;
+
+  const app = Fastify({
+    logger,
     genReqId: () => randomUUID(),
     logController: new LogController({
       disableRequestLogging: config.NODE_ENV === "test",
@@ -50,7 +88,17 @@ export function buildApp(config: ApiConfig, options: BuildAppOptions = {}): Fast
         ? error.statusCode
         : 500;
 
-    request.log.error({ err: error, requestId: request.id, statusCode }, "Unhandled API error");
+    // Log strictly allowlisted non-sensitive error metadata; never dump raw
+    // error objects, messages, stack traces, custom fields, or nested causes.
+    request.log.error(
+      {
+        requestId: request.id,
+        method: request.method,
+        path: stripUrlQuery(request.url),
+        ...toSafeErrorMeta(error, statusCode),
+      },
+      "Unhandled API error",
+    );
 
     if (statusCode >= 500) {
       return reply.status(statusCode).send({

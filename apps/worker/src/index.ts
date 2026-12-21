@@ -1,8 +1,11 @@
+import { loadRootEnv } from "@saved-resources/shared/env";
+import { toSafeErrorMeta } from "@saved-resources/shared/logging";
 import { loadWorkerConfig } from "./config.js";
 import { createWorkerLogger } from "./logger.js";
 import { runWorkerSmoke } from "./worker.js";
 
 async function start(): Promise<void> {
+  loadRootEnv();
   const config = loadWorkerConfig();
   const logger = createWorkerLogger(config.LOG_LEVEL);
   const controller = new AbortController();
@@ -12,27 +15,36 @@ async function start(): Promise<void> {
     controller.abort();
   };
 
-  process.once("SIGINT", () => onSignal("SIGINT"));
-  process.once("SIGTERM", () => onSignal("SIGTERM"));
+  const onSigInt = () => onSignal("SIGINT");
+  const onSigTerm = () => onSignal("SIGTERM");
 
-  await runWorkerSmoke({
-    config,
-    logger,
-    signal: controller.signal,
-  });
+  process.once("SIGINT", onSigInt);
+  process.once("SIGTERM", onSigTerm);
+
+  try {
+    await runWorkerSmoke({
+      config,
+      logger,
+      signal: controller.signal,
+    });
+  } finally {
+    process.off("SIGINT", onSigInt);
+    process.off("SIGTERM", onSigTerm);
+  }
 
   process.exitCode = 0;
 }
 
 start().catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : "Unknown startup failure";
+  const isConfigError =
+    error instanceof Error && error.message.startsWith("Invalid worker configuration:");
   console.error(
     JSON.stringify({
       timestamp: new Date().toISOString(),
       service: "worker",
       level: "fatal",
       event: "worker.startup_failed",
-      error: message,
+      ...(isConfigError ? { error: error.message } : toSafeErrorMeta(error)),
     }),
   );
   process.exit(1);

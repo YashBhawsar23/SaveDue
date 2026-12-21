@@ -5,26 +5,27 @@
   "description": "Stage 01 engineering foundation for Saved Resources (temporary working title; final product name undecided).",
   "type": "module",
   "engines": {
-    "node": ">=22.14.0 <23",
+    "node": ">=26.15.1 <27",
     "npm": ">=10.9.0"
   },
-  "packageManager": "npm@10.9.2",
+  "packageManager": "npm@11.21.3",
   "workspaces": [
     "packages/*",
     "apps/*"
   ],
   "scripts": {
+    "build:shared": "npm run build --workspace=@saved-resources/shared",
     "dev": "node scripts/dev.mjs",
-    "dev:web": "npm run dev --workspace=@saved-resources/web",
-    "dev:api": "npm run dev --workspace=@saved-resources/api",
-    "dev:worker": "npm run dev --workspace=@saved-resources/worker",
+    "dev:web": "npm run build:shared && npm run dev --workspace=@saved-resources/web",
+    "dev:api": "npm run build:shared && npm run dev --workspace=@saved-resources/api",
+    "dev:worker": "npm run build:shared && npm run dev --workspace=@saved-resources/worker",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "typecheck": "npm run build --workspace=@saved-resources/shared && npm run typecheck --workspaces --if-present",
-    "test": "npm run build --workspace=@saved-resources/shared && vitest run",
-    "test:coverage": "npm run build --workspace=@saved-resources/shared && vitest run --coverage",
-    "build": "npm run build --workspace=@saved-resources/shared && npm run build --workspace=@saved-resources/api && npm run build --workspace=@saved-resources/worker && npm run build --workspace=@saved-resources/web",
+    "typecheck": "npm run build:shared && npm run typecheck --workspaces --if-present",
+    "test": "npm run build:shared && vitest run",
+    "test:coverage": "npm run build:shared && vitest run --coverage",
+    "build": "npm run build:shared && npm run build --workspace=@saved-resources/api && npm run build --workspace=@saved-resources/worker && npm run build --workspace=@saved-resources/web",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run test && npm run build"
   },
   "devDependencies": {

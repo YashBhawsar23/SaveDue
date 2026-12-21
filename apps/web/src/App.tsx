@@ -26,7 +26,8 @@ export function App() {
 
       <main
         id="main-content"
-        className="mx-auto w-full max-w-4xl flex-1 px-4 py-10 sm:px-6 sm:py-14"
+        tabIndex={-1}
+        className="mx-auto w-full max-w-4xl flex-1 px-4 py-10 focus:outline-none sm:px-6 sm:py-14"
       >
         <section aria-labelledby="foundation-heading" className="space-y-4">
           <p className="text-sm font-medium text-slate-600">Engineering foundation established</p>

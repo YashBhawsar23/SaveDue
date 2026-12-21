@@ -33,7 +33,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["scripts/**/*.{js,mjs}", "*.{js,ts}"],
+    files: ["scripts/**/*.{js,mjs,ts}", "*.{js,ts}"],
     languageOptions: {
       ecmaVersion: 2022,
       globals: globals.node,

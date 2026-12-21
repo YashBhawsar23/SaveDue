@@ -1,3 +1,4 @@
+import { Writable } from "node:stream";
 import { healthResponseSchema } from "@saved-resources/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
@@ -19,6 +20,26 @@ afterEach(async () => {
     app = undefined;
   }
 });
+
+function createLogCapture() {
+  const chunks: string[] = [];
+  const stream = new Writable({
+    write(chunk, _encoding, callback) {
+      chunks.push(chunk.toString("utf8"));
+      callback();
+    },
+  });
+  return {
+    stream,
+    getRaw: () => chunks.join(""),
+    getLines: () =>
+      chunks
+        .join("")
+        .split(/\r?\n/)
+        .filter((line) => line.trim().length > 0)
+        .map((line) => JSON.parse(line) as Record<string, unknown>),
+  };
+}
 
 describe("GET /health", () => {
   it("returns 200 with documented JSON shape and no sensitive metadata", async () => {
@@ -62,16 +83,39 @@ describe("unknown routes", () => {
   });
 });
 
-describe("unexpected error handling", () => {
-  it("sanitises internal exception messages and stack traces in production", async () => {
-    app = buildApp({ ...testConfig, NODE_ENV: "production" }, { logger: false });
+describe("unexpected error handling and logging safety", () => {
+  it("sanitises internal exception messages, nested causes, headers, and query strings from responses and real logs", async () => {
+    const secrets = {
+      msg: "SYNTHETIC_ERR_MSG_SECRET_01",
+      cause: "SYNTHETIC_CAUSE_SECRET_02",
+      prop: "SYNTHETIC_CUSTOM_PROP_SECRET_03",
+      auth: "SYNTHETIC_BEARER_TOKEN_04",
+      cookie: "SYNTHETIC_SESSION_COOKIE_05",
+      query: "SYNTHETIC_QUERY_TOKEN_06",
+    };
+
+    const capture = createLogCapture();
+    app = buildApp(
+      { ...testConfig, NODE_ENV: "production", LOG_LEVEL: "info" },
+      { logger: { level: "info", stream: capture.stream } },
+    );
+
     app.get("/boom", async () => {
-      throw new Error("SECRET_DB_PASSWORD_LEAK");
+      const cause = new Error(secrets.cause);
+      const err = Object.assign(new Error(secrets.msg, { cause }), {
+        code: "ERR_TEST_CODE",
+        secretPayload: secrets.prop,
+      });
+      throw err;
     });
 
     const response = await app.inject({
       method: "GET",
-      url: "/boom",
+      url: `/boom?token=${secrets.query}`,
+      headers: {
+        authorization: `Bearer ${secrets.auth}`,
+        cookie: `session=${secrets.cookie}`,
+      },
     });
 
     expect(response.statusCode).toBe(500);
@@ -80,13 +124,34 @@ describe("unexpected error handling", () => {
       code: "INTERNAL_SERVER_ERROR",
       message: "An unexpected error occurred",
     });
-    expect(response.body).not.toContain("SECRET_DB_PASSWORD_LEAK");
-    expect(response.body).not.toContain("stack");
     expect(typeof body.requestId).toBe("string");
+
+    const rawLogs = capture.getRaw();
+    for (const secretValue of Object.values(secrets)) {
+      expect(response.body).not.toContain(secretValue);
+      expect(rawLogs).not.toContain(secretValue);
+    }
+
+    const lines = capture.getLines();
+    const errorLog = lines.find((line) => line.msg === "Unhandled API error");
+    expect(errorLog).toBeDefined();
+    expect(errorLog).toMatchObject({
+      requestId: body.requestId,
+      method: "GET",
+      path: "/boom",
+      errorType: "Error",
+      errorCode: "ERR_TEST_CODE",
+      statusCode: 500,
+      hasCause: true,
+    });
   });
 
   it("also hides internal details on 500 errors during development", async () => {
-    app = buildApp({ ...testConfig, NODE_ENV: "development" }, { logger: false });
+    const capture = createLogCapture();
+    app = buildApp(
+      { ...testConfig, NODE_ENV: "development", LOG_LEVEL: "info" },
+      { logger: { level: "info", stream: capture.stream } },
+    );
     app.get("/boom", async () => {
       throw new Error("INTERNAL_DIAGNOSTIC_ONLY");
     });
@@ -98,6 +163,7 @@ describe("unexpected error handling", () => {
 
     expect(response.statusCode).toBe(500);
     expect(response.body).not.toContain("INTERNAL_DIAGNOSTIC_ONLY");
+    expect(capture.getRaw()).not.toContain("INTERNAL_DIAGNOSTIC_ONLY");
   });
 });
 

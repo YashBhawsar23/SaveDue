@@ -13,9 +13,14 @@ All variables are documented in [`.env.example`](../../.env.example). Every Stag
 | `WORKER_MODE`       | Worker (private) | No       | `smoke`       | Stage 01 supports `smoke` only (bounded lifecycle check; no job queue).                                              |
 | `VITE_API_BASE_URL` | Web (public)     | No       | `""`          | Optional origin prefix for API calls when not using the Vite dev proxy. **Never put secrets in `VITE_*` variables.** |
 
-## 2. Validation Behaviour
+## 2. Loading Precedence & Validation Behaviour
+
+1. **Explicit process environment variables** (`process.env`) — highest precedence; never overwritten by `.env`.
+2. **Optional root `.env` file** — loaded automatically by `apps/api`, `apps/worker`, and `scripts/dev.mjs` via Node's native `process.loadEnvFile` (`@saved-resources/shared/env`), and by `apps/web/vite.config.ts` via Vite's `loadEnv(..., repoRoot, "")` with `envDir: repoRoot`. Missing `.env` files are ignored cleanly.
+3. **Safe Zod defaults** — lowest precedence.
 
 - `apps/api/src/config.ts` and `apps/worker/src/config.ts` validate `process.env` once at startup using Zod.
+- `apps/web/vite.config.ts` derives the `/api` dev proxy target dynamically from the effective `API_HOST`/`API_PORT` (mapping wildcard bind hosts `0.0.0.0` / `::` to `127.0.0.1`) and fails fast on invalid ports. Non-`VITE_` variables are never exposed to browser builds.
 - `apps/web/src/config.ts` validates the public `VITE_API_BASE_URL` value using safe URL parsing (allowing empty string for same-origin proxy or `http:`/`https:` URLs only).
 - Invalid configuration throws an actionable error listing only the variable name and validation reason (formatted via `formatZodIssues` in `@saved-resources/shared`), **never echoing the raw environment value**.
 - Environment variables are never scattered across arbitrary source modules via unvalidated `process.env` reads.

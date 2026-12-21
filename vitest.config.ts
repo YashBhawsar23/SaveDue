@@ -50,6 +50,13 @@ export default defineConfig({
           setupFiles: ["apps/web/src/test-setup.ts"],
         },
       },
+      {
+        test: {
+          name: "scripts",
+          environment: "node",
+          include: ["scripts/**/*.test.ts"],
+        },
+      },
     ],
   },
 });

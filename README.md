@@ -30,7 +30,7 @@ docs/
 
 ## Quick Start
 
-Prerequisites: **Node.js `22.14.0`** (`.nvmrc`) and **npm `>=10.9.0`**. No Docker, database, or external API keys are required for Stage 01.
+Prerequisites: **Node.js `>=26.15.1 <27`** (`.nvmrc` pinned to `26.15.1` Lithium LTS) and **npm `>=10.9.0`**. No Docker, database, or external API keys are required for Stage 01.
 
 ```sh
 npm ci
