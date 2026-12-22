@@ -168,7 +168,7 @@ export type ResourceListResponse = z.infer<typeof resourceListResponseSchema>;
 
 export const resourceConflictResponseSchema = z.object({
   error: z.object({
-    code: z.enum(["RESOURCE_DUPLICATE", "RESOURCE_VERSION_CONFLICT"]),
+    code: z.enum(["RESOURCE_DUPLICATE", "RESOURCE_VERSION_CONFLICT", "SESSION_CONTEXT_MISMATCH"]),
     message: z.string().min(1),
     existingResourceId: z.uuid().optional(),
   }),

@@ -12,8 +12,8 @@
 | 02    | Backend Foundation and Database Infrastructure            | **Approved (`2e70f24`)**                    |
 | 03    | Authentication, Accounts and Data Isolation               | **Approved (`2804644`, feature `907c302`)** |
 | 04    | Core Link and Resource Management                         | **Approved (`88478c6`)**                    |
-| 05    | Categories, Tags, Notes and Resource Organisation         | Implemented pending independent review      |
-| 06    | Core Application UI and Design System                     | Not started                                 |
+| 05    | Categories, Tags, Notes and Resource Organisation         | **Approved (`50108da`, feature `0c180a7`)** |
+| 06    | Core Application UI and Design System                     | Implemented pending independent review      |
 | 07    | Search, Filters, Sorting and Pagination                   | Not started                                 |
 | 08    | Durable Background Job Infrastructure                     | Not started                                 |
 | 09    | Secure Webpage Extraction                                 | Not started                                 |
@@ -86,7 +86,7 @@
 - **Quality gates:** Cross-account tag/category linking forbidden; bulk limits enforced.
 - **Acceptance criteria:** Users organise resources cleanly with strict ownership guarantees.
 - **Exclusions:** AI-assigned tags/categories, semantic clustering.
-- **Completion status:** Implemented pending independent review.
+- **Completion status:** Approved and merged into `main` (`50108da`, feature `0c180a7`, PR #5).
 
 ### Stage 06 — Core Application UI and Design System
 
@@ -97,7 +97,7 @@
 - **Quality gates:** Keyboard navigation, focus management, mobile viewport tests, automated axe checks.
 - **Acceptance criteria:** Full core save/organise workflow works across desktop and mobile viewports.
 - **Exclusions:** Marketing site, AI UI, reminders, browser extension.
-- **Completion status:** Not started.
+- **Completion status:** Implemented pending independent review (see `docs/stages/stage-06/` and `docs/design/design-system.md`).
 
 ### Stage 07 — Search, Filters, Sorting and Pagination
 

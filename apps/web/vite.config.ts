@@ -50,8 +50,8 @@ export default defineConfig(({ command, mode }) => {
       host: "127.0.0.1",
       port: 5173,
       proxy: {
-        // Keep `/api` prefix intact for Stage 03 auth, profile, session, and account routes.
-        "^/api/(auth|me|sessions|account)(/|$|\\?)": {
+        // Keep `/api` prefix intact for auth, account, resource, category, and tag routes.
+        "^/api/(auth|me|sessions|account|resources|categories|tags)(/|$|\\?)": {
           target: proxyTarget,
           changeOrigin: true,
         },

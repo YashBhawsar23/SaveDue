@@ -21,6 +21,10 @@
       "types": "./dist/resource-url.d.ts",
       "import": "./dist/resource-url.js"
     },
+    "./organisation-validation": {
+      "types": "./dist/organisation-validation.d.ts",
+      "import": "./dist/organisation-validation.js"
+    },
     "./env": {
       "types": "./dist/env.d.ts",
       "import": "./dist/env.js"

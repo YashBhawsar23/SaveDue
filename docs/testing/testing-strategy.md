@@ -46,3 +46,7 @@ Playwright and `@axe-core/playwright` are installed as dev-only dependencies (in
 ## Stage 05 organisation
 
 Run npm run test:integration against the isolated test target. organisation.integration.test.ts covers ownership, rollback, contention and query plans. Repeat with npx vitest run --config vitest.integration.config.ts organisation.integration.test.ts --silent=false --reporter=verbose. database.integration.test.ts rehearses migration SQL in a disposable schema. Never target development for rollback.
+
+## Stage 06 Core UI & End-to-End Verification
+
+Stage 06 adds `apps/web/src/stage06.test.tsx` (Vitest + React Testing Library covering per-user TanStack Query cache isolation, stale `/api/me` refresh races, XSS plain-text rendering, URL safety, duplicate/conflict draft preservation, invalid UUID handling, and destructive dialog keyboard/focus behaviour) and `tests/e2e/stage06.spec.ts` (Playwright + `@axe-core/playwright` reusing `tests/support/verified-test-db.ts` across resource/category/tag/bulk journeys, multi-account isolation, two-tab edit concurrency conflicts, 5 responsive viewports, and 14 captured UI screenshots). `tests/e2e/auth.spec.ts` retains full authentication, renewal, absolute-expiry, isolation, and instant-contrast verification across both public and authenticated primary navigation links.

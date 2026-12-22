@@ -257,7 +257,9 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
 
   // 1. Public home + responsive checks (320, 390, 768, 1440) + axe scan.
   await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1, name: "Saved Resources" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Save links now. Revisit them with context." }),
+  ).toBeVisible();
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 844 });
     await expectNoHorizontalOverflow(page, width);
@@ -274,7 +276,7 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   // intermediate frames during immediate client-side route changes.
   const expectNavLinksInstantContrast = async () => {
     const durations = await page.evaluate(() =>
-      Array.from(document.querySelectorAll('header nav[aria-label="Primary"] a')).map((el) => ({
+      Array.from(document.querySelectorAll('nav[aria-label="Primary"] a')).map((el) => ({
         text: el.textContent?.trim() ?? "",
         transitionDuration: getComputedStyle(el).transitionDuration,
       })),
@@ -329,6 +331,8 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   await page.getByLabel("Email address").fill(emailA);
   await page.getByLabel("Password", { exact: true }).fill(PASS_A);
   await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
+  await page.getByRole("link", { name: "Account", exact: true }).click();
   await expect(
     page.getByRole("heading", { level: 1, name: "Welcome, Alice Reader" }),
   ).toBeVisible();
@@ -399,9 +403,7 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   await pageExp.getByLabel("Email address").fill(emailA);
   await pageExp.getByLabel("Password", { exact: true }).fill(PASS_A);
   await pageExp.getByRole("button", { name: "Sign in" }).click();
-  await expect(
-    pageExp.getByRole("heading", { level: 1, name: "Welcome, Alice Reader" }),
-  ).toBeVisible();
+  await expect(pageExp.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
   const expSession = (
     await pool.query<{ id: string }>(
       `SELECT id FROM app.sessions
@@ -448,9 +450,7 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   await pageA2.getByLabel("Email address").fill(emailA);
   await pageA2.getByLabel("Password", { exact: true }).fill(PASS_A);
   await pageA2.getByRole("button", { name: "Sign in" }).click();
-  await expect(
-    pageA2.getByRole("heading", { level: 1, name: "Welcome, Alice Updated" }),
-  ).toBeVisible();
+  await expect(pageA2.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
 
   await page.getByRole("link", { name: "Sessions", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Active sessions" })).toBeVisible();
@@ -471,7 +471,7 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
 
   // 7. Sign out & protected route redirects back to sign-in.
   await page.getByRole("link", { name: "Account", exact: true }).click();
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("main").getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
   await page.goto("/app");
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
@@ -501,6 +501,8 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
 
   await page.getByLabel("Password", { exact: true }).fill(PASS_A_NEW);
   await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
+  await page.getByRole("link", { name: "Account", exact: true }).click();
   await expect(
     page.getByRole("heading", { level: 1, name: "Welcome, Alice Updated" }),
   ).toBeVisible();
@@ -519,6 +521,8 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   await pageB.getByLabel("Email address").fill(emailB);
   await pageB.getByLabel("Password", { exact: true }).fill(PASS_B);
   await pageB.getByRole("button", { name: "Sign in" }).click();
+  await expect(pageB.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
+  await pageB.getByRole("link", { name: "Account", exact: true }).click();
   await expect(
     pageB.getByRole("heading", { level: 1, name: "Welcome, Bob Isolated" }),
   ).toBeVisible();

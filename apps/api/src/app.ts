@@ -22,6 +22,9 @@ import {
 } from "@saved-resources/database";
 import {
   APP_WORKING_NAME,
+  EXPECTED_SESSION_ID_HEADER,
+  EXPECTED_USER_ID_HEADER,
+  SESSION_CONTEXT_MISMATCH_CODE,
   changePasswordRequestSchema,
   deleteAccountRequestSchema,
   deleteAccountResponseSchema,
@@ -123,6 +126,8 @@ const REDACTED_LOG_PATHS = [
   "req.headers['set-cookie']",
   "req.headers['x-api-key']",
   "req.headers['x-sr-client-ip']",
+  "req.headers['x-sr-expected-user-id']",
+  "req.headers['x-sr-expected-session-id']",
   "res.headers['set-cookie']",
   "res.headers.location",
 ];
@@ -230,7 +235,7 @@ export async function buildApp(
         info: {
           title: `${APP_WORKING_NAME} API (Working Title)`,
           description:
-            "Stage 05 resource organisation, authentication, account management, and PostgreSQL foundation API. Native Better Auth routes under /api/auth/* are documented separately in docs/architecture/authentication.md.",
+            "Stage 05 resource organisation, authentication, account management, and PostgreSQL foundation API. Native Better Auth routes under /api/auth/* are documented separately in docs/architecture/authentication.md. Authenticated browser clients may optionally send non-secret `x-sr-expected-user-id` and `x-sr-expected-session-id` headers on protected endpoints; mismatched contexts are rejected with HTTP 409 `SESSION_CONTEXT_MISMATCH` before reading/writing private data (these headers never grant authentication or authorisation).",
           version: "0.5.0",
         },
         tags: [
@@ -428,6 +433,38 @@ export async function buildApp(
       });
     }
 
+    // Optional expected-context consistency check (never grants auth/authz).
+    // Prevents a stale browser tab from reading or mutating data after a
+    // shared-cookie session change in another tab.
+    const rawExpectedUser = request.headers[EXPECTED_USER_ID_HEADER];
+    const rawExpectedSession = request.headers[EXPECTED_SESSION_ID_HEADER];
+    if (rawExpectedUser !== undefined || rawExpectedSession !== undefined) {
+      const expectedUserOk =
+        rawExpectedUser === undefined ||
+        (typeof rawExpectedUser === "string" &&
+          rawExpectedUser.length > 0 &&
+          rawExpectedUser === sessionResult.user.id);
+      const expectedSessionOk =
+        rawExpectedSession === undefined ||
+        (typeof rawExpectedSession === "string" &&
+          rawExpectedSession.length > 0 &&
+          rawExpectedSession === sessionResult.session.id);
+
+      if (!expectedUserOk || !expectedSessionOk) {
+        request.log.info(
+          { requestId: request.id, event: "auth.session_context_mismatch" },
+          "Rejected request with mismatched expected session context",
+        );
+        return reply.status(409).send({
+          error: {
+            code: SESSION_CONTEXT_MISMATCH_CODE,
+            message: "Your active session changed in another tab. Please reload to continue.",
+          },
+          requestId: request.id,
+        });
+      }
+    }
+
     // Forward Better Auth session-renewal Set-Cookie headers ONLY for valid verified sessions.
     const renewedCookies = sessionCall.headers?.getSetCookie() ?? [];
     if (renewedCookies.length > 0) {
@@ -579,6 +616,47 @@ export async function buildApp(
           : undefined;
 
       let requiresHashLimiter = false;
+
+      if (route === "/sign-out") {
+        // Optional expected-context consistency check (never grants auth/authz).
+        // Prevents a stale tab or delayed retry from revoking a newer shared-cookie session.
+        const rawExpectedUser = request.headers[EXPECTED_USER_ID_HEADER];
+        const rawExpectedSession = request.headers[EXPECTED_SESSION_ID_HEADER];
+        if (rawExpectedUser !== undefined || rawExpectedSession !== undefined) {
+          const sessionCall = await auth.api.getSession({
+            headers: fromNodeHeaders(request.headers),
+            returnHeaders: true,
+          });
+          const activeSession = sessionCall.response;
+          if (activeSession?.user && activeSession?.session) {
+            const expectedUserOk =
+              rawExpectedUser === undefined ||
+              (typeof rawExpectedUser === "string" &&
+                rawExpectedUser.length > 0 &&
+                rawExpectedUser === activeSession.user.id);
+            const expectedSessionOk =
+              rawExpectedSession === undefined ||
+              (typeof rawExpectedSession === "string" &&
+                rawExpectedSession.length > 0 &&
+                rawExpectedSession === activeSession.session.id);
+
+            if (!expectedUserOk || !expectedSessionOk) {
+              request.log.info(
+                { requestId: request.id, event: "auth.signout_context_mismatch" },
+                "Rejected sign-out request with mismatched expected session context",
+              );
+              return reply.status(409).send({
+                error: {
+                  code: SESSION_CONTEXT_MISMATCH_CODE,
+                  message:
+                    "Your active session changed in another tab. Sign-out was cancelled to protect the newer session.",
+                },
+                requestId: request.id,
+              });
+            }
+          }
+        }
+      }
 
       if (route === "/sign-up/email") {
         if (

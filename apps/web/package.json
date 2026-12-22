@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@saved-resources/shared": "0.1.0",
+    "@tanstack/react-query": "^5.108.9",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

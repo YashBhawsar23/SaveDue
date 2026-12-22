@@ -1,0 +1,495 @@
+import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+/**
+ * Strictly allowlisted environment configuration templates permitted in review archives.
+ * Any other `.env` or `.env.*` file (at any directory depth, any casing) is rejected.
+ */
+export const ALLOWED_ENV_TEMPLATES = Object.freeze([
+  ".env.example",
+  ".env.admin.example",
+  ".env.migrate.example",
+  ".env.test.example",
+]);
+
+const ALLOWED_ENV_TEMPLATE_SET = new Set(ALLOWED_ENV_TEMPLATES);
+
+const FORBIDDEN_DIR_SEGMENTS = new Set([
+  ".git",
+  "node_modules",
+  ".local",
+  "pgdata",
+  "dist",
+  "coverage",
+  "test-results",
+  "playwright-report",
+  ".playwright-mcp",
+  ".tmp",
+  "outbox",
+  "logs",
+  "__pycache__",
+]);
+
+const FORBIDDEN_EXACT_FILENAMES = new Set([
+  "pg-admin-password",
+  ".pgpass",
+  ".npmrc",
+  "id_rsa",
+  "id_ed25519",
+  "id_ecdsa",
+  "id_dsa",
+  "credentials.json",
+  "secrets.json",
+]);
+
+const FORBIDDEN_EXTENSIONS = [
+  ".pem",
+  ".key",
+  ".p12",
+  ".pfx",
+  ".jks",
+  ".keystore",
+  ".kdbx",
+  ".dump",
+  ".pgdump",
+  ".sql.gz",
+  ".bak",
+  ".log",
+  ".zip",
+  ".tar",
+  ".tar.gz",
+  ".tgz",
+  ".tsbuildinfo",
+  ".sqlite",
+  ".sqlite3",
+  ".db",
+];
+
+const PRIVATE_KEY_MARKER_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+
+const CREDENTIAL_ENV_KEY_RE =
+  /^(?:ADMIN_DATABASE_URL|DATABASE_URL|DATABASE_MIGRATION_URL|DATABASE_TEST_URL|DATABASE_TEST_MIGRATION_URL|MIGRATOR_DB_PASSWORD|APP_DB_PASSWORD|TEST_MIGRATOR_DB_PASSWORD|TEST_APP_DB_PASSWORD|BETTER_AUTH_SECRET|ADMIN_DB_PASSWORD)$/;
+
+/**
+ * Normalises a candidate archive entry path to POSIX separators and rejects
+ * unsafe path forms (empty, null bytes, control chars, absolute, drive letter,
+ * UNC, trailing slash, empty segment, `.`, or `..`).
+ *
+ * @param {string} rawPath
+ * @returns {{ ok: true; normalized: string } | { ok: false; reason: string }}
+ */
+function hasControlChar(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function normalizeArchivePath(rawPath) {
+  if (typeof rawPath !== "string" || rawPath.length === 0) {
+    return { ok: false, reason: "Archive entry path must be a non-empty string." };
+  }
+  if (hasControlChar(rawPath)) {
+    return { ok: false, reason: "Archive entry path contains control characters or null bytes." };
+  }
+  if (/^[a-zA-Z]:/.test(rawPath)) {
+    return { ok: false, reason: "Absolute Windows drive paths are forbidden in archive entries." };
+  }
+  const posix = rawPath.replaceAll("\\", "/");
+  if (posix.startsWith("/")) {
+    return { ok: false, reason: "Absolute or UNC paths are forbidden in archive entries." };
+  }
+  if (posix.endsWith("/")) {
+    return {
+      ok: false,
+      reason: "Directory-style trailing slashes are forbidden in archive entries.",
+    };
+  }
+  const segments = posix.split("/");
+  for (const seg of segments) {
+    if (seg.length === 0) {
+      return { ok: false, reason: "Archive entry path contains an empty segment." };
+    }
+    if (seg === "." || seg === "..") {
+      return { ok: false, reason: "Relative dot or parent-directory traversal is forbidden." };
+    }
+  }
+  return { ok: true, normalized: segments.join("/") };
+}
+
+/**
+ * Validates a single archive entry path against fail-closed security exclusion rules.
+ * Checks run case-insensitively across every directory segment and the basename.
+ *
+ * @param {string} rawPath
+ * @returns {{ ok: true; normalized: string } | { ok: false; reason: string }}
+ */
+export function validateArchiveEntryPath(rawPath) {
+  const norm = normalizeArchivePath(rawPath);
+  if (!norm.ok) return norm;
+
+  const segments = norm.normalized.split("/");
+  const lowerSegments = segments.map((s) => s.toLowerCase());
+  const dirSegments = lowerSegments.slice(0, -1);
+  const basename = lowerSegments[lowerSegments.length - 1] ?? "";
+
+  for (const seg of dirSegments) {
+    if (FORBIDDEN_DIR_SEGMENTS.has(seg)) {
+      return { ok: false, reason: `Forbidden directory segment "${seg}".` };
+    }
+  }
+  if (FORBIDDEN_DIR_SEGMENTS.has(basename)) {
+    return { ok: false, reason: `Forbidden directory/file name "${basename}".` };
+  }
+
+  // Strictly default-deny all `.env` / `.env.*` files unless explicitly allowlisted.
+  if (basename === ".env" || basename.startsWith(".env.")) {
+    if (!ALLOWED_ENV_TEMPLATE_SET.has(basename)) {
+      return {
+        ok: false,
+        reason: `Non-allowlisted environment file "${basename}" is strictly forbidden.`,
+      };
+    }
+  }
+
+  if (FORBIDDEN_EXACT_FILENAMES.has(basename)) {
+    return { ok: false, reason: `Forbidden credential filename "${basename}".` };
+  }
+
+  for (const ext of FORBIDDEN_EXTENSIONS) {
+    if (basename.endsWith(ext)) {
+      return { ok: false, reason: `Forbidden file extension "${ext}".` };
+    }
+  }
+
+  return { ok: true, normalized: norm.normalized };
+}
+
+/**
+ * Validates an entire list of archive entries, rejecting unsafe paths,
+ * forbidden files/directories, and case-insensitive duplicate entries.
+ *
+ * @param {string[]} entryPaths
+ * @returns {{ ok: boolean; errors: Array<{ entry: string; reason: string }>; normalizedEntries: string[] }}
+ */
+export function validateArchiveEntries(entryPaths) {
+  const errors = [];
+  const normalizedEntries = [];
+  const seenLower = new Map();
+
+  for (const rawEntry of entryPaths) {
+    const res = validateArchiveEntryPath(rawEntry);
+    if (!res.ok) {
+      errors.push({ entry: rawEntry, reason: res.reason });
+      continue;
+    }
+    const lowerKey = res.normalized.toLowerCase();
+    if (seenLower.has(lowerKey)) {
+      errors.push({
+        entry: rawEntry,
+        reason: `Duplicate archive entry (conflicts case-insensitively with "${seenLower.get(lowerKey)}").`,
+      });
+      continue;
+    }
+    seenLower.set(lowerKey, res.normalized);
+    normalizedEntries.push(res.normalized);
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    normalizedEntries,
+  };
+}
+
+/**
+ * Collects reviewed project files explicitly via Git tracked + non-ignored
+ * untracked file listings (never blindly walking the filesystem).
+ *
+ * @param {string} repoRoot
+ * @returns {string[]}
+ */
+export function collectReviewedProjectFiles(repoRoot) {
+  const readGitList = (args) => {
+    const out = execFileSync("git", ["-C", repoRoot, ...args], {
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    return out.split("\0").filter((item) => item.length > 0);
+  };
+
+  const tracked = readGitList(["ls-files", "-z"]);
+  const untracked = readGitList(["ls-files", "--others", "--exclude-standard", "-z"]);
+  const unique = new Set();
+
+  for (const rel of [...tracked, ...untracked]) {
+    const full = path.join(repoRoot, rel);
+    if (!fs.existsSync(full)) continue;
+    const stat = fs.lstatSync(full);
+    if (stat.isSymbolicLink() || !stat.isFile()) continue;
+    unique.add(rel);
+  }
+
+  const candidates = Array.from(unique);
+  const validation = validateArchiveEntries(candidates);
+  if (!validation.ok) {
+    const summary = validation.errors.map((e) => `${e.entry}: ${e.reason}`).join("; ");
+    throw new Error(`Refusing archive build — disallowed candidate file(s): ${summary}`);
+  }
+  return validation.normalizedEntries.sort();
+}
+
+/**
+ * Extracts non-empty secret values in memory from local ignored `.env*` files
+ * and `.local/pg-admin-password` strictly for negative content scanning.
+ * Values are NEVER logged, printed, or written anywhere.
+ *
+ * @param {string} repoRoot
+ * @returns {string[]}
+ */
+export function loadLocalSecretScanLiterals(repoRoot) {
+  const literals = new Set();
+  const envFiles = [".env", ".env.admin", ".env.migrate", ".env.test", ".env.local"];
+  for (const name of envFiles) {
+    const full = path.join(repoRoot, name);
+    if (!fs.existsSync(full)) continue;
+    const text = fs.readFileSync(full, "utf8");
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#") || !trimmed.includes("=")) continue;
+      const idx = trimmed.indexOf("=");
+      const key = trimmed.slice(0, idx).trim();
+      const val = trimmed.slice(idx + 1).trim();
+      if (!CREDENTIAL_ENV_KEY_RE.test(key) || val.length < 8) continue;
+      literals.add(val);
+      if (val.includes("://")) {
+        try {
+          const parsed = new URL(val);
+          if (parsed.password && parsed.password.length >= 8) {
+            literals.add(parsed.password);
+          }
+        } catch {
+          // Ignore malformed URL value.
+        }
+      }
+    }
+  }
+  const pwFile = path.join(repoRoot, ".local", "pg-admin-password");
+  if (fs.existsSync(pwFile)) {
+    const val = fs.readFileSync(pwFile, "utf8").trim();
+    if (val.length >= 8) literals.add(val);
+  }
+  return Array.from(literals);
+}
+
+/**
+ * Independently reopens a finished ZIP file, validates every actual central-directory
+ * entry path, checks CRC integrity, scans text content for private keys and optional
+ * forbidden literals (without ever printing literal values), and computes SHA-256.
+ *
+ * @param {string} zipPath
+ * @param {{ forbiddenLiterals?: string[]; requiredPaths?: string[] }} [options]
+ */
+export function verifyZipArchiveFile(zipPath, options = {}) {
+  const pythonBin = process.platform === "win32" ? "python" : "python3";
+  const inspectPy = `
+import hashlib, json, os, re, sys, zipfile
+
+zip_path = sys.argv[1]
+payload = json.loads(sys.stdin.read())
+forbidden_literals = payload.get("forbiddenLiterals", [])
+private_key_re = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+binary_exts = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff", ".woff2")
+
+with zipfile.ZipFile(zip_path, "r") as zf:
+    bad = zf.testzip()
+    if bad is not None:
+        print(json.dumps({"ok": False, "error": f"CRC check failed on entry: {bad}"}))
+        sys.exit(0)
+    names = zf.namelist()
+    content_hits = []
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        name = info.filename
+        lower = name.lower()
+        if lower.endswith(binary_exts):
+            continue
+        raw = zf.read(info)
+        text = raw.decode("utf-8", errors="ignore")
+        if private_key_re.search(text):
+            content_hits.append({"entry": name, "reason": "private_key_marker"})
+        for lit in forbidden_literals:
+            if lit and lit in text:
+                content_hits.append({"entry": name, "reason": "matched_local_secret_literal"})
+                break
+
+h = hashlib.sha256()
+with open(zip_path, "rb") as f:
+    for chunk in iter(lambda: f.read(65536), b""):
+        h.update(chunk)
+
+print(json.dumps({
+    "ok": True,
+    "names": names,
+    "contentHits": content_hits,
+    "sizeBytes": os.path.getsize(zip_path),
+    "sha256": h.hexdigest(),
+}))
+`;
+  const rawOut = execFileSync(pythonBin, ["-c", inspectPy, zipPath], {
+    input: JSON.stringify({ forbiddenLiterals: options.forbiddenLiterals ?? [] }),
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  const report = JSON.parse(rawOut);
+  if (!report.ok) {
+    return { ok: false, errors: [{ entry: zipPath, reason: report.error }], ...report };
+  }
+
+  const entryCheck = validateArchiveEntries(report.names);
+  const errors = [...entryCheck.errors];
+
+  for (const hit of report.contentHits) {
+    errors.push({ entry: hit.entry, reason: `Secret content scan hit (${hit.reason}).` });
+  }
+
+  const presentSet = new Set(entryCheck.normalizedEntries);
+  for (const req of options.requiredPaths ?? []) {
+    if (!presentSet.has(req)) {
+      errors.push({ entry: req, reason: "Required review file is missing from archive." });
+    }
+  }
+
+  const envTemplatesIncluded = entryCheck.normalizedEntries.filter((e) => {
+    const base = e.toLowerCase().split("/").pop() ?? "";
+    return base.startsWith(".env");
+  });
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    entryCount: report.names.length,
+    sizeBytes: report.sizeBytes,
+    sha256: report.sha256,
+    envTemplatesIncluded,
+    contentHitCount: report.contentHits.length,
+  };
+}
+
+/**
+ * Builds a deterministic, strictly allowlisted review ZIP archive and immediately
+ * reopens & independently verifies it (removing the output file if verification fails).
+ *
+ * @param {{ repoRoot: string; outputZipPath: string; requiredPaths?: string[]; extraForbiddenLiterals?: string[] }} params
+ */
+export function buildAndVerifyReviewArchive({
+  repoRoot,
+  outputZipPath,
+  requiredPaths = [],
+  extraForbiddenLiterals = [],
+}) {
+  const entries = collectReviewedProjectFiles(repoRoot);
+  const pythonBin = process.platform === "win32" ? "python" : "python3";
+
+  const tempZipPath = `${outputZipPath}.building-${crypto.randomBytes(6).toString("hex")}.tmp`;
+  const buildPy = `
+import json, os, sys, zipfile
+
+repo_root = sys.argv[1]
+out_path = sys.argv[2]
+entries = json.loads(sys.stdin.read())
+
+with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    for rel in entries:
+        zf.write(os.path.join(repo_root, rel), rel)
+`;
+  try {
+    execFileSync(pythonBin, ["-c", buildPy, repoRoot, tempZipPath], {
+      input: JSON.stringify(entries),
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    const literals = [...loadLocalSecretScanLiterals(repoRoot), ...extraForbiddenLiterals];
+    const verification = verifyZipArchiveFile(tempZipPath, {
+      forbiddenLiterals: literals,
+      requiredPaths,
+    });
+    if (!verification.ok) {
+      fs.rmSync(tempZipPath, { force: true });
+      const summary = verification.errors.map((e) => `${e.entry}: ${e.reason}`).join("; ");
+      throw new Error(`Archive verification FAILED (output discarded): ${summary}`);
+    }
+    fs.renameSync(tempZipPath, outputZipPath);
+    return verification;
+  } catch (err) {
+    fs.rmSync(tempZipPath, { force: true });
+    throw err;
+  }
+}
+
+export function scanPrivateKeyMarker(text) {
+  return PRIVATE_KEY_MARKER_RE.test(text);
+}
+
+const isMain =
+  typeof process.argv[1] === "string" && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isMain) {
+  const args = process.argv.slice(2);
+  const cmd = args[0] ?? "verify";
+  const repoRoot = process.cwd();
+  try {
+    if (cmd === "build") {
+      const outPath = args[1];
+      if (!outPath) {
+        throw new Error("Usage: node scripts/review-archive.mjs build <output-zip-path>");
+      }
+      const requiredPaths = [
+        "package.json",
+        "package-lock.json",
+        "apps/web/src/auth-context.tsx",
+        "apps/web/src/router.tsx",
+        "apps/api/src/app.ts",
+        "scripts/review-archive.mjs",
+        "docs/stages/stage-06/07-verification-report.md",
+        "docs/stages/stage-06/08-requirements-traceability.md",
+        "docs/stages/stage-06/09-known-issues-and-handover.md",
+        "docs/stages/stage-06/12-final-security-handover-and-verification.md",
+      ];
+      const result = buildAndVerifyReviewArchive({
+        repoRoot,
+        outputZipPath: path.resolve(outPath),
+        requiredPaths,
+      });
+      console.log(
+        JSON.stringify(
+          { action: "build", outputZipPath: path.resolve(outPath), ...result },
+          null,
+          2,
+        ),
+      );
+    } else if (cmd === "verify") {
+      const zipPath = args[1];
+      if (!zipPath) {
+        throw new Error("Usage: node scripts/review-archive.mjs verify <zip-path>");
+      }
+      const result = verifyZipArchiveFile(path.resolve(zipPath), {
+        forbiddenLiterals: loadLocalSecretScanLiterals(repoRoot),
+      });
+      console.log(
+        JSON.stringify({ action: "verify", zipPath: path.resolve(zipPath), ...result }, null, 2),
+      );
+      if (!result.ok) process.exit(1);
+    } else {
+      throw new Error(`Unknown command "${cmd}". Expected: build | verify`);
+    }
+  } catch (err) {
+    console.error(`[review-archive] ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+}
