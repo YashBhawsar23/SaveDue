@@ -86,6 +86,7 @@ import {
 } from "./auth.js";
 import type { ApiConfig } from "./config.js";
 import { createEmailAdapter, type AuthEmailAdapter } from "./email.js";
+import { registerResourceRoutes } from "./resources-routes.js";
 
 export interface AuthenticatedContext {
   userId: string;
@@ -105,6 +106,7 @@ declare module "fastify" {
 
 export interface BuildAppOptions {
   logger?: FastifyServerOptions["logger"];
+  disableRequestLogging?: boolean;
   databasePool?: Pool;
   readinessTimeoutMs?: number;
   readinessCheck?: () => Promise<DatabaseReadinessResult>;
@@ -196,7 +198,7 @@ export async function buildApp(
     // resolution in `getTrustedClientIp` so Fastify never trusts spoofed XFF.
     trustProxy: false,
     logController: new LogController({
-      disableRequestLogging: config.NODE_ENV === "test",
+      disableRequestLogging: options.disableRequestLogging ?? config.NODE_ENV === "test",
     }),
   });
 
@@ -211,7 +213,8 @@ export async function buildApp(
       pathname.startsWith("/api/auth") ||
       pathname.startsWith("/api/me") ||
       pathname.startsWith("/api/sessions") ||
-      pathname.startsWith("/api/account")
+      pathname.startsWith("/api/account") ||
+      pathname.startsWith("/api/resources")
     ) {
       applyAuthSecurityHeaders(reply);
     }
@@ -224,13 +227,17 @@ export async function buildApp(
         info: {
           title: `${APP_WORKING_NAME} API (Working Title)`,
           description:
-            "Stage 03 authentication, account management, and PostgreSQL foundation API. Native Better Auth routes under /api/auth/* are documented separately in docs/architecture/authentication.md.",
-          version: "0.3.0",
+            "Stage 04 core resource management, authentication, account management, and PostgreSQL foundation API. Native Better Auth routes under /api/auth/* are documented separately in docs/architecture/authentication.md.",
+          version: "0.4.0",
         },
         tags: [
           { name: "Operations", description: "Process liveness and database readiness" },
           { name: "Account", description: "Authenticated self-scoped profile and lifecycle" },
           { name: "Sessions", description: "Safe active session listing and revocation" },
+          {
+            name: "Resources",
+            description: "Save-first owner-scoped link and resource management",
+          },
         ],
       },
       transform: jsonSchemaTransform,
@@ -466,7 +473,7 @@ export async function buildApp(
       schema: {
         tags: ["Operations"],
         summary: "API readiness probe",
-        description: "Verifies database connectivity and required Stage 03 schema migration state.",
+        description: "Verifies database connectivity and required Stage 04 schema migration state.",
         response: {
           200: readyResponseSchema,
           503: notReadyResponseSchema,
@@ -1460,6 +1467,15 @@ export async function buildApp(
       return reply.status(200).send({ deleted: true as const });
     },
   );
+
+  // --- Stage 04 core resource management endpoints (`/api/resources`) ---
+  registerResourceRoutes(app, {
+    config,
+    databasePool,
+    requireVerifiedAuth,
+    enforceOriginCheck,
+    enforceRateLimit,
+  });
 
   app.setNotFoundHandler((request, reply) => {
     return reply.status(404).send(

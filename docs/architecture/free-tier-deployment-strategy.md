@@ -40,16 +40,16 @@ If a required capability cannot be satisfied **securely** within ₹0 (\$0) per 
 
 ## 2. Preliminary Infrastructure Provider Candidates
 
-| Concern                        | Preliminary Candidate                                     | Role / Notes                                                                                                      | Verification Status                 |
-| ------------------------------ | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| Backend API hosting            | **Render Free**                                           | Lightweight stateless Node.js/Fastify service targeting ~512 MB RAM                                               | Preliminary / unverified (Stage 19) |
-| Static frontend hosting        | **Cloudflare Pages**                                      | Optional static Vite SPA delivery (`apps/web/dist`)                                                               | Preliminary / unverified (Stage 19) |
-| Durable PostgreSQL database    | **Neon Free** (or suitable durable free-tier alternative) | Primary relational store, FTS, and future durable job queue; **do not** use expiring free DBs as primary database | Preliminary / unverified (Stage 19) |
-| Authentication                 | **Better Auth** (self-hosted in PostgreSQL)               | Evaluated in Stage 03; zero external SaaS cost or per-MAU vendor lock-in                                          | Pending Stage 03 evaluation         |
-| Scheduled execution / triggers | **Cloudflare Workers Cron Triggers** (or equivalent)      | Authenticated trigger invoking bounded batch worker execution                                                     | Preliminary / unverified (Stage 08) |
-| AI inference                   | **Cloudflare Workers AI** (or other suitable free tier)   | Accessed via provider-independent adapter with strict quotas and privacy minimisation                             | Preliminary / unverified (Stage 10) |
-| Transactional email            | **Resend** (or other suitable free tier)                  | Accessed via provider-independent adapter; local outbox remains approved for Stage 03 dev/testing                 | Preliminary / unverified (Stage 12) |
-| CI/CD & automated testing      | **GitHub Actions**                                        | Existing CI workflow (`ubuntu-latest`, disposable `postgres:18` service, read-only permissions)                   | Active baseline (verify each stage) |
+| Concern                        | Preliminary Candidate                                     | Role / Notes                                                                                                      | Verification Status                         |
+| ------------------------------ | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Backend API hosting            | **Render Free**                                           | Lightweight stateless Node.js/Fastify service targeting ~512 MB RAM                                               | Preliminary / unverified (Stage 19)         |
+| Static frontend hosting        | **Cloudflare Pages**                                      | Optional static Vite SPA delivery (`apps/web/dist`)                                                               | Preliminary / unverified (Stage 19)         |
+| Durable PostgreSQL database    | **Neon Free** (or suitable durable free-tier alternative) | Primary relational store, FTS, and future durable job queue; **do not** use expiring free DBs as primary database | Preliminary / unverified (Stage 19)         |
+| Authentication                 | **Better Auth** (self-hosted in PostgreSQL)               | Approved in Stage 03 (`2804644`); zero external SaaS cost or per-MAU vendor lock-in                               | Approved (Stage 03, `S3-39` owner-accepted) |
+| Scheduled execution / triggers | **Cloudflare Workers Cron Triggers** (or equivalent)      | Authenticated trigger invoking bounded batch worker execution                                                     | Preliminary / unverified (Stage 08)         |
+| AI inference                   | **Cloudflare Workers AI** (or other suitable free tier)   | Accessed via provider-independent adapter with strict quotas and privacy minimisation                             | Preliminary / unverified (Stage 10)         |
+| Transactional email            | **Resend** (or other suitable free tier)                  | Accessed via provider-independent adapter; local outbox remains approved for Stage 03 dev/testing                 | Preliminary / unverified (Stage 12)         |
+| CI/CD & automated testing      | **GitHub Actions**                                        | Existing CI workflow (`ubuntu-latest`, disposable `postgres:18` service, read-only permissions)                   | Active baseline (verify each stage)         |
 
 Before selecting or integrating any external provider in its dedicated stage, verify its current official:
 
@@ -108,7 +108,8 @@ Engineering practices required across all stages:
 
 ## 7. Authentication Compatibility
 
-- **Better Auth** remains the candidate self-hosted authentication library for evaluation in Stage 03, keeping identity, session, and credential storage inside our own PostgreSQL database at ₹0 (\$0) per month.
+- **Better Auth** (self-hosted in PostgreSQL) is implemented and approved in Stage 03 (`2804644`), keeping identity, session, and credential storage inside our own PostgreSQL database at ₹0 (\$0) per month.
+- Stage 04 resource management reuses the exact same PostgreSQL database, connection pool, and API process with bounded per-user quotas (`RESOURCE_QUOTA_PER_USER=1000`), keyset pagination (default `25`, max `100`), and durable PG rate limits — zero new paid services, caches, or external APIs.
 - Zero-cost operation must **never** weaken password hashing parameters, session revocation, CSRF/origin validation, cookie security attributes, token protection, rate limiting, or Row-Level Security (RLS).
 
 ---

@@ -3,6 +3,8 @@ import { z } from "zod";
 export { APP_SLUG, APP_WORKING_NAME, APP_WORKING_TAGLINE } from "./constants.js";
 export * from "./auth-validation.js";
 export * from "./auth.js";
+export * from "./resource-url.js";
+export * from "./resources.js";
 
 export const healthResponseSchema = z.object({
   status: z.literal("ok"),

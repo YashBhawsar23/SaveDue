@@ -1,33 +1,33 @@
 # Development Roadmap
 
-> **Governance Rule:** This project follows a strict **stage-gated development lifecycle** and a mandatory **₹0 (\$0) per month** zero-cost infrastructure constraint (`NFR-COST-001`; see [`docs/architecture/free-tier-deployment-strategy.md`](../architecture/free-tier-deployment-strategy.md)). Stages 01 (`95c2ac6`) and 02 (`2e70f24`, feature `d0707e6`) are approved and merged into `main`. **Stage 03 has not started yet** and awaits the detailed Stage 03 implementation prompt.
+> **Governance Rule:** This project follows a strict **stage-gated development lifecycle** and a mandatory **₹0 (\$0) per month** zero-cost infrastructure constraint (`NFR-COST-001`; see [`docs/architecture/free-tier-deployment-strategy.md`](../architecture/free-tier-deployment-strategy.md)). Stages 01 (`95c2ac6`), 02 (`2e70f24`, feature `d0707e6`), and 03 (`2804644`, feature `907c302`) are approved and merged into `main`. **Stage 04 (with Stage 04-R remediation)** is implemented locally and awaits independent review.
 >
 > **Permanent Stage-Gate Requirement (Stages 03–20):** Every subsequent stage must evaluate zero-cost / free-tier feasibility, avoid mandatory paid dependencies, prevent unapproved recurring costs or automatic overages, and keep runtime design compatible with resource-constrained free hosting (~512 MB RAM backend target) without weakening security or isolation.
 
 ## Stage Summary
 
-| Stage | Title                                                     | Status                                       |
-| ----- | --------------------------------------------------------- | -------------------------------------------- |
-| 01    | Product Planning, Architecture and Engineering Foundation | **Approved (`95c2ac6`)**                     |
-| 02    | Backend Foundation and Database Infrastructure            | **Approved (`2e70f24`)**                     |
-| 03    | Authentication, Accounts and Data Isolation               | **Implemented — Pending Independent Review** |
-| 04    | Core Link and Resource Management                         | Not started                                  |
-| 05    | Categories, Tags, Notes and Resource Organisation         | Not started                                  |
-| 06    | Core Application UI and Design System                     | Not started                                  |
-| 07    | Search, Filters, Sorting and Pagination                   | Not started                                  |
-| 08    | Durable Background Job Infrastructure                     | Not started                                  |
-| 09    | Secure Webpage Extraction                                 | Not started                                  |
-| 10    | AI Enrichment and Intelligent Categorisation              | Not started                                  |
-| 11    | Reminders and Resource Lifecycle                          | Not started                                  |
-| 12    | Notification and Email Delivery                           | Not started                                  |
-| 13    | Dashboard and Integrated User Experience                  | Not started                                  |
-| 14    | Import, Export and Data Portability                       | Not started                                  |
-| 15    | Browser Extension                                         | Not started                                  |
-| 16    | Advanced Intelligence and Semantic Search                 | Not started                                  |
-| 17    | Privacy, Security and Abuse Prevention Audit              | Not started                                  |
-| 18    | Performance, Accessibility and Quality Audit              | Not started                                  |
-| 19    | Production Infrastructure, CI/CD and Observability        | Not started                                  |
-| 20    | Final Acceptance, Deployment and Launch                   | Not started                                  |
+| Stage | Title                                                     | Status                                              |
+| ----- | --------------------------------------------------------- | --------------------------------------------------- |
+| 01    | Product Planning, Architecture and Engineering Foundation | **Approved (`95c2ac6`)**                            |
+| 02    | Backend Foundation and Database Infrastructure            | **Approved (`2e70f24`)**                            |
+| 03    | Authentication, Accounts and Data Isolation               | **Approved (`2804644`, feature `907c302`)**         |
+| 04    | Core Link and Resource Management                         | **Implemented (04-R) — Pending Independent Review** |
+| 05    | Categories, Tags, Notes and Resource Organisation         | Not started                                         |
+| 06    | Core Application UI and Design System                     | Not started                                         |
+| 07    | Search, Filters, Sorting and Pagination                   | Not started                                         |
+| 08    | Durable Background Job Infrastructure                     | Not started                                         |
+| 09    | Secure Webpage Extraction                                 | Not started                                         |
+| 10    | AI Enrichment and Intelligent Categorisation              | Not started                                         |
+| 11    | Reminders and Resource Lifecycle                          | Not started                                         |
+| 12    | Notification and Email Delivery                           | Not started                                         |
+| 13    | Dashboard and Integrated User Experience                  | Not started                                         |
+| 14    | Import, Export and Data Portability                       | Not started                                         |
+| 15    | Browser Extension                                         | Not started                                         |
+| 16    | Advanced Intelligence and Semantic Search                 | Not started                                         |
+| 17    | Privacy, Security and Abuse Prevention Audit              | Not started                                         |
+| 18    | Performance, Accessibility and Quality Audit              | Not started                                         |
+| 19    | Production Infrastructure, CI/CD and Observability        | Not started                                         |
+| 20    | Final Acceptance, Deployment and Launch                   | Not started                                         |
 
 ---
 
@@ -64,18 +64,18 @@
 - **Quality gates:** Auth abuse/token expiry tests, CSRF/origin protection, cross-account access denied tests.
 - **Acceptance criteria:** Verified end-to-end account lifecycle and strict user-level isolation.
 - **Exclusions:** Resource CRUD, AI, reminders, social OAuth (unless separately approved).
-- **Completion status:** Implemented locally — **pending independent review and approval** (`better-auth@1.7.31`, `kysely@0.29.10`, migration `0003_auth_and_user_preferences`, `FORCE ROW LEVEL SECURITY` on `app.user_preferences`, local dev email outbox, 13 UI routes, Playwright + `@axe-core/playwright` E2E, `81/81` unit tests, `22/22` real PG `18.6` integration tests; `S3-39` session-token exception documented in `ADR-0008`).
+- **Completion status:** Approved and merged into `main` (`2804644`, feature `907c302`; `better-auth@1.7.31`, `kysely@0.29.10`, migration `0003_auth_and_user_preferences`, `FORCE ROW LEVEL SECURITY` on `app.user_preferences`, local dev email outbox, advisory-lock credential mutation coordination, `S3-39` exception formally accepted by project owner on 2026-12-22).
 
 ### Stage 04 — Core Link and Resource Management
 
 - **Objective:** Implement URL-first resource creation, manual editing, URL normalisation, per-user duplicate detection, favourite/archive/restore/delete, and user-vs-AI field separation.
-- **Scope:** Resource schema/migrations, REST API (OpenAPI draft), Zod schemas, unit and DB integration tests.
+- **Scope:** Resource schema/migrations (`0004_core_resources.sql`), REST API (`/api/resources`, OpenAPI), Zod schemas, unit and DB integration tests.
 - **Dependencies:** Stage 03 approval.
-- **Deliverables:** Resource CRUD endpoints, duplicate detection, lifecycle state rules.
-- **Quality gates:** URL validation, cross-account isolation, idempotent/safe deletion, no dependency on AI/fetching.
+- **Deliverables:** Resource CRUD endpoints, duplicate detection, lifecycle state rules, Stage 04-R remediation report.
+- **Quality gates:** Strict URL validation, cross-account isolation + RLS, optimistic concurrency, canonical owner lock ordering, idempotent deletion, zero dependency on AI/fetching.
 - **Acceptance criteria:** Resources persist instantly with only a URL and stay isolated per user.
 - **Exclusions:** Webpage fetching, AI enrichment, reminders, full-text search.
-- **Completion status:** Not started.
+- **Completion status:** Implemented locally (Stage 04 + Stage 04-R remediation) — **pending independent review** (`CRIT-68` remote CI pending authorised push).
 
 ### Stage 05 — Categories, Tags, Notes and Resource Organisation
 

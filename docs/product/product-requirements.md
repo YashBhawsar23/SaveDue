@@ -1,8 +1,8 @@
 # Product Requirements Document (PRD)
 
-> **Project Identifier:** `saved-resources` (**Saved Resources** — temporary working title; final product name and brand identity remain undecided).
-> **Document Status:** Stage 01 Draft (baseline product definition; subject to independent review).
-> **Implementation Status:** Only the Stage 01 engineering foundation is authorised. All product features described below are **planned requirements**, **not** implemented capabilities.
+> **Project Identifier:** `saved-resources` (**SaveDue**; initial working title `Saved Resources`).
+> **Document Status:** Living PRD (updated through Stage 04-R).
+> **Implementation Status:** Stages 01–03 are approved and merged into `main` (`2804644`). Stage 04 (`FR-RESOURCE-001`, `004`, `005` partial, `007`, `009` partial, `010` structural separation) is implemented locally with Stage 04-R remediation and awaits independent review. All later requirements remain **planned**, **not** implemented.
 
 ---
 

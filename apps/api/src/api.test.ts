@@ -105,6 +105,8 @@ describe("OpenAPI documentation", () => {
       "/api/account/delete",
       "/api/account/password",
       "/api/me",
+      "/api/resources",
+      "/api/resources/{resourceId}",
       "/api/sessions",
       "/api/sessions/revoke-others",
       "/api/sessions/{sessionId}",

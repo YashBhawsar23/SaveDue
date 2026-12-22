@@ -214,7 +214,7 @@ describe("FIX-01 protected metadata & least-privilege runtime role enforcement",
     const allowed = await appPool.query<{ stage_version: string }>(
       "SELECT stage_version FROM app.foundation_metadata WHERE id = 1",
     );
-    expect(allowed.rows[0]?.stage_version).toBe("stage-03");
+    expect(allowed.rows[0]?.stage_version).toBe("stage-04");
 
     await expect(
       appPool.query("INSERT INTO app.foundation_metadata (id, stage_version) VALUES (2, 'evil')"),

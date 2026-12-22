@@ -103,6 +103,10 @@ const apiConfigSchema = z
     AUTH_RATE_LIMIT_SIGN_IN_MAX: z.coerce.number().int().min(2).max(1000).default(10),
     AUTH_RATE_LIMIT_REGISTER_MAX: z.coerce.number().int().min(2).max(1000).default(10),
     AUTH_RATE_LIMIT_EMAIL_MAX: z.coerce.number().int().min(1).max(100).default(5),
+    RESOURCE_QUOTA_PER_USER: z.coerce.number().int().min(1).max(100000).default(1000),
+    RESOURCE_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(10).max(86400).default(60),
+    RESOURCE_RATE_LIMIT_READ_MAX: z.coerce.number().int().min(1).max(10000).default(120),
+    RESOURCE_RATE_LIMIT_WRITE_MAX: z.coerce.number().int().min(1).max(10000).default(60),
   })
   .superRefine((data, ctx) => {
     const defaultOrigin = "http://127.0.0.1:5173";
@@ -303,6 +307,10 @@ const apiConfigSchema = z
       AUTH_RATE_LIMIT_SIGN_IN_MAX: data.AUTH_RATE_LIMIT_SIGN_IN_MAX,
       AUTH_RATE_LIMIT_REGISTER_MAX: data.AUTH_RATE_LIMIT_REGISTER_MAX,
       AUTH_RATE_LIMIT_EMAIL_MAX: data.AUTH_RATE_LIMIT_EMAIL_MAX,
+      RESOURCE_QUOTA_PER_USER: data.RESOURCE_QUOTA_PER_USER,
+      RESOURCE_RATE_LIMIT_WINDOW_SECONDS: data.RESOURCE_RATE_LIMIT_WINDOW_SECONDS,
+      RESOURCE_RATE_LIMIT_READ_MAX: data.RESOURCE_RATE_LIMIT_READ_MAX,
+      RESOURCE_RATE_LIMIT_WRITE_MAX: data.RESOURCE_RATE_LIMIT_WRITE_MAX,
     };
   });
 
@@ -340,6 +348,10 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     AUTH_RATE_LIMIT_SIGN_IN_MAX: env.AUTH_RATE_LIMIT_SIGN_IN_MAX || undefined,
     AUTH_RATE_LIMIT_REGISTER_MAX: env.AUTH_RATE_LIMIT_REGISTER_MAX || undefined,
     AUTH_RATE_LIMIT_EMAIL_MAX: env.AUTH_RATE_LIMIT_EMAIL_MAX || undefined,
+    RESOURCE_QUOTA_PER_USER: env.RESOURCE_QUOTA_PER_USER || undefined,
+    RESOURCE_RATE_LIMIT_WINDOW_SECONDS: env.RESOURCE_RATE_LIMIT_WINDOW_SECONDS || undefined,
+    RESOURCE_RATE_LIMIT_READ_MAX: env.RESOURCE_RATE_LIMIT_READ_MAX || undefined,
+    RESOURCE_RATE_LIMIT_WRITE_MAX: env.RESOURCE_RATE_LIMIT_WRITE_MAX || undefined,
   });
 
   if (!result.success) {

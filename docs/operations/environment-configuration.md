@@ -23,6 +23,10 @@ All variables are documented in [`.env.example`](../../.env.example). Every Stag
 | `DATABASE_QUERY_TIMEOUT_MS`                | API/DB (private)    | No       | `5000`                            | Query/statement timeout (`500`–`60000`).                                                                             |
 | `DATABASE_IDLE_TIMEOUT_MS`                 | API/DB (private)    | No       | `30000`                           | Idle client eviction (`1000`–`300000`).                                                                              |
 | `DATABASE_READINESS_TIMEOUT_MS`            | API/DB (private)    | No       | `2000`                            | Bounded `/ready` check timeout (`250`–`10000`).                                                                      |
+| `RESOURCE_QUOTA_PER_USER`                  | API (private)       | No       | `1000`                            | Maximum total saved resources (active + archived) per account (Stage 04).                                            |
+| `RESOURCE_RATE_LIMIT_WINDOW_SECONDS`       | API (private)       | No       | `60`                              | Sliding/fixed window in seconds for `/api/resources` read/write limits (Stage 04).                                   |
+| `RESOURCE_RATE_LIMIT_READ_MAX`             | API (private)       | No       | `120`                             | Max resource read requests per user per window (Stage 04).                                                           |
+| `RESOURCE_RATE_LIMIT_WRITE_MAX`            | API (private)       | No       | `60`                              | Max resource write requests per user per window (Stage 04).                                                          |
 | `VITE_API_BASE_URL`                        | Web (public)        | No       | `""`                              | Optional origin prefix for API calls when not using the Vite dev proxy. **Never put secrets in `VITE_*` variables.** |
 
 ## 2. Scoped Environment Files & Precedence (Updated Stage 02-R)
