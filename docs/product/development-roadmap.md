@@ -1,33 +1,33 @@
 # Development Roadmap
 
-> **Governance Rule:** This project follows a strict **stage-gated development lifecycle** and a mandatory **₹0 (\$0) per month** zero-cost infrastructure constraint (`NFR-COST-001`; see [`docs/architecture/free-tier-deployment-strategy.md`](../architecture/free-tier-deployment-strategy.md)). Stages 01 (`95c2ac6`), 02 (`2e70f24`, feature `d0707e6`), and 03 (`2804644`, feature `907c302`) are approved and merged into `main`. **Stage 04 (with Stage 04-R remediation)** is implemented locally and awaits independent review.
+> **Governance Rule:** This project follows a strict **stage-gated development lifecycle** and a mandatory **₹0 (\$0) per month** zero-cost infrastructure constraint (`NFR-COST-001`; see [`docs/architecture/free-tier-deployment-strategy.md`](../architecture/free-tier-deployment-strategy.md)). Stages 01 (`95c2ac6`), 02 (`2e70f24`, feature `d0707e6`), and 03 (`2804644`, feature `907c302`) are approved and merged into `main`. Stage 04 including R2 was approved at `88478c6` with `5b4432b`. The owner reported passing CI runs #15 (feature), #16 (PR #4) and #17 (main). Stage 05 awaits independent review.
 >
 > **Permanent Stage-Gate Requirement (Stages 03–20):** Every subsequent stage must evaluate zero-cost / free-tier feasibility, avoid mandatory paid dependencies, prevent unapproved recurring costs or automatic overages, and keep runtime design compatible with resource-constrained free hosting (~512 MB RAM backend target) without weakening security or isolation.
 
 ## Stage Summary
 
-| Stage | Title                                                     | Status                                              |
-| ----- | --------------------------------------------------------- | --------------------------------------------------- |
-| 01    | Product Planning, Architecture and Engineering Foundation | **Approved (`95c2ac6`)**                            |
-| 02    | Backend Foundation and Database Infrastructure            | **Approved (`2e70f24`)**                            |
-| 03    | Authentication, Accounts and Data Isolation               | **Approved (`2804644`, feature `907c302`)**         |
-| 04    | Core Link and Resource Management                         | **Implemented (04-R) — Pending Independent Review** |
-| 05    | Categories, Tags, Notes and Resource Organisation         | Not started                                         |
-| 06    | Core Application UI and Design System                     | Not started                                         |
-| 07    | Search, Filters, Sorting and Pagination                   | Not started                                         |
-| 08    | Durable Background Job Infrastructure                     | Not started                                         |
-| 09    | Secure Webpage Extraction                                 | Not started                                         |
-| 10    | AI Enrichment and Intelligent Categorisation              | Not started                                         |
-| 11    | Reminders and Resource Lifecycle                          | Not started                                         |
-| 12    | Notification and Email Delivery                           | Not started                                         |
-| 13    | Dashboard and Integrated User Experience                  | Not started                                         |
-| 14    | Import, Export and Data Portability                       | Not started                                         |
-| 15    | Browser Extension                                         | Not started                                         |
-| 16    | Advanced Intelligence and Semantic Search                 | Not started                                         |
-| 17    | Privacy, Security and Abuse Prevention Audit              | Not started                                         |
-| 18    | Performance, Accessibility and Quality Audit              | Not started                                         |
-| 19    | Production Infrastructure, CI/CD and Observability        | Not started                                         |
-| 20    | Final Acceptance, Deployment and Launch                   | Not started                                         |
+| Stage | Title                                                     | Status                                      |
+| ----- | --------------------------------------------------------- | ------------------------------------------- |
+| 01    | Product Planning, Architecture and Engineering Foundation | **Approved (`95c2ac6`)**                    |
+| 02    | Backend Foundation and Database Infrastructure            | **Approved (`2e70f24`)**                    |
+| 03    | Authentication, Accounts and Data Isolation               | **Approved (`2804644`, feature `907c302`)** |
+| 04    | Core Link and Resource Management                         | **Approved (`88478c6`)**                    |
+| 05    | Categories, Tags, Notes and Resource Organisation         | Implemented pending independent review      |
+| 06    | Core Application UI and Design System                     | Not started                                 |
+| 07    | Search, Filters, Sorting and Pagination                   | Not started                                 |
+| 08    | Durable Background Job Infrastructure                     | Not started                                 |
+| 09    | Secure Webpage Extraction                                 | Not started                                 |
+| 10    | AI Enrichment and Intelligent Categorisation              | Not started                                 |
+| 11    | Reminders and Resource Lifecycle                          | Not started                                 |
+| 12    | Notification and Email Delivery                           | Not started                                 |
+| 13    | Dashboard and Integrated User Experience                  | Not started                                 |
+| 14    | Import, Export and Data Portability                       | Not started                                 |
+| 15    | Browser Extension                                         | Not started                                 |
+| 16    | Advanced Intelligence and Semantic Search                 | Not started                                 |
+| 17    | Privacy, Security and Abuse Prevention Audit              | Not started                                 |
+| 18    | Performance, Accessibility and Quality Audit              | Not started                                 |
+| 19    | Production Infrastructure, CI/CD and Observability        | Not started                                 |
+| 20    | Final Acceptance, Deployment and Launch                   | Not started                                 |
 
 ---
 
@@ -75,7 +75,7 @@
 - **Quality gates:** Strict URL validation, cross-account isolation + RLS, optimistic concurrency, canonical owner lock ordering, idempotent deletion, zero dependency on AI/fetching.
 - **Acceptance criteria:** Resources persist instantly with only a URL and stay isolated per user.
 - **Exclusions:** Webpage fetching, AI enrichment, reminders, full-text search.
-- **Completion status:** Implemented locally (Stage 04 + Stage 04-R remediation) — **pending independent review** (`CRIT-68` remote CI pending authorised push).
+- **Completion status:** Approved (`88478c6`).
 
 ### Stage 05 — Categories, Tags, Notes and Resource Organisation
 
@@ -86,7 +86,7 @@
 - **Quality gates:** Cross-account tag/category linking forbidden; bulk limits enforced.
 - **Acceptance criteria:** Users organise resources cleanly with strict ownership guarantees.
 - **Exclusions:** AI-assigned tags/categories, semantic clustering.
-- **Completion status:** Not started.
+- **Completion status:** Implemented pending independent review.
 
 ### Stage 06 — Core Application UI and Design System
 

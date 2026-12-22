@@ -56,3 +56,7 @@ Before public launch:
 - Document subprocessors (hosting, DB, AI, email providers) and data residency.
 - Provide a real privacy/security contact channel.
 - Evaluate data-protection obligations applicable to target jurisdictions (e.g., GDPR, DPDP Act) with qualified counsel.
+
+## Stage 05 organisation
+
+Private means owner access control. This feature supplies no end-to-end encryption or storage encryption guarantee. Notes never enter logs, list bodies, telemetry, browser storage, AI or external processors. Render only as plain text. Exclude from search indexes pending separate privacy review. Treat labels and associations as private. Account deletion cascades to all organisation rows.

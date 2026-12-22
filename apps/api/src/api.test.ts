@@ -99,17 +99,35 @@ describe("OpenAPI documentation", () => {
 
     const res = await app.inject({ method: "GET", url: "/openapi.json" });
     expect(res.statusCode).toBe(200);
-    const spec = res.json<{ openapi: string; paths: Record<string, unknown> }>();
+    const spec = res.json<{
+      openapi: string;
+      info: { version: string };
+      tags: Array<{ name: string }>;
+      paths: Record<string, unknown>;
+    }>();
     expect(spec.openapi).toMatch(/^3\./);
+    expect(spec.info.version).toBe("0.5.0");
+    expect(spec.tags.map((t) => t.name)).toEqual([
+      "Operations",
+      "Account",
+      "Sessions",
+      "Resources",
+      "Organisation",
+    ]);
     expect(Object.keys(spec.paths).sort()).toEqual([
       "/api/account/delete",
       "/api/account/password",
+      "/api/categories",
+      "/api/categories/{categoryId}",
       "/api/me",
       "/api/resources",
+      "/api/resources/bulk",
       "/api/resources/{resourceId}",
       "/api/sessions",
       "/api/sessions/revoke-others",
       "/api/sessions/{sessionId}",
+      "/api/tags",
+      "/api/tags/{tagId}",
       "/health",
       "/ready",
     ]);
@@ -280,4 +298,34 @@ describe("loadApiConfig", () => {
     expect(() => loadApiConfig({ LOG_LEVEL: "verbose" })).toThrow(/LOG_LEVEL/);
     expect(() => loadApiConfig({ API_DOCS_ENABLED: "yes" })).toThrow(/API_DOCS_ENABLED/);
   });
+});
+
+it("sanitises organisation errors even in development and maps only known lock states", async () => {
+  const capture = createLogCapture();
+  app = await buildApp(testConfig, { logger: { level: "info", stream: capture.stream } });
+  for (const [code, status] of [
+    ["55P03", 503],
+    ["40P01", 503],
+    ["23503", 500],
+    ["INVALID_BODY", 400],
+  ] as const) {
+    app.get("/api/tags/test/" + code, async () => {
+      throw Object.assign(new Error("private-marker"), {
+        code,
+        statusCode: status === 400 ? 400 : 500,
+      });
+    });
+  }
+  for (const [code, status] of [
+    ["55P03", 503],
+    ["40P01", 503],
+    ["23503", 500],
+    ["INVALID_BODY", 400],
+  ] as const) {
+    const result = await app.inject({ url: "/api/tags/test/" + code });
+    expect(result.statusCode).toBe(status);
+    if (status === 503) expect(result.headers["retry-after"]).toBe("1");
+    expect(result.body).not.toContain("private-marker");
+  }
+  expect(capture.getRaw()).not.toContain("private-marker");
 });

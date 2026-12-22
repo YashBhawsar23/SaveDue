@@ -1,3 +1,11 @@
+import { encodeResourceCursor, type DecodedResourceCursor } from "./cursor.js";
+export * from "./cursor.js";
+import {
+  checkReferences,
+  lockOwner,
+  writeChildren,
+  type OrganisationInput,
+} from "./organisation-repo.js";
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { withUserTransaction } from "./transactions.js";
@@ -6,6 +14,10 @@ export type ResourceLifecycleStatus = "active" | "archived";
 export type ResourceProcessingLifecycleStatus = "manual";
 
 export interface ResourceRecord {
+  categoryId: string | null;
+  tagIds: string[];
+  hasNote: boolean;
+  note: string | null;
   id: string;
   userId: string;
   originalUrl: string;
@@ -22,6 +34,10 @@ export interface ResourceRecord {
 }
 
 interface RawResourceRow {
+  category_id: string | null;
+  tag_ids?: string[];
+  has_note?: boolean;
+  note?: string | null;
   id: string;
   user_id: string;
   original_url: string;
@@ -50,16 +66,20 @@ const RESOURCE_COLUMNS = `
   archived_at,
   version,
   created_at,
-  updated_at
+  updated_at,category_id
 `;
-
-const RESOURCE_LOCK_TIMEOUT = "5000ms";
-const ISO_MS_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SUMMARY = `${RESOURCE_COLUMNS},
+ ARRAY(SELECT tag_id FROM app.resource_tags t WHERE t.user_id=resources.user_id AND t.resource_id=resources.id ORDER BY tag_id) AS tag_ids,
+ EXISTS(SELECT 1 FROM app.personal_notes n WHERE n.user_id=resources.user_id AND n.resource_id=resources.id) AS has_note`;
+const DETAIL = `${SUMMARY}, (SELECT body FROM app.personal_notes n WHERE n.user_id=resources.user_id AND n.resource_id=resources.id) AS note`;
 
 function mapRow(row: RawResourceRow): ResourceRecord {
   return {
     id: row.id,
+    categoryId: row.category_id,
+    tagIds: row.tag_ids ?? [],
+    hasNote: row.has_note ?? false,
+    note: row.note ?? null,
     userId: row.user_id,
     originalUrl: row.original_url,
     normalisedUrl: row.normalised_url,
@@ -75,56 +95,7 @@ function mapRow(row: RawResourceRow): ResourceRecord {
   };
 }
 
-export interface DecodedResourceCursor {
-  createdAt: Date;
-  id: string;
-}
-
-/**
- * Encodes a lossless millisecond-precision keyset cursor (`created_at DESC, id DESC`).
- */
-export function encodeResourceCursor(input: { createdAt: Date; id: string }): string {
-  const payload = JSON.stringify({
-    c: input.createdAt.toISOString(),
-    i: input.id,
-  });
-  return Buffer.from(payload, "utf8").toString("base64url");
-}
-
-/**
- * Strictly validates an untrusted pagination cursor.
- * Never grants authorisation; only constrains keyset ordering for the authenticated owner.
- */
-export function decodeResourceCursor(raw: string): DecodedResourceCursor | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.length > 512) return null;
-  if (!/^[A-Za-z0-9_-]+$/.test(trimmed)) return null;
-
-  try {
-    const json = Buffer.from(trimmed, "base64url").toString("utf8");
-    const parsed = JSON.parse(json) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const keys = Object.keys(parsed);
-    if (keys.length !== 2 || !("c" in parsed) || !("i" in parsed)) return null;
-
-    const c = parsed.c;
-    const i = parsed.i;
-    if (typeof c !== "string" || !ISO_MS_PATTERN.test(c)) return null;
-    if (typeof i !== "string" || !UUID_PATTERN.test(i)) return null;
-
-    const createdAt = new Date(c);
-    if (!Number.isFinite(createdAt.getTime()) || createdAt.toISOString() !== c) {
-      return null;
-    }
-
-    return { createdAt, id: i.toLowerCase() };
-  } catch {
-    return null;
-  }
-}
-
-export interface CreateResourceInput {
+export interface CreateResourceInput extends OrganisationInput {
   originalUrl: string;
   normalisedUrl: string;
   userTitle: string | null;
@@ -156,13 +127,7 @@ export async function createResource(
   input: CreateResourceInput,
 ): Promise<CreateResourceResult> {
   return withUserTransaction(pool, userId, async (tx) => {
-    await tx.query(`SET LOCAL lock_timeout = '${RESOURCE_LOCK_TIMEOUT}'`);
-
-    const userLock = await tx.query<{ id: string }>(
-      `SELECT id FROM app.users WHERE id = $1 FOR UPDATE`,
-      [userId],
-    );
-    if ((userLock.rowCount ?? 0) === 0) {
+    if (!(await lockOwner(tx, userId))) {
       return { ok: false, reason: "account_missing" };
     }
 
@@ -185,6 +150,7 @@ export async function createResource(
       return { ok: false, reason: "quota_exceeded" };
     }
 
+    await checkReferences(tx, userId, input);
     const id = randomUUID();
     const insertRes = await tx.query<RawResourceRow>(
       `INSERT INTO app.resources (
@@ -193,12 +159,20 @@ export async function createResource(
          original_url,
          normalised_url,
          user_title,
-         user_description
+         user_description, category_id
        )
-       VALUES ($1, $2, $3, $4, $5, $6)
+       VALUES ($1, $2, $3, $4, $5, $6,$7)
        ON CONFLICT (user_id, normalised_url) DO NOTHING
        RETURNING ${RESOURCE_COLUMNS}`,
-      [id, userId, input.originalUrl, input.normalisedUrl, input.userTitle, input.userDescription],
+      [
+        id,
+        userId,
+        input.originalUrl,
+        input.normalisedUrl,
+        input.userTitle,
+        input.userDescription,
+        input.categoryId,
+      ],
     );
 
     const created = insertRes.rows[0];
@@ -213,7 +187,16 @@ export async function createResource(
         : { ok: false, reason: "duplicate" };
     }
 
-    return { ok: true, resource: mapRow(created) };
+    await writeChildren(tx, userId, id, input.tagIds, input.note ?? undefined);
+    return {
+      ok: true,
+      resource: mapRow({
+        ...created,
+        tag_ids: [...(input.tagIds ?? [])].sort(),
+        note: input.note ?? null,
+        has_note: !!input.note,
+      }),
+    };
   });
 }
 
@@ -227,7 +210,7 @@ export async function getResourceById(
 ): Promise<ResourceRecord | null> {
   return withUserTransaction(pool, userId, async (tx) => {
     const res = await tx.query<RawResourceRow>(
-      `SELECT ${RESOURCE_COLUMNS}
+      `SELECT ${DETAIL}
        FROM app.resources
        WHERE id = $1 AND user_id = $2`,
       [resourceId, userId],
@@ -260,7 +243,7 @@ export async function listResources(
   return withUserTransaction(pool, userId, async (tx) => {
     const res = input.cursor
       ? await tx.query<RawResourceRow>(
-          `SELECT ${RESOURCE_COLUMNS}
+          `SELECT ${SUMMARY}
            FROM app.resources
            WHERE user_id = $1
              AND (created_at, id) < ($2::timestamptz(3), $3::uuid)
@@ -269,7 +252,7 @@ export async function listResources(
           [userId, input.cursor.createdAt.toISOString(), input.cursor.id, fetchLimit],
         )
       : await tx.query<RawResourceRow>(
-          `SELECT ${RESOURCE_COLUMNS}
+          `SELECT ${SUMMARY}
            FROM app.resources
            WHERE user_id = $1
            ORDER BY created_at DESC, id DESC
@@ -289,7 +272,7 @@ export async function listResources(
   });
 }
 
-export interface UpdateResourceInput {
+export interface UpdateResourceInput extends OrganisationInput {
   expectedVersion: number;
   originalUrl?: string;
   normalisedUrl?: string;
@@ -327,18 +310,12 @@ export async function updateResource(
   input: UpdateResourceInput,
 ): Promise<UpdateResourceResult> {
   return withUserTransaction(pool, userId, async (tx) => {
-    await tx.query(`SET LOCAL lock_timeout = '${RESOURCE_LOCK_TIMEOUT}'`);
-
-    const userLock = await tx.query<{ id: string }>(
-      `SELECT id FROM app.users WHERE id = $1 FOR UPDATE`,
-      [userId],
-    );
-    if ((userLock.rowCount ?? 0) === 0) {
+    if (!(await lockOwner(tx, userId))) {
       return { ok: false, reason: "not_found" };
     }
 
     const lockRes = await tx.query<RawResourceRow>(
-      `SELECT ${RESOURCE_COLUMNS}
+      `SELECT ${DETAIL}
        FROM app.resources
        WHERE id = $1 AND user_id = $2
        FOR UPDATE`,
@@ -362,7 +339,15 @@ export async function updateResource(
     const nextStatus: ResourceLifecycleStatus =
       input.status !== undefined ? input.status : current.status;
 
+    await checkReferences(tx, userId, input);
+    const category = input.categoryId === undefined ? current.category_id : input.categoryId;
+    const tags = input.tagIds ? [...input.tagIds].sort() : current.tag_ids!;
+    const note = input.note === undefined ? current.note! : input.note;
+    const tagsChanged = tags.join() !== current.tag_ids!.join();
     const changed =
+      tagsChanged ||
+      note !== current.note ||
+      category !== current.category_id ||
       nextOriginalUrl !== current.original_url ||
       nextNormalisedUrl !== current.normalised_url ||
       nextTitle !== current.user_title ||
@@ -378,7 +363,7 @@ export async function updateResource(
     try {
       const updateRes = await tx.query<RawResourceRow>(
         `UPDATE app.resources
-         SET original_url = $3,
+         SET original_url = $3, category_id=$10,
              normalised_url = $4,
              user_title = $5,
              user_description = $6,
@@ -389,7 +374,7 @@ export async function updateResource(
                ELSE NULL
              END,
              version = version + 1,
-             updated_at = date_trunc('milliseconds', now())
+             updated_at = statement_timestamp()
          WHERE id = $1 AND user_id = $2 AND version = $9
          RETURNING ${RESOURCE_COLUMNS}`,
         [
@@ -402,15 +387,26 @@ export async function updateResource(
           nextFavourite,
           nextStatus,
           input.expectedVersion,
+          category,
         ],
       );
-      await tx.query("RELEASE SAVEPOINT sp_resource_update");
 
       const updated = updateRes.rows[0];
       if (!updated) {
         return { ok: false, reason: "version_conflict" };
       }
-      return { ok: true, resource: mapRow(updated) };
+      await writeChildren(
+        tx,
+        userId,
+        resourceId,
+        tagsChanged ? tags : undefined,
+        note !== current.note ? note : undefined,
+      );
+      await tx.query("RELEASE SAVEPOINT sp_resource_update");
+      return {
+        ok: true,
+        resource: mapRow({ ...updated, tag_ids: tags, note, has_note: note !== null }),
+      };
     } catch (err) {
       await tx.query("ROLLBACK TO SAVEPOINT sp_resource_update");
       const pgErr = err as { code?: string; constraint?: string };
@@ -443,13 +439,7 @@ export async function deleteResource(
   resourceId: string,
 ): Promise<boolean> {
   return withUserTransaction(pool, userId, async (tx) => {
-    await tx.query(`SET LOCAL lock_timeout = '${RESOURCE_LOCK_TIMEOUT}'`);
-
-    const userLock = await tx.query<{ id: string }>(
-      `SELECT id FROM app.users WHERE id = $1 FOR UPDATE`,
-      [userId],
-    );
-    if ((userLock.rowCount ?? 0) === 0) {
+    if (!(await lockOwner(tx, userId))) {
       return false;
     }
 

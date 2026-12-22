@@ -60,3 +60,7 @@
 - `.gitignore` excludes `.env`, `.env.*` (except `.env.example`), `.local/`, `pgdata/`, keys, and local state.
 - Minimal GitHub Actions CI permissions (`contents: read`) using disposable CI-only PostgreSQL credentials.
 - Strict workspace boundary: `apps/web` bundle contains zero database code, zero Zod runtime, and zero private env values (`vite.config.ts` enforces `NODE_ENV=production` during `vite build`).
+
+## Stage 05 organisation
+
+Forged links face owner-context RLS plus composite foreign keys. Foreign references look absent. Never expose dictionary metadata in logs, analytics, shared caches or future AI calls. Lists omit note bodies. Bulk writes share ordinary budgets, add a per-user budget and lock one owner. Same-owner contention and high-fan-out deletion remain operational risks. Deleting the account cascades private state. Future search requires isolated indexes and a note-specific privacy review.

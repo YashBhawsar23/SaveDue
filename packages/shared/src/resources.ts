@@ -1,3 +1,4 @@
+import { organisationFields } from "./organisation.js";
 import { z } from "zod";
 import {
   RESOURCE_CURSOR_MAX_LENGTH,
@@ -58,14 +59,16 @@ const resourceDescriptionFieldSchema = z
   });
 
 /**
- * Strict creation schema for Stage 04 save-first resource creation.
- * Only `url` is required; `title` and `description` are optional user-authored fields.
+ * Strict creation schema for save-first resource creation (Stages 04–05).
+ * Only `url` is required; `title`, `description`, `categoryId`, `tagIds`, and
+ * plain-text `note` are optional user-authored fields.
  * Unknown/system/AI/deferred fields (e.g. `userId`, `id`, `processingStatus`, `notes`,
  * `reminders`, `tags`, `categories`) are rejected outright (never silently ignored).
  */
 export const createResourceRequestSchema = z
   .object({
     url: resourceUrlFieldSchema,
+    ...organisationFields,
     title: resourceTitleFieldSchema.optional(),
     description: resourceDescriptionFieldSchema.optional(),
   })
@@ -83,6 +86,7 @@ export const updateResourceRequestSchema = z
   .object({
     expectedVersion: z.number().int("Must be an integer").min(1, "Must be at least 1"),
     url: resourceUrlFieldSchema.optional(),
+    ...organisationFields,
     title: resourceTitleFieldSchema.optional(),
     description: resourceDescriptionFieldSchema.optional(),
     isFavourite: z.boolean().optional(),
@@ -95,7 +99,10 @@ export const updateResourceRequestSchema = z
       data.title !== undefined ||
       data.description !== undefined ||
       data.isFavourite !== undefined ||
-      data.status !== undefined,
+      data.status !== undefined ||
+      data.categoryId !== undefined ||
+      data.note !== undefined ||
+      data.tagIds !== undefined,
     {
       message: "At least one field to update must be provided alongside expectedVersion.",
     },
@@ -126,11 +133,15 @@ export const listResourcesQuerySchema = z
 export type ListResourcesQuery = z.infer<typeof listResourcesQuerySchema>;
 
 /**
- * Safe public representation of an owned resource.
- * `title` and `description` strictly map to user-authored database columns
- * (`user_title`, `user_description`) in Stage 04.
+ * Safe public summary representation of an owned resource (used by list endpoints).
+ * `title` and `description` strictly map to user-authored columns (`user_title`,
+ * `user_description`). Lists include `categoryId`, sorted `tagIds`, and `hasNote`
+ * while intentionally omitting private `note` bodies (returned only on create/detail/PATCH).
  */
-export const resourceResponseSchema = z.object({
+export const resourceSummarySchema = z.object({
+  categoryId: z.uuid().nullable(),
+  tagIds: z.array(z.uuid()),
+  hasNote: z.boolean(),
   id: z.uuid(),
   originalUrl: z.string(),
   normalisedUrl: z.string(),
@@ -145,10 +156,11 @@ export const resourceResponseSchema = z.object({
   updatedAt: z.string(),
 });
 
+export const resourceResponseSchema = resourceSummarySchema.extend({ note: z.string().nullable() });
 export type ResourceResponse = z.infer<typeof resourceResponseSchema>;
 
 export const resourceListResponseSchema = z.object({
-  items: z.array(resourceResponseSchema),
+  items: z.array(resourceSummarySchema),
   nextCursor: z.string().nullable(),
 });
 

@@ -288,5 +288,14 @@ describe("resource Zod contracts & log path sanitizer", () => {
     expect(sanitizeRequestPathForLog("/api/resources/123e4567-e89b-12d3-a456-426614174000")).toBe(
       "/api/resources/:resourceId",
     );
+    expect(sanitizeRequestPathForLog("/api/resources/bulk")).toBe("/api/resources/bulk");
+    expect(sanitizeRequestPathForLog("/api/categories?limit=10")).toBe("/api/categories");
+    expect(sanitizeRequestPathForLog("/api/categories/123e4567-e89b-12d3-a456-426614174000")).toBe(
+      "/api/categories/:categoryId",
+    );
+    expect(sanitizeRequestPathForLog("/api/tags?limit=10")).toBe("/api/tags");
+    expect(sanitizeRequestPathForLog("/api/tags/123e4567-e89b-12d3-a456-426614174000")).toBe(
+      "/api/tags/:tagId",
+    );
   });
 });

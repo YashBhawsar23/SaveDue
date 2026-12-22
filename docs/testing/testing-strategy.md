@@ -42,3 +42,7 @@ Coverage (`npm run test:coverage`) measures workspace source modules under `pack
 ## 4. Stage 03–04 Browser & Real-DB Verification Scope
 
 Playwright and `@axe-core/playwright` are installed as dev-only dependencies (introduced in Stage 03; never in production runtime bundles) to verify authentication flows, responsive viewports, navigation colour contrast, session renewal, and serious/critical WCAG violations. Stages 02–04 additionally execute real PostgreSQL `18.6` integration suites (`npm run test:integration`) covering migrations, role separation, `FORCE ROW LEVEL SECURITY`, auth/session concurrency, resource CRUD, optimistic concurrency, owner-level lock ordering, cascade deletion rollback, rate limits, and enabled request-logging privacy checks. Full manual screen-reader review and load testing remain scheduled for Stage 18.
+
+## Stage 05 organisation
+
+Run npm run test:integration against the isolated test target. organisation.integration.test.ts covers ownership, rollback, contention and query plans. Repeat with npx vitest run --config vitest.integration.config.ts organisation.integration.test.ts --silent=false --reporter=verbose. database.integration.test.ts rehearses migration SQL in a disposable schema. Never target development for rollback.

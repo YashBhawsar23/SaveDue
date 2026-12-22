@@ -33,6 +33,9 @@ const ALLOWED_STATIC_LOG_PATHS = new Set([
   "/api/account/password",
   "/api/account/delete",
   "/api/resources",
+  "/api/resources/bulk",
+  "/api/categories",
+  "/api/tags",
   "/api/auth/sign-up/email",
   "/api/auth/sign-in/email",
   "/api/auth/sign-out",
@@ -45,6 +48,8 @@ const ALLOWED_STATIC_LOG_PATHS = new Set([
 const RESET_CALLBACK_LOG_PATTERN = /^\/api\/auth\/reset-password\/[^/]+$/;
 const SESSION_REVOKE_LOG_PATTERN = /^\/api\/sessions\/[^/]+$/;
 const RESOURCE_ITEM_LOG_PATTERN = /^\/api\/resources\/[^/]+$/;
+const CATEGORY_ITEM_LOG_PATTERN = /^\/api\/categories\/[^/]+$/;
+const TAG_ITEM_LOG_PATTERN = /^\/api\/tags\/[^/]+$/;
 
 export interface SafeErrorMeta {
   errorType: string;
@@ -89,6 +94,12 @@ export function sanitizeRequestPathForLog(rawUrl: string): string {
   }
   if (RESOURCE_ITEM_LOG_PATTERN.test(pathname)) {
     return "/api/resources/:resourceId";
+  }
+  if (CATEGORY_ITEM_LOG_PATTERN.test(pathname)) {
+    return "/api/categories/:categoryId";
+  }
+  if (TAG_ITEM_LOG_PATTERN.test(pathname)) {
+    return "/api/tags/:tagId";
   }
   if (pathname.startsWith("/docs/")) {
     return "/docs/:asset";

@@ -29,3 +29,7 @@ Migrations are managed by **`node-pg-migrate` (`^9.0.1`)** using versioned SQL f
 4. Current migrations: `0001` (foundation), `0002` (metadata protection), `0003` (auth & RLS `app.user_preferences`), `0004` (Stage 04 RLS `app.resources`).
 5. Test `up`, idempotent re-run, failure handling, and `down` against an isolated disposable schema/database (`--target=test` only — never roll back `saved_resources_dev` casually) before committing.
 6. Note any SQL statements that cannot execute inside a transaction (e.g., `CREATE INDEX CONCURRENTLY`) and document their separate operational handling.
+
+## Stage 05 organisation
+
+Apply npm run db:migrate and npm run db:migrate:test separately and inspect both status commands. Readiness requires stage-05. Migration 0005 preserves existing resources and adds nullable category_id. Its inverse permanently deletes categories, tag assignments, tags and private notes and restores stage-04 readiness. Back up before any authorised rollback. Test the inverse only in disposable state.

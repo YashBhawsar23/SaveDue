@@ -24,6 +24,7 @@ import { buildApp } from "./app.js";
 import { createAuthInstance } from "./auth.js";
 import { loadApiConfig } from "./config.js";
 import { MemoryEmailAdapter } from "./email.js";
+import { createVerifiedTestDbGuard } from "../../../tests/support/verified-test-db.js";
 import { hashPassword, needsPasswordRehash } from "./password-hash.js";
 
 loadScopedEnvFile(".env.test");
@@ -134,26 +135,23 @@ async function createResetToken(targetApp: FastifyInstance, email: string): Prom
   return url.pathname.split("/").pop()!;
 }
 
+const dbGuard = createVerifiedTestDbGuard();
+
 beforeAll(async () => {
-  pool = createDatabasePool(testDbConfig, { applicationName: "saved-resources-s3r2-int" });
-  const migPool = createDatabasePool(
-    { ...testDbConfig, connectionString: testMigrationUrl },
-    { applicationName: "saved-resources-s3r2-mig" },
-  );
-  try {
-    await verifyConnectedDatabaseIdentity(pool, {
-      expectedDatabase: expectedTestTarget.database,
-      expectedRole: expectedTestTarget.username,
-      requireRestricted: true,
-    });
-    await verifyConnectedDatabaseIdentity(migPool, {
-      expectedDatabase: expectedMigTarget.database,
-      expectedRole: expectedMigTarget.username,
-      requireRestricted: true,
-    });
-  } finally {
-    await closeDatabasePool(migPool);
-  }
+  const acquired = await dbGuard.verifyAndAcquire({
+    createRuntimePool: () =>
+      createDatabasePool(testDbConfig, { applicationName: "saved-resources-s3r2-int" }),
+    createMigrationPool: () =>
+      createDatabasePool(
+        { ...testDbConfig, connectionString: testMigrationUrl },
+        { applicationName: "saved-resources-s3r2-mig" },
+      ),
+    expectedRuntime: expectedTestTarget,
+    expectedMigration: expectedMigTarget,
+    verifyIdentity: verifyConnectedDatabaseIdentity,
+    closePool: closeDatabasePool,
+  });
+  pool = acquired.runtimePool;
   await runMigrationsUp({ databaseUrl: testMigrationUrl });
 
   emailAdapter = new MemoryEmailAdapter();
@@ -161,16 +159,18 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  dbGuard.assertVerified();
   emailAdapter.clear();
   await cleanAuthTables();
 });
 
 afterAll(async () => {
-  await cleanAuthTables().catch(() => {});
-  await app?.close();
-  if (pool) {
-    await closeDatabasePool(pool);
-  }
+  await dbGuard.cleanup({
+    closeResources: async () => {
+      await app?.close();
+    },
+    destructiveCleanup: cleanAuthTables,
+  });
 });
 
 describe("Stage 03-R2 final security & concurrency verification (real PostgreSQL 18.6)", () => {

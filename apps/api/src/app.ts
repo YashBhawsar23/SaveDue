@@ -1,3 +1,4 @@
+import { OrganisationError } from "@saved-resources/database";
 import { randomUUID } from "node:crypto";
 import {
   buildRateLimitKey,
@@ -214,7 +215,9 @@ export async function buildApp(
       pathname.startsWith("/api/me") ||
       pathname.startsWith("/api/sessions") ||
       pathname.startsWith("/api/account") ||
-      pathname.startsWith("/api/resources")
+      pathname.startsWith("/api/resources") ||
+      pathname.startsWith("/api/categories") ||
+      pathname.startsWith("/api/tags")
     ) {
       applyAuthSecurityHeaders(reply);
     }
@@ -227,8 +230,8 @@ export async function buildApp(
         info: {
           title: `${APP_WORKING_NAME} API (Working Title)`,
           description:
-            "Stage 04 core resource management, authentication, account management, and PostgreSQL foundation API. Native Better Auth routes under /api/auth/* are documented separately in docs/architecture/authentication.md.",
-          version: "0.4.0",
+            "Stage 05 resource organisation, authentication, account management, and PostgreSQL foundation API. Native Better Auth routes under /api/auth/* are documented separately in docs/architecture/authentication.md.",
+          version: "0.5.0",
         },
         tags: [
           { name: "Operations", description: "Process liveness and database readiness" },
@@ -236,7 +239,13 @@ export async function buildApp(
           { name: "Sessions", description: "Safe active session listing and revocation" },
           {
             name: "Resources",
-            description: "Save-first owner-scoped link and resource management",
+            description:
+              "Save-first owner-scoped link and resource management (including optional organisation fields and private notes)",
+          },
+          {
+            name: "Organisation",
+            description:
+              "Owner-scoped categories, tags, and atomic bulk resource organisation operations",
           },
         ],
       },
@@ -473,7 +482,7 @@ export async function buildApp(
       schema: {
         tags: ["Operations"],
         summary: "API readiness probe",
-        description: "Verifies database connectivity and required Stage 04 schema migration state.",
+        description: "Verifies database connectivity and required Stage 05 schema migration state.",
         response: {
           200: readyResponseSchema,
           503: notReadyResponseSchema,
@@ -1468,7 +1477,7 @@ export async function buildApp(
     },
   );
 
-  // --- Stage 04 core resource management endpoints (`/api/resources`) ---
+  // --- Stage 05 resource organisation endpoints (`/api/resources`) ---
   registerResourceRoutes(app, {
     config,
     databasePool,
@@ -1490,11 +1499,37 @@ export async function buildApp(
   });
 
   app.setErrorHandler((error, request, reply) => {
+    const sensitive = /^\/api\/(resources|categories|tags)(\/|\?|$)/.test(request.url);
+    if (error instanceof OrganisationError)
+      return reply.status(error.status).send({
+        error: { code: error.reason, message: "Organisation request rejected" },
+        requestId: request.id,
+      });
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      (error.code === "55P03" || error.code === "40P01")
+    ) {
+      request.log.warn(
+        { requestId: request.id, event: "organisation.lock_contention", sqlState: error.code },
+        "Organisation operation hit temporary lock contention",
+      );
+      return reply
+        .header("retry-after", "1")
+        .status(503)
+        .send({
+          error: { code: "SERVICE_UNAVAILABLE", message: "Temporarily busy" },
+          requestId: request.id,
+        });
+    }
     if (hasZodFastifySchemaValidationErrors(error)) {
-      const details = error.validation.map((issue) => ({
-        path: issue.instancePath || "(root)",
-        message: typeof issue.message === "string" ? issue.message : "Invalid value",
-      }));
+      const details = sensitive
+        ? []
+        : error.validation.map((issue) => ({
+            path: issue.instancePath || "(root)",
+            message: typeof issue.message === "string" ? issue.message : "Invalid value",
+          }));
       return reply.status(400).send({
         error: {
           code: "VALIDATION_ERROR",
@@ -1555,11 +1590,12 @@ export async function buildApp(
       });
     }
 
-    const safeMessage = isProduction
-      ? "Request could not be processed"
-      : error instanceof Error
-        ? error.message
-        : "Request could not be processed";
+    const safeMessage =
+      sensitive || isProduction
+        ? "Request could not be processed"
+        : error instanceof Error
+          ? error.message
+          : "Request could not be processed";
 
     return reply.status(statusCode).send({
       error: {
