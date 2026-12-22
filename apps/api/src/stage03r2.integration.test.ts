@@ -4,9 +4,13 @@ import {
   assertSameTestDatabaseTarget,
   closeDatabasePool,
   createDatabasePool,
+  deleteUserAccountTransactionally,
+  getCredentialPasswordHash,
+  hashResetTokenIdentifier,
   loadTestDatabaseConfig,
   loadTestMigrationDatabaseUrl,
   parseEffectiveConnectionTarget,
+  resetCredentialPasswordTransactionally,
   runMigrationsUp,
   verifyConnectedDatabaseIdentity,
   withTransaction,
@@ -14,13 +18,13 @@ import {
 import { loadScopedEnvFile, readScopedEnvFile } from "@saved-resources/shared/env";
 import { hashPassword as legacyBetterAuthHash } from "better-auth/crypto";
 import type { FastifyInstance } from "fastify";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { createAuthInstance } from "./auth.js";
 import { loadApiConfig } from "./config.js";
 import { MemoryEmailAdapter } from "./email.js";
-import { needsPasswordRehash } from "./password-hash.js";
+import { hashPassword, needsPasswordRehash } from "./password-hash.js";
 
 loadScopedEnvFile(".env.test");
 const devEnvCheck: NodeJS.ProcessEnv = {
@@ -539,5 +543,239 @@ describe("Stage 03-R2 final security & concurrency verification (real PostgreSQL
     } finally {
       await restartedApp.close();
     }
+  });
+
+  it("DEADLOCK-FIX: deterministically serializes both delete-vs-reset orderings, mid-deletion rollback, and unaffected users", async () => {
+    const absMaxMs = 30 * 24 * 3600 * 1000;
+    const unaffected = await registerVerifyAndSignIn(
+      app,
+      "Unaffected User",
+      "unaffected@example.invalid",
+      PASS_1,
+    );
+
+    // Ordering 1: Account deletion wins -> password reset sees deleted account (invalid_token),
+    // zero rows remain, and old reset token cannot affect a re-registered account with same email.
+    const emailDelWins = "order-del-wins@example.invalid";
+    const userDelWins = await registerVerifyAndSignIn(app, "Del Wins", emailDelWins, PASS_1);
+    const tokenDelWins = await createResetToken(app, emailDelWins);
+    const hashDelWins = (await getCredentialPasswordHash(pool, userDelWins.userId))!;
+    const newHashForReset = await hashPassword(PASS_2);
+
+    const delOutcome = await deleteUserAccountTransactionally(
+      pool,
+      userDelWins.userId,
+      emailDelWins,
+      hashDelWins,
+      userDelWins.sessionId,
+      absMaxMs,
+    );
+    expect(delOutcome).toEqual({ ok: true });
+
+    const resetAfterDel = await resetCredentialPasswordTransactionally(pool, {
+      userId: userDelWins.userId,
+      hashedIdentifier: hashResetTokenIdentifier(tokenDelWins),
+      newPasswordHash: newHashForReset,
+    });
+    expect(resetAfterDel).toEqual({ ok: false, reason: "invalid_token" });
+    expect(
+      (await pool.query("SELECT 1 FROM app.users WHERE id = $1", [userDelWins.userId])).rowCount,
+    ).toBe(0);
+    expect(
+      (await pool.query("SELECT 1 FROM app.accounts WHERE user_id = $1", [userDelWins.userId]))
+        .rowCount,
+    ).toBe(0);
+    expect(
+      (await pool.query("SELECT 1 FROM app.sessions WHERE user_id = $1", [userDelWins.userId]))
+        .rowCount,
+    ).toBe(0);
+
+    // Ordering 2: Password reset wins -> stale deletion rejected (password_stale),
+    // account preserved, old password & session rejected, new password works, token cannot replay.
+    const emailResetWins = "order-reset-wins@example.invalid";
+    const userResetWins = await registerVerifyAndSignIn(app, "Reset Wins", emailResetWins, PASS_1);
+    const tokenResetWins = await createResetToken(app, emailResetWins);
+    const staleHash = (await getCredentialPasswordHash(pool, userResetWins.userId))!;
+
+    const resetOutcome = await resetCredentialPasswordTransactionally(pool, {
+      userId: userResetWins.userId,
+      hashedIdentifier: hashResetTokenIdentifier(tokenResetWins),
+      newPasswordHash: newHashForReset,
+    });
+    expect(resetOutcome).toEqual({ ok: true });
+
+    const staleDeleteOutcome = await deleteUserAccountTransactionally(
+      pool,
+      userResetWins.userId,
+      emailResetWins,
+      staleHash,
+      userResetWins.sessionId,
+      absMaxMs,
+    );
+    expect(staleDeleteOutcome).toEqual({ ok: false, reason: "password_stale" });
+    expect(
+      (await pool.query("SELECT 1 FROM app.users WHERE id = $1", [userResetWins.userId])).rowCount,
+    ).toBe(1);
+    expect(
+      (await pool.query("SELECT 1 FROM app.sessions WHERE id = $1", [userResetWins.sessionId]))
+        .rowCount,
+    ).toBe(0);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/auth/sign-in/email",
+          headers: { origin: ORIGIN },
+          payload: { email: emailResetWins, password: PASS_1 },
+        })
+      ).statusCode,
+    ).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/auth/sign-in/email",
+          headers: { origin: ORIGIN },
+          payload: { email: emailResetWins, password: PASS_2 },
+        })
+      ).statusCode,
+    ).toBe(200);
+    // Replay of consumed reset token fails.
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/auth/reset-password",
+          headers: { origin: ORIGIN },
+          payload: { token: tokenResetWins, newPassword: PASS_3 },
+        })
+      ).statusCode,
+    ).toBe(400);
+
+    // Ordering 3: Concurrent stress check (6 fresh accounts racing delete vs reset via HTTP)
+    // proves zero 40P01 deadlocks and zero HTTP 500 responses.
+    for (let i = 0; i < 6; i++) {
+      const stressEmail = `stress-del-reset-${i}@example.invalid`;
+      const stressUser = await registerVerifyAndSignIn(app, `Stress ${i}`, stressEmail, PASS_1);
+      const stressToken = await createResetToken(app, stressEmail);
+      const [delRes, resetRes] = await Promise.all([
+        app.inject({
+          method: "POST",
+          url: "/api/account/delete",
+          headers: { origin: ORIGIN, cookie: stressUser.cookie },
+          payload: { currentPassword: PASS_1, confirmation: "DELETE" },
+        }),
+        app.inject({
+          method: "POST",
+          url: "/api/auth/reset-password",
+          headers: { origin: ORIGIN },
+          payload: { token: stressToken, newPassword: PASS_2 },
+        }),
+      ]);
+      expect([200, 401, 409], `iter ${i} del=${delRes.statusCode}`).toContain(delRes.statusCode);
+      expect([200, 400], `iter ${i} reset=${resetRes.statusCode}`).toContain(resetRes.statusCode);
+      const remainingUsers = await pool.query("SELECT 1 FROM app.users WHERE id = $1", [
+        stressUser.userId,
+      ]);
+      if (delRes.statusCode === 200) {
+        expect(remainingUsers.rowCount).toBe(0);
+        expect(
+          (await pool.query("SELECT 1 FROM app.accounts WHERE user_id = $1", [stressUser.userId]))
+            .rowCount,
+        ).toBe(0);
+        expect(
+          (await pool.query("SELECT 1 FROM app.sessions WHERE user_id = $1", [stressUser.userId]))
+            .rowCount,
+        ).toBe(0);
+      } else {
+        expect(remainingUsers.rowCount).toBe(1);
+        expect(resetRes.statusCode).toBe(200);
+      }
+    }
+
+    // Mid-deletion failure rollback: fault AFTER deleting preferences, verifications, sessions,
+    // and accounts inside the real PostgreSQL transaction rolls back ALL FIVE tables cleanly.
+    const emailRb = "rollback-del@example.invalid";
+    const userRb = await registerVerifyAndSignIn(app, "Rollback Del", emailRb, PASS_1);
+    await createResetToken(app, emailRb);
+    const hashRb = (await getCredentialPasswordHash(pool, userRb.userId))!;
+
+    const origConnect = pool.connect.bind(pool);
+    const faultPool = {
+      ...pool,
+      connect: async () => {
+        const realClient = (await origConnect()) as PoolClient;
+        const origQuery = realClient.query.bind(realClient);
+        const proxyClient = new Proxy(realClient, {
+          get(target, prop) {
+            if (prop === "query") {
+              return (...args: unknown[]) => {
+                const sql = typeof args[0] === "string" ? args[0] : "";
+                if (sql.includes("DELETE FROM app.users WHERE id = $1")) {
+                  return Promise.reject(new Error("INDUCED_MID_DELETE_FAILURE"));
+                }
+                return (origQuery as (...a: unknown[]) => unknown)(...args);
+              };
+            }
+            const val = Reflect.get(target, prop);
+            return typeof val === "function" ? val.bind(target) : val;
+          },
+        });
+        return proxyClient;
+      },
+    } as unknown as Pool;
+
+    await expect(
+      deleteUserAccountTransactionally(
+        faultPool,
+        userRb.userId,
+        emailRb,
+        hashRb,
+        userRb.sessionId,
+        absMaxMs,
+      ),
+    ).rejects.toThrow("INDUCED_MID_DELETE_FAILURE");
+
+    // ALL five rows/records survive intact after rollback.
+    expect(
+      (await pool.query("SELECT 1 FROM app.users WHERE id = $1", [userRb.userId])).rowCount,
+    ).toBe(1);
+    expect(
+      (await pool.query("SELECT 1 FROM app.accounts WHERE user_id = $1", [userRb.userId])).rowCount,
+    ).toBe(1);
+    expect(
+      (await pool.query("SELECT 1 FROM app.sessions WHERE user_id = $1", [userRb.userId])).rowCount,
+    ).toBe(1);
+    expect(
+      (await pool.query("SELECT 1 FROM app.verifications WHERE value = $1", [userRb.userId]))
+        .rowCount,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Advisory lock released and recovery deletion succeeds cleanly.
+    const advisoryLocks = await pool.query(
+      "SELECT count(*)::int AS cnt FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()",
+    );
+    expect((advisoryLocks.rows[0] as { cnt: number }).cnt).toBe(0);
+    expect(
+      await deleteUserAccountTransactionally(
+        pool,
+        userRb.userId,
+        emailRb,
+        hashRb,
+        userRb.sessionId,
+        absMaxMs,
+      ),
+    ).toEqual({ ok: true });
+
+    // Unaffected user remains authenticated throughout all contention & rollback tests.
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/me",
+          headers: { cookie: unaffected.cookie },
+        })
+      ).statusCode,
+    ).toBe(200);
   });
 });

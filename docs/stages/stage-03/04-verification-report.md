@@ -48,3 +48,26 @@
   - `npm run format:check` & `git diff --check`: exit `0`.
   - Isolated PostgreSQL `18.6` stopped cleanly.
 - **Remaining remote CI requirement:** Linux GitHub Actions workflow execution on the pushed `origin/feature-testing` commit remains unverified until remote CI completes.
+
+## 4. Pull-Request CI Deadlock Fix (`40P01` — Commit after `48a4bdd`)
+
+- **Confirmed root cause (`SQLSTATE 40P01`):** Incompatible row-lock acquisition order between Better Auth `1.7.31`'s native `resetCredentialPassword` transaction and custom account mutation transactions:
+  - Better Auth native `POST /api/auth/reset-password`: `verifications` (`DELETE` reset token) → `sessions` (`DELETE`) → `accounts` (`UPDATE` password) (plus separate post-commit `onPasswordReset` pool query deleting remaining reset tokens).
+  - Custom `deleteUserAccountTransactionally` / `changeCredentialPasswordTransactionally`: `users` (`FOR UPDATE`) → `accounts` (`FOR UPDATE`) → `sessions` (`FOR UPDATE`) → `verifications` (`DELETE`).
+  - Live PostgreSQL `18.6` reproduction confirmed: `{"tx1_deleteUser":"ok","tx2_resetPassword":{"code":"40P01","message":"deadlock detected"}}`. When PostgreSQL selects the deletion transaction as deadlock victim, `/api/account/delete` returned an unhandled HTTP `500`.
+- **Implemented correction (zero new dependencies, multi-instance safe, migrations `0001`–`0003` untouched):**
+  - Added `acquireUserCredentialLock(tx, userId)` in `packages/database/src/accounts-repo.ts`: executes `SET LOCAL lock_timeout = '5000ms'` and `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))` (`saved_resources:cred:${userId}`) as the first step inside every credential mutation transaction (automatically released on `COMMIT`/`ROLLBACK`).
+  - Added `hashResetTokenIdentifier()`, `findResetVerificationOwner()`, and `resetCredentialPasswordTransactionally()` enforcing the exact canonical lock order (`advisory lock` → `users FOR UPDATE` → `accounts FOR UPDATE` → `sessions FOR UPDATE` → `verifications DELETE`), consuming the single-use reset token, deleting all remaining reset tokens, revoking all sessions, and updating the password hash in **one** transaction (eliminating the separate `onPasswordReset` pool query and preventing recreation of deleted accounts).
+  - Wired `POST /api/auth/reset-password` in `apps/api/src/app.ts` to perform lookup + OWASP `scrypt` hashing outside locks (`AuthWorkLimiter`), then execute `resetCredentialPasswordTransactionally()`. Exported the new helpers from `packages/database/src/index.ts`.
+- **Valid concurrency outcomes:**
+  - _Delete wins:_ account and dependent rows removed (`200`); subsequent reset returns `400` and cannot recreate the account or affect a re-registered account with the same email.
+  - _Reset wins:_ new password stored (`200`), all sessions revoked, old password fails (`401`), stale deletion returns `401`/`409` and preserves the account.
+  - _Change vs. reset:_ serialized strictly per user; stale credential/token rejected with `400`/`401`/`409`; old password fails.
+- **Regression & stress verification (`apps/api/src/stage03r2.integration.test.ts`):**
+  - Added `DEADLOCK-FIX` test covering deterministic delete-wins ordering, deterministic reset-wins ordering + token replay denial, 6× concurrent HTTP delete-vs-reset stress iterations per run, mid-deletion failure rollback verifying ALL tables (`users`, `accounts`, `sessions`, `verifications`) remain intact + `pg_locks` advisory lock count `0` + subsequent recovery, and unaffected user availability.
+  - `npm run check`: exit `0` — `format:check` pass, `lint` (`0` errors, `0` warnings), `typecheck` (5/5), unit tests **`11/11` files (`101/101` tests)**, build (5/5).
+  - `npm run test:integration` (Pass 1): **`5/5` files, `33/33` tests** (`55.71s`) on PostgreSQL `18.6`.
+  - Targeted `stage03r2.integration.test.ts` Pass 2 & Pass 3: **`6/6` passed** each (`23.40s`, `23.72s`) — **18/18** HTTP delete-vs-reset concurrent races across 3 runs with zero `40P01` and zero HTTP `500`.
+  - `npm run test:e2e`: **`1/1` passed** (`22.5s` test / `29.2s` total) in Chromium `1259`.
+  - `npm audit`: `found 0 vulnerabilities`. `npm run format:check` & `git diff --check`: exit `0`. Isolated PostgreSQL `18.6` stopped cleanly.
+- **Remaining limitations:** Both push-triggered and pull-request-triggered remote GitHub Actions workflows on the new commit must complete successfully before merging into `main`. Direct `auth.api.resetPassword` programmatic calls outside HTTP `POST /api/auth/reset-password` still use Better Auth's native transaction.

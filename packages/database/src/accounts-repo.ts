@@ -1,6 +1,117 @@
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
+import type { TransactionClient } from "./transactions.js";
 import { withTransaction } from "./transactions.js";
+
+/**
+ * Canonical per-user transaction-scoped advisory lock coordinating ALL
+ * credential mutations (`change`, `reset`, `delete`) across API instances.
+ *
+ * Eliminates the PostgreSQL `40P01` deadlock cycle caused by incompatible
+ * row-lock orders between Better Auth's native `resetCredentialPassword`
+ * (`verifications` -> `sessions` -> `accounts`) and custom account mutations
+ * (`users` -> `accounts` -> `sessions` -> `verifications`).
+ */
+async function acquireUserCredentialLock(tx: TransactionClient, userId: string): Promise<void> {
+  await tx.query("SET LOCAL lock_timeout = '5000ms'");
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+    `saved_resources:cred:${userId}`,
+  ]);
+}
+
+/**
+ * Computes the SHA-256 base64url identifier matching Better Auth 1.7.31's
+ * `verification.storeIdentifier: "hashed"` format for password-reset tokens.
+ */
+export function hashResetTokenIdentifier(rawToken: string): string {
+  return createHash("sha256").update(`reset-password:${rawToken}`).digest("base64url");
+}
+
+/**
+ * Looks up the owning user ID for an unexpired hashed password-reset verification row
+ * without holding any transaction locks (used before expensive `scrypt` hashing).
+ */
+export async function findResetVerificationOwner(
+  pool: Pool,
+  hashedIdentifier: string,
+): Promise<{ userId: string } | null> {
+  const res = await pool.query<{ value: string }>(
+    `SELECT value
+     FROM app.verifications
+     WHERE identifier = $1 AND expires_at > now()
+     LIMIT 1`,
+    [hashedIdentifier],
+  );
+  const row = res.rows[0];
+  return row ? { userId: row.value } : null;
+}
+
+export type ResetPasswordResult = { ok: true } | { ok: false; reason: "invalid_token" };
+
+/**
+ * Executes password reset inside one coordinated PostgreSQL transaction using
+ * the same canonical lock order as `changeCredentialPasswordTransactionally`
+ * and `deleteUserAccountTransactionally`:
+ *   advisory lock -> `users` -> `accounts` -> `sessions` -> `verifications`.
+ *
+ * - Never recreates a deleted user or credential account.
+ * - Consumes the single-use reset token AND removes all other outstanding
+ *   reset tokens for the user atomically (no separate callback pool query).
+ * - Revokes every session belonging to the user atomically.
+ */
+export async function resetCredentialPasswordTransactionally(
+  pool: Pool,
+  input: { userId: string; hashedIdentifier: string; newPasswordHash: string },
+): Promise<ResetPasswordResult> {
+  return withTransaction(pool, async (tx) => {
+    await acquireUserCredentialLock(tx, input.userId);
+
+    // 1. Canonical lock order: users -> accounts -> sessions -> verifications.
+    const userLock = await tx.query<{ id: string }>(
+      `SELECT id FROM app.users WHERE id = $1 FOR UPDATE`,
+      [input.userId],
+    );
+    if ((userLock.rowCount ?? 0) === 0) {
+      return { ok: false, reason: "invalid_token" };
+    }
+
+    const accountLock = await tx.query<{ id: string }>(
+      `SELECT id FROM app.accounts
+       WHERE user_id = $1 AND provider_id = 'credential'
+       FOR UPDATE`,
+      [input.userId],
+    );
+    if ((accountLock.rowCount ?? 0) === 0) {
+      return { ok: false, reason: "invalid_token" };
+    }
+
+    await tx.query(`SELECT id FROM app.sessions WHERE user_id = $1 FOR UPDATE`, [input.userId]);
+
+    // 2. Atomically consume the exact unexpired reset token for this user.
+    const consumed = await tx.query<{ id: string }>(
+      `DELETE FROM app.verifications
+       WHERE identifier = $1 AND value = $2 AND expires_at > now()
+       RETURNING id`,
+      [input.hashedIdentifier, input.userId],
+    );
+    if ((consumed.rowCount ?? 0) === 0) {
+      return { ok: false, reason: "invalid_token" };
+    }
+
+    // 3. Remove remaining reset tokens, revoke all sessions, and update password atomically.
+    await tx.query(`DELETE FROM app.verifications WHERE value = $1`, [input.userId]);
+    await tx.query(`DELETE FROM app.sessions WHERE user_id = $1`, [input.userId]);
+    await tx.query(
+      `UPDATE app.accounts
+       SET password = $2, updated_at = now()
+       WHERE user_id = $1 AND provider_id = 'credential'`,
+      [input.userId, input.newPasswordHash],
+    );
+    await tx.query(`UPDATE app.users SET updated_at = now() WHERE id = $1`, [input.userId]);
+
+    return { ok: true };
+  });
+}
 
 export interface SafeUserProfile {
   id: string;
@@ -203,9 +314,10 @@ export async function deleteUserAccountTransactionally(
   const oldestAllowedCreatedAt = new Date(Date.now() - absoluteMaxLifetimeMs);
 
   return withTransaction(pool, async (tx) => {
+    await acquireUserCredentialLock(tx, userId);
     await tx.query("SELECT set_config('app.current_user_id', $1, true)", [userId]);
 
-    // 1. Consistent lock order: user -> account -> session.
+    // 1. Canonical lock order: advisory lock -> user -> account -> session -> verifications.
     const userLock = await tx.query<{ id: string }>(
       `SELECT id FROM app.users WHERE id = $1 FOR UPDATE`,
       [userId],
@@ -300,7 +412,9 @@ export async function changeCredentialPasswordTransactionally(
   const oldestAllowedCreatedAt = new Date(Date.now() - absoluteMaxLifetimeMs);
 
   return withTransaction(pool, async (tx) => {
-    // 1. Consistent lock order: user -> account -> session.
+    await acquireUserCredentialLock(tx, userId);
+
+    // 1. Canonical lock order: advisory lock -> user -> account -> session -> verifications.
     const userLock = await tx.query<{ id: string }>(
       `SELECT id FROM app.users WHERE id = $1 FOR UPDATE`,
       [userId],

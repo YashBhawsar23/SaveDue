@@ -5,11 +5,14 @@ import {
   checkAndIncrementRateLimit,
   checkDatabaseReadiness,
   deleteUserAccountTransactionally,
+  findResetVerificationOwner,
   getCredentialPasswordHash,
   getOrCreateUserPreferences,
   getUserProfileById,
+  hashResetTokenIdentifier,
   listActiveUserSessions,
   rehashCredentialPasswordIfMatches,
+  resetCredentialPasswordTransactionally,
   revokeOtherUserSessions,
   revokeUserSessionById,
   updateUserDisplayName,
@@ -708,7 +711,49 @@ export async function buildApp(
             requestId: request.id,
           });
         }
-        requiresHashLimiter = true;
+
+        // Coordinate password reset directly with the canonical per-user advisory lock
+        // (`resetCredentialPasswordTransactionally`) so concurrent password reset,
+        // password change, and account deletion can never deadlock (`40P01`).
+        const parsedQuery = new URL(request.url, config.API_PUBLIC_ORIGIN).searchParams;
+        const rawToken =
+          typeof bodyObj?.token === "string" && bodyObj.token.trim() !== ""
+            ? bodyObj.token.trim()
+            : (parsedQuery.get("token")?.trim() ?? "");
+        if (!rawToken) {
+          return reply.status(400).send(projectSafeAuthResponse(route, 400, ""));
+        }
+
+        const hashedIdentifier = hashResetTokenIdentifier(rawToken);
+        const owner = await findResetVerificationOwner(databasePool, hashedIdentifier);
+        if (!owner) {
+          return reply.status(400).send(projectSafeAuthResponse(route, 400, ""));
+        }
+
+        let newHash: string;
+        try {
+          newHash = await authWorkLimiter.run(() => hashPassword(String(bodyObj!.newPassword)));
+        } catch (err) {
+          if (err instanceof AuthOverloadError) {
+            return sendOverloadReply(request, reply, err);
+          }
+          throw err;
+        }
+
+        const resetResult = await resetCredentialPasswordTransactionally(databasePool, {
+          userId: owner.userId,
+          hashedIdentifier,
+          newPasswordHash: newHash,
+        });
+        if (!resetResult.ok) {
+          return reply.status(400).send(projectSafeAuthResponse(route, 400, ""));
+        }
+
+        request.log.info(
+          { requestId: request.id, userId: owner.userId, event: "auth.password_reset_completed" },
+          "Auth security event",
+        );
+        return reply.status(200).send({ status: true });
       }
 
       const url = buildTrustedAuthUrl(request.url, config.API_PUBLIC_ORIGIN);
