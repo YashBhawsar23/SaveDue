@@ -266,11 +266,36 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   });
 
   // 2. Register User A (capture mobile screenshot before typing password).
+  // Verify primary navigation links have no color transition that creates low-contrast
+  // intermediate frames during immediate client-side route changes.
+  const expectNavLinksInstantContrast = async () => {
+    const durations = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('header nav[aria-label="Primary"] a')).map((el) => ({
+        text: el.textContent?.trim() ?? "",
+        transitionDuration: getComputedStyle(el).transitionDuration,
+      })),
+    );
+    expect(durations.length).toBeGreaterThan(0);
+    for (const entry of durations) {
+      expect(entry.transitionDuration, `nav link "${entry.text}"`).toBe("0s");
+    }
+  };
+
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("link", { name: "Create account" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Create your account" })).toBeVisible();
+  await expectNavLinksInstantContrast();
   await expectNoHorizontalOverflow(page, 390);
   await expectNoSeriousAxeViolations(page, "register");
+  // Immediate public nav toggle regression check (Sign in -> Create account).
+  await page.locator('header nav[aria-label="Primary"] a[href="/sign-in"]').click();
+  await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
+  await expectNavLinksInstantContrast();
+  await expectNoSeriousAxeViolations(page, "sign-in-nav-switch");
+  await page.locator('header nav[aria-label="Primary"] a[href="/register"]').click();
+  await expect(page.getByRole("heading", { level: 1, name: "Create your account" })).toBeVisible();
+  await expectNavLinksInstantContrast();
+  await expectNoSeriousAxeViolations(page, "register-nav-switch");
   await page.screenshot({
     path: path.join(SCREENSHOTS_DIR, "02-register-mobile.png"),
     fullPage: true,
@@ -303,6 +328,7 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   await expect(
     page.getByRole("heading", { level: 1, name: "Welcome, Alice Reader" }),
   ).toBeVisible();
+  await expectNavLinksInstantContrast();
   await expectNoSeriousAxeViolations(page, "account-home");
   await page.screenshot({
     path: path.join(SCREENSHOTS_DIR, "04-account-home-desktop.png"),

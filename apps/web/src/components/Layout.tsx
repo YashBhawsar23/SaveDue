@@ -9,7 +9,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const { location } = useRouter();
 
   const navLinkClass = (path: string) =>
-    `rounded-md px-2.5 py-1.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+    `rounded-md px-2.5 py-1.5 text-sm font-medium transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
       location.pathname === path
         ? "bg-slate-900 text-white"
         : "text-slate-700 hover:bg-slate-100 hover:text-slate-900"

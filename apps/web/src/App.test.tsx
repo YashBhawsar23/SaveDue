@@ -1,9 +1,10 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.js";
 import { parseApiBaseUrl } from "./config.js";
 
 afterEach(() => {
+  cleanup();
   vi.restoreAllMocks();
   window.history.replaceState(null, "", "/");
 });
@@ -41,6 +42,21 @@ describe("App account foundation", () => {
       "aria-pressed",
       "false",
     );
+  });
+
+  it("disables colour transitions on primary navigation links to prevent low-contrast intermediate states", () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+    window.history.replaceState(null, "", "/register");
+    render(<App />);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const createAccount = nav.querySelector('a[href="/register"]')!;
+    const signIn = nav.querySelector('a[href="/sign-in"]')!;
+
+    expect(createAccount).toHaveClass("transition-none", "bg-slate-900", "text-white");
+    expect(createAccount).not.toHaveClass("transition-colors");
+    expect(signIn).toHaveClass("transition-none", "text-slate-700");
+    expect(signIn).not.toHaveClass("transition-colors");
   });
 });
 

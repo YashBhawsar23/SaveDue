@@ -29,3 +29,22 @@
 - **Deferred production requirements:** Real production transactional email provider & sender-domain DNS verification (Stage 12/19), HTTPS hosting & managed DB provisioning (Stage 19), automated backup/restore drill (Stage 19), `SECURITY.md` disclosure email (pre-Stage 20).
 
 > Note: A full re-run of `npm run format && npm run check` after our final `rate-limit.ts` / `auth.ts` / `auth.spec.ts` edits is recorded in Section 3 before archive creation.
+
+## 3. CI #6 Navigation Colour-Contrast Fix (Commit after `1fc4305`)
+
+- **Confirmed root cause (transient transition interpolation, not persistent contrast):** In `apps/web/src/components/Layout.tsx`, `navLinkClass()` was the sole `transition-colors` usage in `apps/web/src/`. During client-side navigation between inactive (`text-slate-700` on white header) and active (`bg-slate-900 text-white`), Tailwind's `transition-colors` interpolated foreground and background colours simultaneously, producing a transient midpoint frame reported by axe-core in CI #6 (`#8993a1` on `#91959e`, `1.03:1` < `4.5:1`). Both resting states already exceed WCAG AA (`~17.85:1` active, `~10.3:1` inactive).
+- **Changed files:**
+  - `apps/web/src/components/Layout.tsx`: replaced `transition-colors` with `transition-none` on `navLinkClass()` (covers all public and authenticated primary navigation links consistently: `Sign in`, `Create account`, `Account`, `Profile`, `Password`, `Sessions`).
+  - `apps/web/src/App.test.tsx`: added unit regression test asserting `transition-none` (and absence of `transition-colors`) plus active/inactive classes on primary navigation links; added `cleanup()` in `afterEach`.
+  - `tests/e2e/auth.spec.ts`: added immediate computed `transitionDuration === "0s"` assertions on primary navigation links and immediate axe-core scans after `Sign in` ↔ `Create account` switches and on authenticated account home (all existing axe tags, severity thresholds, and lifecycle assertions preserved).
+  - `docs/stages/stage-03/04-verification-report.md`: recorded this correction and local verification results.
+- **Before vs. after:** Previously, clicking a primary nav link temporarily interpolated foreground and background colours through an unreadable `1.03:1` midpoint; now, active/inactive colour changes happen instantaneously (`transition-duration: 0s`) with high contrast on every frame.
+- **Local verification results (post-fix):**
+  - `npm run check`: exit `0` — `format:check` pass, `lint` (`0` errors, `0` warnings), `typecheck` (5/5), unit tests **`11/11` files (`101/101` tests)**, build (5/5).
+  - `npm run test:integration`: exit `0` — **`5/5` files, `32/32` tests** (`48.12s`) on live PostgreSQL `18.6`.
+  - `npm run test:e2e` (Pass 1): exit `0` — **`1/1` passed** (`23.5s` test / `31.6s` total) in Chromium `1259`.
+  - `npx playwright test` (Pass 2, repeat timing-sensitivity check): exit `0` — **`1/1` passed** (`22.5s` test / `28.9s` total).
+  - `npm audit`: `found 0 vulnerabilities`.
+  - `npm run format:check` & `git diff --check`: exit `0`.
+  - Isolated PostgreSQL `18.6` stopped cleanly.
+- **Remaining remote CI requirement:** Linux GitHub Actions workflow execution on the pushed `origin/feature-testing` commit remains unverified until remote CI completes.
