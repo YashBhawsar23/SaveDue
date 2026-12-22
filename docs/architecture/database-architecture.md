@@ -1,6 +1,6 @@
 # Database Architecture
 
-> **Stage 02 Status:** PostgreSQL 18.6 connectivity, pooling, transactions, advisory-locked SQL migrations, least-privilege roles, readiness probes, and real-DB integration tests are **implemented**. No domain tables (users, sessions, resources, categories, tags, notes, reminders, notifications, jobs, AI enrichments, subscriptions) exist yet.
+> **Stage 03 Status:** PostgreSQL `18.6` foundation plus Stage 03 authentication tables (`app.users`, `app.sessions`, `app.accounts`, `app.verifications`, `app.rate_limits`) and RLS-protected `app.user_preferences` (`ENABLE` + `FORCE ROW LEVEL SECURITY`) are **implemented**. No resource, category, tag, note, reminder, notification, job, AI, or subscription tables exist yet.
 
 ---
 

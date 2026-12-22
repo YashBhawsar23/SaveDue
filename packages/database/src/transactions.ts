@@ -93,3 +93,33 @@ export async function withTransaction<T>(
     }
   }
 }
+
+/**
+ * Executes a callback inside a PostgreSQL transaction scoped to a single
+ * authenticated user via transaction-local `set_config('app.current_user_id', $1, true)`.
+ *
+ * - Strictly parameterised (zero SQL string interpolation).
+ * - Cleared automatically on `COMMIT` or `ROLLBACK` so pooled connections never
+ *   leak identity context across requests.
+ * - Note: transaction-local RLS protects against accidental unscoped queries;
+ *   it is defence-in-depth alongside explicit `WHERE user_id = $1` filters and
+ *   not a substitute for preventing arbitrary SQL execution as the runtime role.
+ */
+export async function withUserTransaction<T>(
+  pool: Pool,
+  userId: string,
+  fn: (client: TransactionClient) => Promise<T>,
+  options: WithTransactionOptions = {},
+): Promise<T> {
+  if (typeof userId !== "string" || userId.trim().length === 0) {
+    throw new Error("Authenticated userId is required for user-scoped database transaction.");
+  }
+  return withTransaction(
+    pool,
+    async (tx) => {
+      await tx.query("SELECT set_config('app.current_user_id', $1, true)", [userId]);
+      return fn(tx);
+    },
+    options,
+  );
+}

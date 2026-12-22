@@ -16,20 +16,20 @@ The system uses a **modular monolith** paired with a **separate background worke
 
 ## 2. Currently Implemented (Stage 02) vs. Planned Components
 
-| Component                                                                                     | Stage 02 Status       |
-| --------------------------------------------------------------------------------------------- | --------------------- |
-| `apps/web` (React + Vite + Tailwind minimal shell)                                            | **Implemented**       |
-| `apps/api` (Fastify + `/health`, `/ready`, OpenAPI `/openapi.json`, configurable `/docs`)     | **Implemented**       |
-| `apps/worker` (Standalone lifecycle + validated env + bounded smoke mode + graceful shutdown) | **Implemented**       |
-| `packages/shared` (Contracts, working name, safe Zod/logging/env helpers)                     | **Implemented**       |
-| `packages/database` (`pg` pool, transactions, readiness, `node-pg-migrate` SQL runner)        | **Implemented**       |
-| Isolated PostgreSQL 18.6 local cluster (`127.0.0.1:55432`) & least-privilege roles            | **Implemented**       |
-| Authentication & session management (Better Auth)                                             | Planned (Stage 03)    |
-| Durable PostgreSQL job queue                                                                  | Planned (Stage 08)    |
-| Safe webpage extraction (LinkeDOM + Readability)                                              | Planned (Stage 09)    |
-| Provider-independent AI enrichment adapter                                                    | Planned (Stage 10)    |
-| Reminder scheduler & email delivery adapter                                                   | Planned (Stage 11–12) |
-| Browser extension (Manifest V3)                                                               | Planned (Stage 15)    |
+| Component                                                                                     | Stage 02 Status            |
+| --------------------------------------------------------------------------------------------- | -------------------------- |
+| `apps/web` (React + Vite + Tailwind minimal shell)                                            | **Implemented**            |
+| `apps/api` (Fastify + `/health`, `/ready`, OpenAPI `/openapi.json`, configurable `/docs`)     | **Implemented**            |
+| `apps/worker` (Standalone lifecycle + validated env + bounded smoke mode + graceful shutdown) | **Implemented**            |
+| `packages/shared` (Contracts, working name, safe Zod/logging/env helpers)                     | **Implemented**            |
+| `packages/database` (`pg` pool, transactions, readiness, `node-pg-migrate` SQL runner)        | **Implemented**            |
+| Isolated PostgreSQL 18.6 local cluster (`127.0.0.1:55432`) & least-privilege roles            | **Implemented**            |
+| Authentication & session management (Better Auth `1.7.31`)                                    | **Implemented (Stage 03)** |
+| Durable PostgreSQL job queue                                                                  | Planned (Stage 08)         |
+| Safe webpage extraction (LinkeDOM + Readability)                                              | Planned (Stage 09)         |
+| Provider-independent AI enrichment adapter                                                    | Planned (Stage 10)         |
+| Reminder scheduler & email delivery adapter                                                   | Planned (Stage 11–12)      |
+| Browser extension (Manifest V3)                                                               | Planned (Stage 15)         |
 
 ## 3. High-Level System Architecture (Planned Target)
 
@@ -182,11 +182,14 @@ flowchart LR
 - Webpage extraction, AI calls, and email sends execute **outside** the HTTP request path inside `apps/worker` with explicit timeouts, byte caps, and bounded retries.
 - Frontend continues operating cleanly when AI or email providers are offline.
 
-### 6.4 Deployment Boundaries & Scaling Strategy
+### 6.4 Deployment Boundaries, Zero-Cost Constraint & Scaling Strategy
 
-- **Local dev (Stage 01):** Three local processes (`web` on `:5173`, `api` on `:3001`, `worker` smoke run) with no external dependencies.
-- **Early production (Stage 19+):** Single stateless API container(s), one or more worker container(s), managed PostgreSQL.
-- **Horizontal scaling path:** API and worker scale independently behind a load balancer and PostgreSQL `FOR UPDATE SKIP LOCKED` job leases. Separate Redis/queue infrastructure or microservices are introduced only when measured throughput bottlenecks justify their operational cost.
+- **Mandatory zero-cost constraint (`NFR-COST-001`):** Recurring infrastructure and third-party services must remain at **₹0 (\$0) per month** using exclusively free, open-source software and genuinely free-tier services. See [`docs/architecture/free-tier-deployment-strategy.md`](free-tier-deployment-strategy.md).
+- **Resource target:** Design backend runtime components for approximately **512 MB of RAM**, bounded PostgreSQL connection pools, limited concurrency, strict payload caps, and no durable reliance on local container filesystems.
+- **Local dev (Stage 02):** Three local processes (`web` on `:5173`, `api` on `:3001`, `worker` smoke run) plus isolated local PostgreSQL `18.6` (`127.0.0.1:55432`) with no external paid dependencies.
+- **Future background processing (Stage 08+):** Preserve logical separation between `apps/api` and `apps/worker`. Support **bounded batch execution** via an approved free scheduled trigger (rather than requiring an always-on paid worker process or in-memory timers).
+- **Early production (Stage 19+):** Preliminary free-tier candidates include Render Free (lightweight Node.js API), Cloudflare Pages (static frontend), Neon Free or another durable free-tier PostgreSQL provider (**never** an expiring free DB as primary storage), and GitHub Actions CI. All candidate providers remain unverified until Stage 19.
+- **Horizontal scaling path:** Modular monolith design allows moving to scaled hosting later only with explicit owner approval. Separate Redis/queue infrastructure or microservices are excluded unless future approved requirements justify them.
 
 ### 6.5 Observability Strategy
 

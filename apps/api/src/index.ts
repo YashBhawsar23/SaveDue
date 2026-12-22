@@ -34,6 +34,12 @@ async function start(): Promise<void> {
       });
     }
 
+    if (databasePool && !config.BETTER_AUTH_SECRET) {
+      throw new Error(
+        "Invalid API configuration: BETTER_AUTH_SECRET: Required when DATABASE_URL is configured (minimum 32 characters)",
+      );
+    }
+
     app = await buildApp(config, {
       ...(databasePool ? { databasePool } : {}),
       ...(dbConfig ? { readinessTimeoutMs: dbConfig.readinessTimeoutMs } : {}),

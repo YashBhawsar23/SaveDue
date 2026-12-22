@@ -37,11 +37,14 @@
     "test": "npm run build:database && vitest run",
     "test:coverage": "npm run build:database && vitest run --coverage",
     "test:integration": "npm run build:database && vitest run --config vitest.integration.config.ts",
+    "test:e2e": "npm run build && playwright test",
     "build": "npm run build:database && npm run build --workspace=@saved-resources/api && npm run build --workspace=@saved-resources/worker && npm run build --workspace=@saved-resources/web",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run test && npm run build"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.1",
     "@types/node": "^22.20.8",
     "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.17.0",

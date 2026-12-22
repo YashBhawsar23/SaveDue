@@ -183,7 +183,7 @@ describe("checkDatabaseReadiness true single-flight & bounded work (FIX-03 & FIX
     const mock = createMockClient({
       query: vi.fn(async (sql: string) => {
         if (sql.includes("foundation_metadata")) {
-          return { rows: [{ stage_version: "stage-02" }] };
+          return { rows: [{ stage_version: "stage-03" }] };
         }
         return { rows: [] };
       }),
@@ -242,7 +242,7 @@ describe("checkDatabaseReadiness true single-flight & bounded work (FIX-03 & FIX
     const mock = createMockClient({
       query: vi.fn(async (sql: string) => {
         if (sql.includes("foundation_metadata")) {
-          return { rows: [{ stage_version: "stage-02" }] };
+          return { rows: [{ stage_version: "stage-03" }] };
         }
         return { rows: [] };
       }),
@@ -310,7 +310,7 @@ describe("checkDatabaseReadiness true single-flight & bounded work (FIX-03 & FIX
     const mock = createMockClient({
       query: vi.fn(async (sql: string) => {
         if (sql.includes("foundation_metadata")) {
-          return { rows: [{ stage_version: "stage-02" }] };
+          return { rows: [{ stage_version: "stage-03" }] };
         }
         return { rows: [] };
       }),

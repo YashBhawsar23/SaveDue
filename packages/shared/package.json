@@ -13,6 +13,10 @@
       "types": "./dist/constants.d.ts",
       "import": "./dist/constants.js"
     },
+    "./auth-validation": {
+      "types": "./dist/auth-validation.d.ts",
+      "import": "./dist/auth-validation.js"
+    },
     "./env": {
       "types": "./dist/env.d.ts",
       "import": "./dist/env.js"

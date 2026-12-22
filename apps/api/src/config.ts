@@ -1,7 +1,44 @@
 import { formatZodIssues, logLevelSchema, nodeEnvSchema } from "@saved-resources/shared";
 import { z } from "zod";
+import { parseTrustedProxyCidr, type ParsedCidr } from "./proxy-ip.js";
 
 const booleanStringSchema = z.enum(["true", "false"]).transform((value) => value === "true");
+
+const emailTransportSchema = z.enum(["local-outbox", "memory", "unconfigured"]);
+
+export type EmailTransportMode = z.infer<typeof emailTransportSchema>;
+
+const FORBIDDEN_PLACEHOLDER_SECRETS = new Set([
+  "changeme",
+  "secret",
+  "development-secret",
+  "replace-me",
+  "your-secret-here",
+]);
+
+function parseStrictOrigin(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (parsed.pathname !== "/" || parsed.search !== "" || parsed.hash !== "") {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
 
 const apiConfigSchema = z
   .object({
@@ -15,14 +52,259 @@ const apiConfigSchema = z
       .max(65535, "Must be between 1 and 65535")
       .default(3001),
     API_DOCS_ENABLED: booleanStringSchema.optional(),
+    BETTER_AUTH_SECRET: z.string().min(32, "Must be at least 32 characters").max(512).optional(),
+    APP_PUBLIC_ORIGIN: z.string().trim().min(1).optional(),
+    API_PUBLIC_ORIGIN: z.string().trim().min(1).optional(),
+    TRUSTED_ORIGINS: z.string().trim().optional(),
+    AUTH_TRUST_PROXY: booleanStringSchema.default(false),
+    TRUSTED_PROXY_CIDRS: z.string().trim().optional(),
+    AUTH_HASH_CONCURRENCY_MAX: z.coerce.number().int().min(1).max(16).default(2),
+    AUTH_HASH_QUEUE_MAX: z.coerce.number().int().min(0).max(64).default(4),
+    EMAIL_TRANSPORT: emailTransportSchema.optional(),
+    EMAIL_OUTBOX_DIR: z.string().trim().min(1).max(260).optional(),
+    SESSION_EXPIRES_IN_SECONDS: z.coerce
+      .number()
+      .int()
+      .min(300)
+      .max(30 * 24 * 3600)
+      .default(7 * 24 * 3600),
+    SESSION_UPDATE_AGE_SECONDS: z.coerce
+      .number()
+      .int()
+      .min(60)
+      .max(7 * 24 * 3600)
+      .default(24 * 3600),
+    SESSION_ABSOLUTE_MAX_SECONDS: z.coerce
+      .number()
+      .int()
+      .min(3600)
+      .max(90 * 24 * 3600)
+      .default(30 * 24 * 3600),
+    SESSION_FRESH_AGE_SECONDS: z.coerce
+      .number()
+      .int()
+      .min(60)
+      .max(24 * 3600)
+      .default(3600),
+    EMAIL_VERIFICATION_EXPIRES_IN_SECONDS: z.coerce
+      .number()
+      .int()
+      .min(300)
+      .max(7 * 24 * 3600)
+      .default(24 * 3600),
+    PASSWORD_RESET_EXPIRES_IN_SECONDS: z.coerce
+      .number()
+      .int()
+      .min(300)
+      .max(24 * 3600)
+      .default(1800),
+    AUTH_RATE_LIMIT_ENABLED: booleanStringSchema.default(true),
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(10).max(86400).default(900),
+    AUTH_RATE_LIMIT_SIGN_IN_MAX: z.coerce.number().int().min(2).max(1000).default(10),
+    AUTH_RATE_LIMIT_REGISTER_MAX: z.coerce.number().int().min(2).max(1000).default(10),
+    AUTH_RATE_LIMIT_EMAIL_MAX: z.coerce.number().int().min(1).max(100).default(5),
   })
-  .transform((data) => ({
-    NODE_ENV: data.NODE_ENV,
-    LOG_LEVEL: data.LOG_LEVEL,
-    API_HOST: data.API_HOST,
-    API_PORT: data.API_PORT,
-    API_DOCS_ENABLED: data.API_DOCS_ENABLED ?? data.NODE_ENV !== "production",
-  }));
+  .superRefine((data, ctx) => {
+    const defaultOrigin = "http://127.0.0.1:5173";
+    const appOriginRaw = data.APP_PUBLIC_ORIGIN ?? defaultOrigin;
+    const appOrigin = parseStrictOrigin(appOriginRaw);
+    if (!appOrigin) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["APP_PUBLIC_ORIGIN"],
+        message: "Must be a valid HTTP(S) origin with no path, query, or fragment",
+      });
+      return;
+    }
+
+    const apiOriginRaw = data.API_PUBLIC_ORIGIN ?? appOrigin;
+    const apiOrigin = parseStrictOrigin(apiOriginRaw);
+    if (!apiOrigin) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["API_PUBLIC_ORIGIN"],
+        message: "Must be a valid HTTP(S) origin with no path, query, or fragment",
+      });
+      return;
+    }
+
+    if (data.TRUSTED_ORIGINS) {
+      const entries = data.TRUSTED_ORIGINS.split(",")
+        .map((v) => v.trim())
+        .filter((v) => v.length > 0);
+      for (const entry of entries) {
+        if (entry === "*" || !parseStrictOrigin(entry)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["TRUSTED_ORIGINS"],
+            message: "Must contain only explicit HTTP(S) origins (wildcards forbidden)",
+          });
+          break;
+        }
+      }
+    }
+
+    if (data.BETTER_AUTH_SECRET) {
+      const lower = data.BETTER_AUTH_SECRET.toLowerCase();
+      if (FORBIDDEN_PLACEHOLDER_SECRETS.has(lower) || /^(.)\1+$/.test(data.BETTER_AUTH_SECRET)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["BETTER_AUTH_SECRET"],
+          message: "Must be a cryptographically random secret, not a placeholder or repeated value",
+        });
+      }
+    }
+
+    if (data.SESSION_ABSOLUTE_MAX_SECONDS < data.SESSION_EXPIRES_IN_SECONDS) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["SESSION_ABSOLUTE_MAX_SECONDS"],
+        message: "Must be greater than or equal to SESSION_EXPIRES_IN_SECONDS",
+      });
+    }
+
+    const parsedTrustedProxyCidrs: ParsedCidr[] = [];
+    if (data.TRUSTED_PROXY_CIDRS) {
+      const entries = data.TRUSTED_PROXY_CIDRS.split(",")
+        .map((v) => v.trim())
+        .filter((v) => v.length > 0);
+      for (const entry of entries) {
+        const parsed = parseTrustedProxyCidr(entry);
+        if (!parsed) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["TRUSTED_PROXY_CIDRS"],
+            message:
+              "Must contain only valid IPv4/IPv6 addresses or non-zero-prefix CIDRs (0.0.0.0/0 and ::/0 forbidden)",
+          });
+          break;
+        }
+        parsedTrustedProxyCidrs.push(parsed);
+      }
+    }
+
+    if (data.AUTH_TRUST_PROXY && parsedTrustedProxyCidrs.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["TRUSTED_PROXY_CIDRS"],
+        message: "Must specify at least one valid proxy IP/CIDR entry when AUTH_TRUST_PROXY=true",
+      });
+    }
+
+    if (data.NODE_ENV === "production") {
+      if (!data.AUTH_RATE_LIMIT_ENABLED) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["AUTH_RATE_LIMIT_ENABLED"],
+          message: "Authentication rate limiting cannot be disabled in production",
+        });
+      }
+      if (!data.BETTER_AUTH_SECRET) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["BETTER_AUTH_SECRET"],
+          message: "Required in production (minimum 32 characters)",
+        });
+      }
+      if (!data.APP_PUBLIC_ORIGIN || !appOrigin.startsWith("https://")) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["APP_PUBLIC_ORIGIN"],
+          message: "Must be an explicit https:// origin in production",
+        });
+      }
+      if (!apiOrigin.startsWith("https://")) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["API_PUBLIC_ORIGIN"],
+          message: "Must be an explicit https:// origin in production",
+        });
+      }
+      const effectiveTransport = data.EMAIL_TRANSPORT ?? "unconfigured";
+      if (effectiveTransport === "local-outbox" || effectiveTransport === "memory") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["EMAIL_TRANSPORT"],
+          message: "Development and test email transports are forbidden in production",
+        });
+      }
+      if (effectiveTransport === "unconfigured") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["EMAIL_TRANSPORT"],
+          message: "A production email provider must be configured before running in production",
+        });
+      }
+    } else if (
+      data.APP_PUBLIC_ORIGIN &&
+      !appOrigin.startsWith("https://") &&
+      !isLoopbackOrigin(appOrigin)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["APP_PUBLIC_ORIGIN"],
+        message: "Non-HTTPS origins are permitted only for loopback local development",
+      });
+    }
+  })
+  .transform((data) => {
+    const appOrigin = parseStrictOrigin(data.APP_PUBLIC_ORIGIN ?? "http://127.0.0.1:5173")!;
+    const apiOrigin = parseStrictOrigin(data.API_PUBLIC_ORIGIN ?? appOrigin)!;
+    const extraOrigins = (data.TRUSTED_ORIGINS ?? "")
+      .split(",")
+      .map((v) => v.trim())
+      .filter((v) => v.length > 0)
+      .map((v) => parseStrictOrigin(v)!)
+      .filter(Boolean);
+    const trustedOrigins = [...new Set([appOrigin, apiOrigin, ...extraOrigins])];
+    const emailTransport: EmailTransportMode =
+      data.EMAIL_TRANSPORT ??
+      (data.NODE_ENV === "test"
+        ? "memory"
+        : data.NODE_ENV === "production"
+          ? "unconfigured"
+          : "local-outbox");
+
+    // Authoritative proxy trust: when AUTH_TRUST_PROXY is false, discard all
+    // configured CIDRs so forwarded headers can never influence client identity.
+    const trustedProxyCidrs: ParsedCidr[] = data.AUTH_TRUST_PROXY
+      ? (data.TRUSTED_PROXY_CIDRS ?? "")
+          .split(",")
+          .map((v) => v.trim())
+          .filter((v) => v.length > 0)
+          .map((v) => parseTrustedProxyCidr(v)!)
+          .filter(Boolean)
+      : [];
+
+    return {
+      NODE_ENV: data.NODE_ENV,
+      LOG_LEVEL: data.LOG_LEVEL,
+      API_HOST: data.API_HOST,
+      API_PORT: data.API_PORT,
+      API_DOCS_ENABLED: data.API_DOCS_ENABLED ?? data.NODE_ENV !== "production",
+      BETTER_AUTH_SECRET: data.BETTER_AUTH_SECRET,
+      APP_PUBLIC_ORIGIN: appOrigin,
+      API_PUBLIC_ORIGIN: apiOrigin,
+      TRUSTED_ORIGINS: trustedOrigins,
+      AUTH_TRUST_PROXY: data.AUTH_TRUST_PROXY,
+      TRUSTED_PROXY_CIDRS: trustedProxyCidrs,
+      AUTH_HASH_CONCURRENCY_MAX: data.AUTH_HASH_CONCURRENCY_MAX,
+      AUTH_HASH_QUEUE_MAX: data.AUTH_HASH_QUEUE_MAX,
+      EMAIL_TRANSPORT: emailTransport,
+      EMAIL_OUTBOX_DIR: data.EMAIL_OUTBOX_DIR,
+      SESSION_EXPIRES_IN_SECONDS: data.SESSION_EXPIRES_IN_SECONDS,
+      SESSION_UPDATE_AGE_SECONDS: data.SESSION_UPDATE_AGE_SECONDS,
+      SESSION_ABSOLUTE_MAX_SECONDS: data.SESSION_ABSOLUTE_MAX_SECONDS,
+      SESSION_FRESH_AGE_SECONDS: data.SESSION_FRESH_AGE_SECONDS,
+      EMAIL_VERIFICATION_EXPIRES_IN_SECONDS: data.EMAIL_VERIFICATION_EXPIRES_IN_SECONDS,
+      PASSWORD_RESET_EXPIRES_IN_SECONDS: data.PASSWORD_RESET_EXPIRES_IN_SECONDS,
+      AUTH_RATE_LIMIT_ENABLED: data.AUTH_RATE_LIMIT_ENABLED,
+      AUTH_RATE_LIMIT_WINDOW_SECONDS: data.AUTH_RATE_LIMIT_WINDOW_SECONDS,
+      AUTH_RATE_LIMIT_SIGN_IN_MAX: data.AUTH_RATE_LIMIT_SIGN_IN_MAX,
+      AUTH_RATE_LIMIT_REGISTER_MAX: data.AUTH_RATE_LIMIT_REGISTER_MAX,
+      AUTH_RATE_LIMIT_EMAIL_MAX: data.AUTH_RATE_LIMIT_EMAIL_MAX,
+    };
+  });
 
 export type ApiConfig = z.infer<typeof apiConfigSchema>;
 
@@ -37,6 +319,27 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     API_HOST: env.API_HOST || undefined,
     API_PORT: env.API_PORT || undefined,
     API_DOCS_ENABLED: env.API_DOCS_ENABLED || undefined,
+    BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET || undefined,
+    APP_PUBLIC_ORIGIN: env.APP_PUBLIC_ORIGIN || undefined,
+    API_PUBLIC_ORIGIN: env.API_PUBLIC_ORIGIN || undefined,
+    TRUSTED_ORIGINS: env.TRUSTED_ORIGINS || undefined,
+    AUTH_TRUST_PROXY: env.AUTH_TRUST_PROXY || undefined,
+    TRUSTED_PROXY_CIDRS: env.TRUSTED_PROXY_CIDRS || undefined,
+    AUTH_HASH_CONCURRENCY_MAX: env.AUTH_HASH_CONCURRENCY_MAX || undefined,
+    AUTH_HASH_QUEUE_MAX: env.AUTH_HASH_QUEUE_MAX || undefined,
+    EMAIL_TRANSPORT: env.EMAIL_TRANSPORT || undefined,
+    EMAIL_OUTBOX_DIR: env.EMAIL_OUTBOX_DIR || undefined,
+    SESSION_EXPIRES_IN_SECONDS: env.SESSION_EXPIRES_IN_SECONDS || undefined,
+    SESSION_UPDATE_AGE_SECONDS: env.SESSION_UPDATE_AGE_SECONDS || undefined,
+    SESSION_ABSOLUTE_MAX_SECONDS: env.SESSION_ABSOLUTE_MAX_SECONDS || undefined,
+    SESSION_FRESH_AGE_SECONDS: env.SESSION_FRESH_AGE_SECONDS || undefined,
+    EMAIL_VERIFICATION_EXPIRES_IN_SECONDS: env.EMAIL_VERIFICATION_EXPIRES_IN_SECONDS || undefined,
+    PASSWORD_RESET_EXPIRES_IN_SECONDS: env.PASSWORD_RESET_EXPIRES_IN_SECONDS || undefined,
+    AUTH_RATE_LIMIT_ENABLED: env.AUTH_RATE_LIMIT_ENABLED || undefined,
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: env.AUTH_RATE_LIMIT_WINDOW_SECONDS || undefined,
+    AUTH_RATE_LIMIT_SIGN_IN_MAX: env.AUTH_RATE_LIMIT_SIGN_IN_MAX || undefined,
+    AUTH_RATE_LIMIT_REGISTER_MAX: env.AUTH_RATE_LIMIT_REGISTER_MAX || undefined,
+    AUTH_RATE_LIMIT_EMAIL_MAX: env.AUTH_RATE_LIMIT_EMAIL_MAX || undefined,
   });
 
   if (!result.success) {

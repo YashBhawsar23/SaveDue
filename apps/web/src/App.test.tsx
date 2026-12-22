@@ -1,10 +1,16 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.js";
 import { parseApiBaseUrl } from "./config.js";
 
-describe("App foundation shell", () => {
+afterEach(() => {
+  vi.restoreAllMocks();
+  window.history.replaceState(null, "", "/");
+});
+
+describe("App account foundation", () => {
   it("renders accessible heading, working title notice, and semantic landmarks", () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
     render(<App />);
 
     expect(screen.getByRole("heading", { level: 1, name: "Saved Resources" })).toBeInTheDocument();
@@ -16,8 +22,25 @@ describe("App foundation shell", () => {
     expect(skipLink).toHaveAttribute("href", "#main-content");
     expect(screen.getByRole("main")).toHaveAttribute("id", "main-content");
 
-    expect(screen.getByText(/Stage 01 engineering foundation/i)).toBeInTheDocument();
+    expect(screen.getByText(/Stage 03 · Account foundation/i)).toBeInTheDocument();
     expect(screen.getByText(/Final product name remains undecided/i)).toBeInTheDocument();
+  });
+
+  it("renders registration form with accessible password toggle and autofill attributes", () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+    window.history.replaceState(null, "", "/register");
+    render(<App />);
+
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Create your account" }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Display name")).toHaveAttribute("autocomplete", "name");
+    expect(screen.getByLabelText("Email address")).toHaveAttribute("autocomplete", "email");
+    expect(screen.getByLabelText("Password")).toHaveAttribute("autocomplete", "new-password");
+    expect(screen.getByRole("button", { name: "Show password" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
   });
 });
 

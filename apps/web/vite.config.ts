@@ -50,6 +50,12 @@ export default defineConfig(({ command, mode }) => {
       host: "127.0.0.1",
       port: 5173,
       proxy: {
+        // Keep `/api` prefix intact for Stage 03 auth, profile, session, and account routes.
+        "^/api/(auth|me|sessions|account)(/|$|\\?)": {
+          target: proxyTarget,
+          changeOrigin: true,
+        },
+        // Operational endpoints remain mounted at `/health` and `/ready` on the API server.
         "/api": {
           target: proxyTarget,
           changeOrigin: true,
