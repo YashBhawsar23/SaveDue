@@ -67,6 +67,25 @@ export {
   type RateLimitRule,
 } from "./rate-limit.js";
 export {
+  createResource,
+  decodeResourceCursor,
+  deleteResource,
+  encodeResourceCursor,
+  getResourceById,
+  listResources,
+  updateResource,
+  type CreateResourceInput,
+  type CreateResourceResult,
+  type DecodedResourceCursor,
+  type ListResourcesInput,
+  type ListResourcesResult,
+  type ResourceLifecycleStatus,
+  type ResourceProcessingLifecycleStatus,
+  type ResourceRecord,
+  type UpdateResourceInput,
+  type UpdateResourceResult,
+} from "./resources-repo.js";
+export {
   ensureUserPreferencesTx,
   getOrCreateUserPreferences,
   updateUserTimezone,

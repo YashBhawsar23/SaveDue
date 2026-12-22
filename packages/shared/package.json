@@ -17,6 +17,10 @@
       "types": "./dist/auth-validation.d.ts",
       "import": "./dist/auth-validation.js"
     },
+    "./resource-url": {
+      "types": "./dist/resource-url.d.ts",
+      "import": "./dist/resource-url.js"
+    },
     "./env": {
       "types": "./dist/env.d.ts",
       "import": "./dist/env.js"

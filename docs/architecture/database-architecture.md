@@ -1,6 +1,6 @@
 # Database Architecture
 
-> **Stage 03 Status:** PostgreSQL `18.6` foundation plus Stage 03 authentication tables (`app.users`, `app.sessions`, `app.accounts`, `app.verifications`, `app.rate_limits`) and RLS-protected `app.user_preferences` (`ENABLE` + `FORCE ROW LEVEL SECURITY`) are **implemented**. No resource, category, tag, note, reminder, notification, job, AI, or subscription tables exist yet.
+> **Stage 04-R Status:** PostgreSQL `18.6` foundation plus Stage 03 authentication tables (`app.users`, `app.sessions`, `app.accounts`, `app.verifications`, `app.rate_limits`, RLS-protected `app.user_preferences`) are **approved and merged (`2804644`)**. Stage 04 adds `app.resources` (`0004_core_resources.sql`) with `ENABLE` + `FORCE ROW LEVEL SECURITY`, owner-scoped uniqueness (`uq_resources_user_normalised_url`), deterministic keyset index (`ix_resources_user_created_id`), `ON DELETE CASCADE` on `user_id`, and `stage_version = 'stage-04'` (**pending independent review**). No category, tag, note, reminder, notification, job, AI, or subscription tables exist yet.
 
 ---
 

@@ -25,6 +25,7 @@ Migrations are managed by **`node-pg-migrate` (`^9.0.1`)** using versioned SQL f
 
 1. Name files sequentially: `0002_short_description.sql`.
 2. Include both `-- Up Migration` and `-- Down Migration` sections.
-3. Explicitly grant only needed DML permissions to `saved_resources_app` (default privileges handle standard tables/sequences).
-4. Test `up`, idempotent re-run, failure handling, and `down` against an isolated disposable schema/database before committing.
-5. Note any SQL statements that cannot execute inside a transaction (e.g., `CREATE INDEX CONCURRENTLY`) and document their separate operational handling.
+3. Explicitly grant only needed DML permissions to `saved_resources_app` and `saved_resources_test_app` (never rely on broad default privileges).
+4. Current migrations: `0001` (foundation), `0002` (metadata protection), `0003` (auth & RLS `app.user_preferences`), `0004` (Stage 04 RLS `app.resources`).
+5. Test `up`, idempotent re-run, failure handling, and `down` against an isolated disposable schema/database (`--target=test` only — never roll back `saved_resources_dev` casually) before committing.
+6. Note any SQL statements that cannot execute inside a transaction (e.g., `CREATE INDEX CONCURRENTLY`) and document their separate operational handling.

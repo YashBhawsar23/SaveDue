@@ -4,7 +4,7 @@
 
 - **Node.js:** `>=26.15.1 <27` ([`.nvmrc`](../../.nvmrc) pinned to `26.15.1` Lithium LTS; verified compatible with the entire lockfile).
 - **npm:** `10.9.0` or newer (repository uses `npm` workspaces and `package-lock.json`).
-- **External services:** **None required** for Stage 01 (no Docker, PostgreSQL, AI key, or email account needed yet).
+- **External services:** Local isolated PostgreSQL `18.6` (`npm run db:local:start`, port `55432`) is used for Stages 02–04 API/integration features. Zero cloud accounts, Redis, AI keys, or external email services are required.
 
 ## First-Time Setup
 

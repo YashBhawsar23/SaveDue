@@ -38,7 +38,7 @@ Application logs **must never** contain:
 - Unredacted verification or password-reset URLs/tokens.
 - Full raw HTML dumps of fetched webpages.
 
-Stage 01 enforces this by avoiding secret echoing in Zod validation errors (`formatZodIssues`) and omitting internal exception stacks from client error responses.
+Stage 01 enforces this by avoiding secret echoing in Zod validation errors (`formatZodIssues`) and omitting internal exception stacks from client error responses. Stages 03–04 additionally enforce allowlist/template-based route logging (`sanitizeRequestPathForLog`, logging `/api/resources` and `/api/resources/:resourceId` without raw URLs, titles, descriptions, resource IDs, cookies, or SQL details).
 
 ## 4. Data Retention, Export, and Deletion Expectations
 

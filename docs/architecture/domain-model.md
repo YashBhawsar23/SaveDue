@@ -1,6 +1,6 @@
 # Conceptual Domain and Data Model
 
-> **Status Notice:** This is a **conceptual** domain model for future planning. No production database tables, SQL schemas, or migrations exist in Stage 01. Physical table design, indexes, constraints, and migrations will be created and verified in Stages 02–16.
+> **Status Notice:** Stages 03 (`app.users`, `app.sessions`, `app.accounts`, `app.verifications`, `app.user_preferences`, `app.rate_limits`) and 04 (`app.resources` — pending independent review) are physically implemented in PostgreSQL (`migrations/0001`–`0004`). All other entities below remain **conceptual** for Stages 05–16.
 
 ---
 
@@ -53,8 +53,8 @@ erDiagram
 
 ### 3.1 Original URL vs. Normalised URL
 
-- `original_url` preserves the exact URL the user entered (trimmed, scheme-validated).
-- `normalised_url` applies deterministic, documented normalisation (lowercased scheme/host, stripped default ports `:80`/`:443`, stripped fragment unless meaningful, optional tracking-parameter stripping policy finalised in Stage 04).
+- `original_url` preserves the submitted URL (trimmed of ordinary surrounding ASCII spaces only, validated syntactically as `http://` or `https://`).
+- `normalised_url` applies conservative deterministic normalisation (lowercased scheme/host, IDN Punycode, stripped default ports `:80`/`:443`, empty path to `/`, WHATWG dot-segment resolution). Intentionally preserves HTTP vs HTTPS, `www.`, non-default ports, case-sensitive paths, trailing slashes on non-root paths, query parameter order/values/repeats, valid percent-encoded escapes, and non-empty fragments (see [ADR-0015](../decisions/0015-resource-persistence-and-url-normalisation.md)).
 - Duplicate detection always compares `normalised_url` **only within the same `user_id`**.
 
 ### 3.2 User-Authored vs. AI-Generated Metadata

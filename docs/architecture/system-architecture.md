@@ -1,6 +1,6 @@
 # System Architecture
 
-> **Status Notice:** This document describes the **target architecture** for the completed application alongside the **Stage 01 foundation** that is currently implemented. Diagrams and sections describing future capabilities (database, auth, queue, extraction, AI, email, browser extension) are explicitly labelled **Planned**.
+> **Status Notice:** This document describes the **target architecture** alongside currently implemented components. Stages 01–03 are approved and merged (`2804644`); Stage 04 (`app.resources` + `/api/resources`) is implemented locally with Stage 04-R remediation (**pending independent review**). Future capabilities remain labelled **Planned**.
 
 ---
 
@@ -14,22 +14,23 @@ The system uses a **modular monolith** paired with a **separate background worke
 - **Shared Package (`packages/shared`):** Minimal shared schemas, constants, and pure validation helpers shared cleanly across workspaces.
 - **Persistence (Planned — Stage 02+):** PostgreSQL as primary relational database, full-text search engine, initial durable job queue backing store, and optional `pgvector` store (Stage 16).
 
-## 2. Currently Implemented (Stage 02) vs. Planned Components
+## 2. Currently Implemented (Through Stage 04-R) vs. Planned Components
 
-| Component                                                                                     | Stage 02 Status            |
-| --------------------------------------------------------------------------------------------- | -------------------------- |
-| `apps/web` (React + Vite + Tailwind minimal shell)                                            | **Implemented**            |
-| `apps/api` (Fastify + `/health`, `/ready`, OpenAPI `/openapi.json`, configurable `/docs`)     | **Implemented**            |
-| `apps/worker` (Standalone lifecycle + validated env + bounded smoke mode + graceful shutdown) | **Implemented**            |
-| `packages/shared` (Contracts, working name, safe Zod/logging/env helpers)                     | **Implemented**            |
-| `packages/database` (`pg` pool, transactions, readiness, `node-pg-migrate` SQL runner)        | **Implemented**            |
-| Isolated PostgreSQL 18.6 local cluster (`127.0.0.1:55432`) & least-privilege roles            | **Implemented**            |
-| Authentication & session management (Better Auth `1.7.31`)                                    | **Implemented (Stage 03)** |
-| Durable PostgreSQL job queue                                                                  | Planned (Stage 08)         |
-| Safe webpage extraction (LinkeDOM + Readability)                                              | Planned (Stage 09)         |
-| Provider-independent AI enrichment adapter                                                    | Planned (Stage 10)         |
-| Reminder scheduler & email delivery adapter                                                   | Planned (Stage 11–12)      |
-| Browser extension (Manifest V3)                                                               | Planned (Stage 15)         |
+| Component                                                                                     | Current Status                      |
+| --------------------------------------------------------------------------------------------- | ----------------------------------- |
+| `apps/web` (React + Vite + Tailwind auth & foundation UI)                                     | **Implemented (Stages 01–03)**      |
+| `apps/api` (Fastify + `/health`, `/ready`, OpenAPI, auth, `/api/resources`)                   | **Implemented (Stage 04-R review)** |
+| `apps/worker` (Standalone lifecycle + validated env + bounded smoke mode + graceful shutdown) | **Implemented (Stage 01)**          |
+| `packages/shared` (Contracts, URL validation, safe Zod/logging/env helpers)                   | **Implemented (Stage 04-R review)** |
+| `packages/database` (`pg` pool, transactions, RLS repos, readiness, migrations `0001`–`0004`) | **Implemented (Stage 04-R review)** |
+| Isolated PostgreSQL 18.6 local cluster (`127.0.0.1:55432`) & least-privilege roles            | **Implemented (Stage 02)**          |
+| Authentication & session management (Better Auth `1.7.31`)                                    | **Approved (Stage 03, `2804644`)**  |
+| Core resource CRUD & RLS (`app.resources`, save-first, zero outbound fetch)                   | **Implemented (Stage 04-R review)** |
+| Durable PostgreSQL job queue                                                                  | Planned (Stage 08)                  |
+| Safe webpage extraction (LinkeDOM + Readability)                                              | Planned (Stage 09)                  |
+| Provider-independent AI enrichment adapter                                                    | Planned (Stage 10)                  |
+| Reminder scheduler & email delivery adapter                                                   | Planned (Stage 11–12)               |
+| Browser extension (Manifest V3)                                                               | Planned (Stage 15)                  |
 
 ## 3. High-Level System Architecture (Planned Target)
 
