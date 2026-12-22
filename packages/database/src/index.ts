@@ -38,7 +38,43 @@ export {
 } from "./migrations.js";
 export { closeDatabasePool, createDatabasePool, type SafePoolErrorHandler } from "./pool.js";
 export {
+  changeCredentialPasswordTransactionally,
+  cleanupExpiredAuthRecords,
+  deleteResetVerificationsForUser,
+  deleteUserAccountTransactionally,
+  findResetVerificationOwner,
+  getCredentialPasswordHash,
+  getUserProfileById,
+  hashResetTokenIdentifier,
+  listActiveUserSessions,
+  markSessionUpdated,
+  rehashCredentialPasswordIfMatches,
+  resetCredentialPasswordTransactionally,
+  revokeAllUserSessions,
+  revokeOtherUserSessions,
+  revokeUserSessionById,
+  updateUserDisplayName,
+  type ResetPasswordResult,
+  type SafeSessionRecord,
+  type SafeUserProfile,
+  type SensitiveMutationResult,
+} from "./accounts-repo.js";
+export {
+  buildRateLimitKey,
+  checkAndIncrementRateLimit,
+  cleanupExpiredRateLimits,
+  type RateLimitDecision,
+  type RateLimitRule,
+} from "./rate-limit.js";
+export {
+  ensureUserPreferencesTx,
+  getOrCreateUserPreferences,
+  updateUserTimezone,
+  type UserPreferencesRow,
+} from "./user-preferences.js";
+export {
   withTransaction,
+  withUserTransaction,
   type TransactionClient,
   type WithTransactionOptions,
 } from "./transactions.js";

@@ -5,6 +5,9 @@ node_modules/
 dist/
 coverage/
 *.tsbuildinfo
+test-results/
+playwright-report/
+playwright/.cache/
 
 # Environment and secrets (keep example files tracked)
 .env

@@ -1,14 +1,16 @@
 # Development Roadmap
 
-> **Governance Rule:** This project follows a strict **stage-gated development lifecycle**. Stage 01 is approved (`95c2ac6`). Only **Stage 02** is currently authorised for implementation; no subsequent stage may be marked complete or started without explicit review and approval.
+> **Governance Rule:** This project follows a strict **stage-gated development lifecycle** and a mandatory **₹0 (\$0) per month** zero-cost infrastructure constraint (`NFR-COST-001`; see [`docs/architecture/free-tier-deployment-strategy.md`](../architecture/free-tier-deployment-strategy.md)). Stages 01 (`95c2ac6`) and 02 (`2e70f24`, feature `d0707e6`) are approved and merged into `main`. **Stage 03 has not started yet** and awaits the detailed Stage 03 implementation prompt.
+>
+> **Permanent Stage-Gate Requirement (Stages 03–20):** Every subsequent stage must evaluate zero-cost / free-tier feasibility, avoid mandatory paid dependencies, prevent unapproved recurring costs or automatic overages, and keep runtime design compatible with resource-constrained free hosting (~512 MB RAM backend target) without weakening security or isolation.
 
 ## Stage Summary
 
 | Stage | Title                                                     | Status                                       |
 | ----- | --------------------------------------------------------- | -------------------------------------------- |
 | 01    | Product Planning, Architecture and Engineering Foundation | **Approved (`95c2ac6`)**                     |
-| 02    | Backend Foundation and Database Infrastructure            | **Implemented — Pending Independent Review** |
-| 03    | Authentication, Accounts and Data Isolation               | Not started                                  |
+| 02    | Backend Foundation and Database Infrastructure            | **Approved (`2e70f24`)**                     |
+| 03    | Authentication, Accounts and Data Isolation               | **Implemented — Pending Independent Review** |
 | 04    | Core Link and Resource Management                         | Not started                                  |
 | 05    | Categories, Tags, Notes and Resource Organisation         | Not started                                  |
 | 06    | Core Application UI and Design System                     | Not started                                  |
@@ -51,7 +53,7 @@
 - **Quality gates:** Clean migration up/re-apply, readiness reflects DB state, integration tests pass against real PostgreSQL.
 - **Acceptance criteria:** Reproducible DB setup and passing real-DB integration tests with least-privilege roles.
 - **Exclusions:** User accounts, resource tables, auth flows, job queues.
-- **Completion status:** Implemented — **pending independent review and approval** (`pg@8.23.1`, `node-pg-migrate@9.0.1`, PostgreSQL 18.6 isolated cluster, least-privilege roles, `GET /ready`, OpenAPI/Zod validation, real DB integration tests, CI service container).
+- **Completion status:** Approved and merged into `main` (`2e70f24`, feature commit `d0707e6`, CI passing; `pg@8.23.1`, `node-pg-migrate@9.0.1`, PostgreSQL 18.6 isolated cluster, least-privilege roles, `GET /ready`, OpenAPI/Zod validation, real DB integration tests, CI service container).
 
 ### Stage 03 — Authentication, Accounts and Data Isolation
 
@@ -62,7 +64,7 @@
 - **Quality gates:** Auth abuse/token expiry tests, CSRF/origin protection, cross-account access denied tests.
 - **Acceptance criteria:** Verified end-to-end account lifecycle and strict user-level isolation.
 - **Exclusions:** Resource CRUD, AI, reminders, social OAuth (unless separately approved).
-- **Completion status:** Not started.
+- **Completion status:** Implemented locally — **pending independent review and approval** (`better-auth@1.7.31`, `kysely@0.29.10`, migration `0003_auth_and_user_preferences`, `FORCE ROW LEVEL SECURITY` on `app.user_preferences`, local dev email outbox, 13 UI routes, Playwright + `@axe-core/playwright` E2E, `81/81` unit tests, `22/22` real PG `18.6` integration tests; `S3-39` session-token exception documented in `ADR-0008`).
 
 ### Stage 04 — Core Link and Resource Management
 
@@ -110,8 +112,8 @@
 
 ### Stage 08 — Durable Background Job Infrastructure
 
-- **Objective:** Replace the Stage 01 worker smoke mode with a PostgreSQL-backed durable job queue supporting retries, leases, graceful shutdown, and recovery.
-- **Scope:** Final queue ADR, job tables, claim/heartbeat/retry/dead-letter logic, worker runner, crash-recovery tests.
+- **Objective:** Replace the Stage 01 worker smoke mode with a PostgreSQL-backed durable job queue supporting retries, leases, graceful shutdown, and **bounded batch execution compatible with free-tier scheduled triggers** (avoiding mandatory always-on paid worker hosting).
+- **Scope:** Final queue ADR, job tables, claim/heartbeat/retry/dead-letter logic, authenticated batch-execution trigger evaluation (e.g. Cloudflare Workers Cron Triggers or equivalent free scheduler), suspension recovery, overdue reminder reconciliation design, crash-recovery tests.
 - **Dependencies:** Stage 04 approval (and Stage 07 for linear sequence).
 - **Deliverables:** Queue library/module, worker loop, job status inspection, recovery tests.
 - **Quality gates:** Idempotency, bounded retries, stale-lease reclamation, clean SIGTERM shutdown.

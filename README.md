@@ -1,6 +1,7 @@
 # Saved Resources _(Working Title)_
 
-> **Project status:** **Stage 02 — Backend Foundation and PostgreSQL Infrastructure** (pending independent review). Stage 01 approved at `95c2ac6`.
+> **Project status:** **Stage 03 — Authentication, Accounts and Data Isolation** implemented locally (pending independent review). Stage 02 approved and merged (`2e70f24`, feature `d0707e6`). Stage 04 has **not** started.
+> **Zero-cost constraint:** Recurring infrastructure and third-party services must remain **₹0 (\$0) per month** (`NFR-COST-001`; see [Free-Tier Deployment Strategy](docs/architecture/free-tier-deployment-strategy.md)).
 > **Temporary identifier:** `saved-resources`. Final product name and brand identity remain undecided.
 
 AI-powered, multi-user actionable link and resource management web application — currently at the **foundation stage only**. Accounts, database persistence, resource CRUD, webpage extraction, AI enrichment, search, reminders, notifications, and browser extensions belong to future approved stages.
@@ -56,7 +57,7 @@ npm run dev:worker  # Standalone worker smoke lifecycle
 ## Documentation Index
 
 - **Product:** [Product Requirements Document](docs/product/product-requirements.md) · [Development Roadmap](docs/product/development-roadmap.md)
-- **Architecture:** [System Architecture](docs/architecture/system-architecture.md) · [Domain Model](docs/architecture/domain-model.md) · [Quality Attributes](docs/architecture/quality-attributes.md) · [ADRs](docs/decisions/)
+- **Architecture:** [System Architecture](docs/architecture/system-architecture.md) · [Authentication Architecture](docs/architecture/authentication.md) · [Database Architecture](docs/architecture/database-architecture.md) · [Free-Tier Deployment Strategy](docs/architecture/free-tier-deployment-strategy.md) · [Domain Model](docs/architecture/domain-model.md) · [Quality Attributes](docs/architecture/quality-attributes.md) · [ADRs](docs/decisions/)
 - **Security & Privacy:** [Threat Model](docs/security/threat-model.md) · [Privacy & Data Handling](docs/security/privacy-and-data-handling.md) · [Security Policy](SECURITY.md)
 - **Engineering:** [Testing Strategy](docs/testing/testing-strategy.md) · [Local Development](docs/operations/local-development.md) · [Environment Configuration](docs/operations/environment-configuration.md) · [Contributing](CONTRIBUTING.md)
 - **Stage 01 Records:** [Preflight](docs/stages/stage-01/01-preflight-assessment.md) · [Plan](docs/stages/stage-01/02-implementation-plan.md) · [Implementation Report](docs/stages/stage-01/03-implementation-report.md) · [Verification Report](docs/stages/stage-01/04-verification-report.md) · [Traceability](docs/stages/stage-01/05-requirements-traceability.md) · [Known Issues & Decisions](docs/stages/stage-01/06-known-issues-and-decisions.md)

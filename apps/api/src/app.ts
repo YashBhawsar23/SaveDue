@@ -1,18 +1,56 @@
 import { randomUUID } from "node:crypto";
-import { checkDatabaseReadiness, type DatabaseReadinessResult } from "@saved-resources/database";
+import {
+  buildRateLimitKey,
+  changeCredentialPasswordTransactionally,
+  checkAndIncrementRateLimit,
+  checkDatabaseReadiness,
+  deleteUserAccountTransactionally,
+  findResetVerificationOwner,
+  getCredentialPasswordHash,
+  getOrCreateUserPreferences,
+  getUserProfileById,
+  hashResetTokenIdentifier,
+  listActiveUserSessions,
+  rehashCredentialPasswordIfMatches,
+  resetCredentialPasswordTransactionally,
+  revokeOtherUserSessions,
+  revokeUserSessionById,
+  updateUserDisplayName,
+  updateUserTimezone,
+  type DatabaseReadinessResult,
+} from "@saved-resources/database";
 import {
   APP_WORKING_NAME,
+  changePasswordRequestSchema,
+  deleteAccountRequestSchema,
+  deleteAccountResponseSchema,
   errorResponseSchema,
   healthResponseSchema,
+  isValidEmailFormat,
+  meResponseSchema,
+  normalizeEmail,
   notReadyResponseSchema,
   readyResponseSchema,
+  revokeOthersResponseSchema,
+  sessionListResponseSchema,
+  sessionRevokeParamsSchema,
+  simpleStatusResponseSchema,
+  updateProfileSchema,
+  validateDisplayName,
+  validatePasswordPolicy,
 } from "@saved-resources/shared";
-import { stripUrlQuery, toSafeErrorMeta } from "@saved-resources/shared/logging";
+import {
+  sanitizeRequestPathForLog,
+  stripUrlQuery,
+  toSafeErrorMeta,
+} from "@saved-resources/shared/logging";
 import swagger from "@fastify/swagger";
 import swaggerUi from "@fastify/swagger-ui";
+import { fromNodeHeaders } from "better-auth/node";
 import Fastify, {
   LogController,
   type FastifyInstance,
+  type FastifyReply,
   type FastifyRequest,
   type FastifyServerOptions,
 } from "fastify";
@@ -24,7 +62,46 @@ import {
   type ZodTypeProvider,
 } from "fastify-type-provider-zod";
 import type { Pool } from "pg";
+import { AuthOverloadError, AuthWorkLimiter } from "./auth-limiter.js";
+import {
+  applyAuthSecurityHeaders,
+  buildTrustedAuthUrl,
+  clearAuthCookies,
+  getTrustedClientIp,
+  hashPassword,
+  matchCanonicalAuthRoute,
+  needsPasswordRehash,
+  projectSafeAuthResponse,
+  sanitizeAuthCallbackUrl,
+  sanitizeRedirectLocationHeader,
+  validateRequestOrigin,
+  verifyPassword,
+} from "./auth-security.js";
+import {
+  createAuthInstance,
+  DISABLED_NATIVE_AUTH_PATHS,
+  signInVerificationStorage,
+  type AppAuth,
+  type SignInVerificationStore,
+} from "./auth.js";
 import type { ApiConfig } from "./config.js";
+import { createEmailAdapter, type AuthEmailAdapter } from "./email.js";
+
+export interface AuthenticatedContext {
+  userId: string;
+  email: string;
+  emailVerified: boolean;
+  sessionId: string;
+  sessionCreatedAt: Date;
+  sessionUpdatedAt: Date;
+  sessionExpiresAt: Date;
+}
+
+declare module "fastify" {
+  interface FastifyRequest {
+    authContext?: AuthenticatedContext;
+  }
+}
 
 export interface BuildAppOptions {
   logger?: FastifyServerOptions["logger"];
@@ -32,6 +109,9 @@ export interface BuildAppOptions {
   readinessTimeoutMs?: number;
   readinessCheck?: () => Promise<DatabaseReadinessResult>;
   enableDocs?: boolean;
+  emailAdapter?: AuthEmailAdapter;
+  authInstance?: AppAuth;
+  authWorkLimiter?: AuthWorkLimiter;
 }
 
 const REDACTED_LOG_PATHS = [
@@ -39,7 +119,9 @@ const REDACTED_LOG_PATHS = [
   "req.headers.cookie",
   "req.headers['set-cookie']",
   "req.headers['x-api-key']",
+  "req.headers['x-sr-client-ip']",
   "res.headers['set-cookie']",
+  "res.headers.location",
 ];
 
 const DB_UNAVAILABLE_CODES = new Set([
@@ -54,10 +136,19 @@ const DB_UNAVAILABLE_CODES = new Set([
   "08006",
 ]);
 
+const GENERIC_REGISTRATION_RESPONSE = {
+  status: true,
+  message:
+    "If this email address is eligible, check your inbox for a verification link to activate your account.",
+};
+
+const GENERIC_RESET_RESPONSE = {
+  status: true,
+  message: "If this email exists in our system, check your email for the reset link.",
+};
+
 /**
  * Builds the Fastify API application without binding a network port.
- * Database pools and readiness checks are injected so tests never open
- * unintended connections or network listeners.
  */
 export async function buildApp(
   config: ApiConfig,
@@ -70,8 +161,8 @@ export async function buildApp(
       req(request: FastifyRequest) {
         return {
           method: request.method,
-          path: stripUrlQuery(request.url),
-          remoteAddress: request.ip,
+          path: sanitizeRequestPathForLog(request.url),
+          remoteAddress: getTrustedClientIp(request, config),
         };
       },
       res(reply: { statusCode?: number }) {
@@ -90,11 +181,20 @@ export async function buildApp(
         : defaultLogger;
 
   const enableDocs = options.enableDocs ?? config.API_DOCS_ENABLED;
+  const isProduction = config.NODE_ENV === "production";
+  const absoluteMaxLifetimeMs = config.SESSION_ABSOLUTE_MAX_SECONDS * 1000;
+
+  const authWorkLimiter =
+    options.authWorkLimiter ??
+    new AuthWorkLimiter(config.AUTH_HASH_CONCURRENCY_MAX, config.AUTH_HASH_QUEUE_MAX);
 
   const app = Fastify({
     logger,
     genReqId: () => randomUUID(),
-    bodyLimit: 1024 * 1024, // 1 MiB conservative default for Stage 02 foundation.
+    bodyLimit: 256 * 1024,
+    // Proxy IP parsing is handled strictly via CIDR-verified right-to-left
+    // resolution in `getTrustedClientIp` so Fastify never trusts spoofed XFF.
+    trustProxy: false,
     logController: new LogController({
       disableRequestLogging: config.NODE_ENV === "test",
     }),
@@ -103,16 +203,35 @@ export async function buildApp(
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
+  app.addHook("onSend", async (request, reply, payload) => {
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("x-frame-options", "DENY");
+    const pathname = stripUrlQuery(request.url);
+    if (
+      pathname.startsWith("/api/auth") ||
+      pathname.startsWith("/api/me") ||
+      pathname.startsWith("/api/sessions") ||
+      pathname.startsWith("/api/account")
+    ) {
+      applyAuthSecurityHeaders(reply);
+    }
+    return payload;
+  });
+
   if (enableDocs) {
     await app.register(swagger, {
       openapi: {
         info: {
           title: `${APP_WORKING_NAME} API (Working Title)`,
           description:
-            "Stage 02 backend and PostgreSQL foundation API. Only implemented endpoints are listed.",
-          version: "0.2.0",
+            "Stage 03 authentication, account management, and PostgreSQL foundation API. Native Better Auth routes under /api/auth/* are documented separately in docs/architecture/authentication.md.",
+          version: "0.3.0",
         },
-        tags: [{ name: "Operations", description: "Process liveness and database readiness" }],
+        tags: [
+          { name: "Operations", description: "Process liveness and database readiness" },
+          { name: "Account", description: "Authenticated self-scoped profile and lifecycle" },
+          { name: "Sessions", description: "Safe active session listing and revocation" },
+        ],
       },
       transform: jsonSchemaTransform,
     });
@@ -134,6 +253,183 @@ export async function buildApp(
     );
   }
 
+  const databasePool = options.databasePool;
+  const emailAdapter =
+    options.emailAdapter ??
+    (databasePool && config.BETTER_AUTH_SECRET
+      ? createEmailAdapter({
+          nodeEnv: config.NODE_ENV,
+          mode: config.EMAIL_TRANSPORT,
+          ...(config.EMAIL_OUTBOX_DIR ? { outboxDir: config.EMAIL_OUTBOX_DIR } : {}),
+        })
+      : undefined);
+
+  const auth =
+    options.authInstance ??
+    (databasePool && config.BETTER_AUTH_SECRET && emailAdapter
+      ? createAuthInstance({
+          config,
+          pool: databasePool,
+          emailAdapter,
+          onSecurityEvent: (event, meta) => {
+            app.log.info({ event, ...meta }, "Auth security event");
+          },
+        })
+      : undefined);
+
+  const enforceRateLimit = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    scope: string,
+    identifier: string,
+    rule: { windowSeconds: number; max: number },
+  ): Promise<boolean> => {
+    if (!config.AUTH_RATE_LIMIT_ENABLED || !databasePool) {
+      return true;
+    }
+    const key = buildRateLimitKey(scope, identifier);
+    const decision = await checkAndIncrementRateLimit(databasePool, key, rule);
+    if (!decision.allowed) {
+      request.log.warn({ requestId: request.id, scope }, "Rate limit exceeded");
+      reply.header("retry-after", String(decision.retryAfterSeconds));
+      await reply.status(429).send({
+        error: {
+          code: "RATE_LIMITED",
+          message: "Too many requests. Please try again later.",
+        },
+        requestId: request.id,
+      });
+      return false;
+    }
+    return true;
+  };
+
+  const enforceOriginCheck = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<boolean> => {
+    const check = validateRequestOrigin(request, config.TRUSTED_ORIGINS);
+    if (!check.ok) {
+      request.log.warn(
+        {
+          requestId: request.id,
+          reason: check.reason,
+          path: sanitizeRequestPathForLog(request.url),
+        },
+        "Rejected request failing origin/CSRF policy",
+      );
+      await reply.status(403).send({
+        error: {
+          code: "FORBIDDEN_ORIGIN",
+          message: "Request origin is not permitted.",
+        },
+        requestId: request.id,
+      });
+      return false;
+    }
+    return true;
+  };
+
+  const sendOverloadReply = (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    err: AuthOverloadError,
+  ) => {
+    request.log.warn({ requestId: request.id, event: "auth.work_overloaded" }, "Auth overload");
+    reply.header("retry-after", String(err.retryAfterSeconds));
+    return reply.status(503).send({
+      error: {
+        code: "AUTH_BUSY",
+        message: "Authentication service is temporarily busy. Please retry shortly.",
+      },
+      requestId: request.id,
+    });
+  };
+
+  /**
+   * Reusable server-side authentication & email-verification preHandler.
+   * Calls `auth.api.getSession` with `returnHeaders: true` and forwards
+   * renewal `Set-Cookie` headers ONLY after verifying the session is valid,
+   * within absolute max lifetime, and email-verified.
+   */
+  const requireVerifiedAuth = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<void> => {
+    if (!auth || !databasePool) {
+      return reply.status(503).send({
+        error: {
+          code: "SERVICE_UNAVAILABLE",
+          message: "Authentication service is temporarily unavailable",
+        },
+        requestId: request.id,
+      });
+    }
+
+    const sessionCall = await auth.api.getSession({
+      headers: fromNodeHeaders(request.headers),
+      returnHeaders: true,
+    });
+    const sessionResult = sessionCall.response;
+
+    if (!sessionResult?.user || !sessionResult.session) {
+      return reply.status(401).send({
+        error: {
+          code: "UNAUTHORIZED",
+          message: "Authentication required",
+        },
+        requestId: request.id,
+      });
+    }
+
+    const createdAt = new Date(sessionResult.session.createdAt);
+    const expiresAt = new Date(sessionResult.session.expiresAt);
+    const updatedAt = new Date(sessionResult.session.updatedAt);
+
+    // Enforce hard absolute session lifetime; never forward renewal cookies on expired session.
+    if (
+      Date.now() - createdAt.getTime() >= absoluteMaxLifetimeMs ||
+      expiresAt.getTime() <= Date.now()
+    ) {
+      await revokeUserSessionById(databasePool, sessionResult.user.id, sessionResult.session.id);
+      clearAuthCookies(reply, isProduction);
+      return reply.status(401).send({
+        error: {
+          code: "SESSION_EXPIRED",
+          message: "Your session has expired. Please sign in again.",
+        },
+        requestId: request.id,
+      });
+    }
+
+    if (!sessionResult.user.emailVerified) {
+      return reply.status(403).send({
+        error: {
+          code: "EMAIL_NOT_VERIFIED",
+          message: "Please verify your email address before accessing this resource.",
+        },
+        requestId: request.id,
+      });
+    }
+
+    // Forward Better Auth session-renewal Set-Cookie headers ONLY for valid verified sessions.
+    const renewedCookies = sessionCall.headers?.getSetCookie() ?? [];
+    if (renewedCookies.length > 0) {
+      reply.header("set-cookie", renewedCookies);
+    }
+
+    request.authContext = {
+      userId: sessionResult.user.id,
+      email: sessionResult.user.email,
+      emailVerified: sessionResult.user.emailVerified,
+      sessionId: sessionResult.session.id,
+      sessionCreatedAt: createdAt,
+      sessionUpdatedAt: updatedAt,
+      sessionExpiresAt: expiresAt,
+    };
+  };
+
+  // --- Operations endpoints ---
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   typed.get(
@@ -170,8 +466,7 @@ export async function buildApp(
       schema: {
         tags: ["Operations"],
         summary: "API readiness probe",
-        description:
-          "Verifies database connectivity and required Stage 02 foundational migration state.",
+        description: "Verifies database connectivity and required Stage 03 schema migration state.",
         response: {
           200: readyResponseSchema,
           503: notReadyResponseSchema,
@@ -199,6 +494,970 @@ export async function buildApp(
         status: "not_ready" as const,
         service: "api" as const,
       });
+    },
+  );
+
+  // --- Canonical allowlisted Better Auth dispatch (`/api/auth/*`) ---
+  const disabledPathSet = new Set<string>(DISABLED_NATIVE_AUTH_PATHS);
+
+  app.route({
+    method: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    url: "/api/auth/*",
+    schema: {
+      hide: true,
+    },
+    async handler(request, reply) {
+      applyAuthSecurityHeaders(reply);
+
+      if (!auth || !databasePool) {
+        return reply.status(503).send({
+          error: {
+            code: "SERVICE_UNAVAILABLE",
+            message: "Authentication service is temporarily unavailable",
+          },
+          requestId: request.id,
+        });
+      }
+
+      // Default-deny canonical route & method allowlist using raw wire URL
+      // (rejects unknown, disabled, encoded, dot-segment, trailing-slash, and
+      // malformed paths before Better Auth — even if a router normalises request.url).
+      const match = matchCanonicalAuthRoute(request.method, request.raw.url ?? request.url);
+      if (match.kind === "denied") {
+        request.log.info(
+          {
+            requestId: request.id,
+            reason: match.reason,
+            path: sanitizeRequestPathForLog(request.url),
+          },
+          "Blocked non-allowlisted auth route",
+        );
+        return reply.status(404).send({
+          error: { code: "NOT_FOUND", message: "Route not found" },
+          requestId: request.id,
+        });
+      }
+      if (match.kind === "method_not_allowed") {
+        reply.header("allow", match.allow);
+        return reply.status(405).send({
+          error: { code: "METHOD_NOT_ALLOWED", message: "Method not allowed" },
+          requestId: request.id,
+        });
+      }
+      if (disabledPathSet.has(match.route)) {
+        return reply.status(404).send({
+          error: { code: "NOT_FOUND", message: "Route not found" },
+          requestId: request.id,
+        });
+      }
+
+      if (!(await enforceOriginCheck(request, reply))) {
+        return;
+      }
+
+      const clientIp = getTrustedClientIp(request, config);
+      const { route, method } = match;
+      const bodyObj =
+        request.body && typeof request.body === "object" && !Array.isArray(request.body)
+          ? ({ ...(request.body as Record<string, unknown>) } as Record<string, unknown>)
+          : undefined;
+
+      let requiresHashLimiter = false;
+
+      if (route === "/sign-up/email") {
+        if (
+          !(await enforceRateLimit(request, reply, "auth:signup:ip", clientIp, {
+            windowSeconds: 3600,
+            max: config.AUTH_RATE_LIMIT_REGISTER_MAX,
+          }))
+        ) {
+          return;
+        }
+        const nameRes = validateDisplayName(typeof bodyObj?.name === "string" ? bodyObj.name : "");
+        if (!nameRes.valid) {
+          return reply.status(400).send({
+            error: { code: "VALIDATION_ERROR", message: nameRes.error },
+            requestId: request.id,
+          });
+        }
+        const rawEmail = typeof bodyObj?.email === "string" ? bodyObj.email : "";
+        if (!isValidEmailFormat(rawEmail)) {
+          return reply.status(400).send({
+            error: { code: "VALIDATION_ERROR", message: "Please enter a valid email address." },
+            requestId: request.id,
+          });
+        }
+        const pwRes = validatePasswordPolicy(
+          typeof bodyObj?.password === "string" ? bodyObj.password : "",
+        );
+        if (!pwRes.valid) {
+          return reply.status(400).send({
+            error: { code: "VALIDATION_ERROR", message: pwRes.error },
+            requestId: request.id,
+          });
+        }
+        if (bodyObj) {
+          bodyObj.name = nameRes.value;
+          bodyObj.email = normalizeEmail(rawEmail);
+          bodyObj.callbackURL = sanitizeAuthCallbackUrl(
+            typeof bodyObj.callbackURL === "string"
+              ? bodyObj.callbackURL
+              : "/verify-email?verified=true",
+            config.APP_PUBLIC_ORIGIN,
+            "/verify-email?verified=true",
+          );
+          delete bodyObj.emailVerified;
+          delete bodyObj.role;
+          delete bodyObj.id;
+          delete bodyObj.rememberMe;
+        }
+        requiresHashLimiter = true;
+      } else if (route === "/sign-in/email") {
+        const rawEmail = typeof bodyObj?.email === "string" ? normalizeEmail(bodyObj.email) : "";
+        if (
+          !(await enforceRateLimit(request, reply, "auth:signin:ip", clientIp, {
+            windowSeconds: config.AUTH_RATE_LIMIT_WINDOW_SECONDS,
+            max: config.AUTH_RATE_LIMIT_SIGN_IN_MAX,
+          }))
+        ) {
+          return;
+        }
+        if (
+          rawEmail &&
+          !(await enforceRateLimit(request, reply, "auth:signin:acct", rawEmail, {
+            windowSeconds: config.AUTH_RATE_LIMIT_WINDOW_SECONDS,
+            max: config.AUTH_RATE_LIMIT_SIGN_IN_MAX,
+          }))
+        ) {
+          return;
+        }
+        if (bodyObj && rawEmail) {
+          bodyObj.email = rawEmail;
+          // JSON sign-in endpoint never redirects; strip client-supplied callbackURL.
+          delete bodyObj.callbackURL;
+        }
+        requiresHashLimiter = true;
+      } else if (route === "/send-verification-email") {
+        const rawEmail = typeof bodyObj?.email === "string" ? normalizeEmail(bodyObj.email) : "";
+        if (
+          !(await enforceRateLimit(request, reply, "auth:verify-resend:ip", clientIp, {
+            windowSeconds: 3600,
+            max: config.AUTH_RATE_LIMIT_EMAIL_MAX * 2,
+          }))
+        ) {
+          return;
+        }
+        if (
+          rawEmail &&
+          !(await enforceRateLimit(request, reply, "auth:verify-resend:acct", rawEmail, {
+            windowSeconds: 3600,
+            max: config.AUTH_RATE_LIMIT_EMAIL_MAX,
+          }))
+        ) {
+          return;
+        }
+        if (bodyObj && rawEmail) {
+          bodyObj.email = rawEmail;
+          bodyObj.callbackURL = sanitizeAuthCallbackUrl(
+            typeof bodyObj.callbackURL === "string"
+              ? bodyObj.callbackURL
+              : "/verify-email?verified=true",
+            config.APP_PUBLIC_ORIGIN,
+            "/verify-email?verified=true",
+          );
+        }
+      } else if (route === "/request-password-reset") {
+        const rawEmail = typeof bodyObj?.email === "string" ? normalizeEmail(bodyObj.email) : "";
+        if (
+          !(await enforceRateLimit(request, reply, "auth:pw-reset-req:ip", clientIp, {
+            windowSeconds: 3600,
+            max: config.AUTH_RATE_LIMIT_EMAIL_MAX * 2,
+          }))
+        ) {
+          return;
+        }
+        if (
+          rawEmail &&
+          !(await enforceRateLimit(request, reply, "auth:pw-reset-req:acct", rawEmail, {
+            windowSeconds: 3600,
+            max: config.AUTH_RATE_LIMIT_EMAIL_MAX,
+          }))
+        ) {
+          return;
+        }
+        if (bodyObj && rawEmail) {
+          bodyObj.email = rawEmail;
+          bodyObj.redirectTo = sanitizeAuthCallbackUrl(
+            typeof bodyObj.redirectTo === "string" ? bodyObj.redirectTo : "/reset-password",
+            config.APP_PUBLIC_ORIGIN,
+            "/reset-password",
+          );
+        }
+      } else if (route === "/reset-password") {
+        if (
+          !(await enforceRateLimit(request, reply, "auth:pw-reset:ip", clientIp, {
+            windowSeconds: config.AUTH_RATE_LIMIT_WINDOW_SECONDS,
+            max: config.AUTH_RATE_LIMIT_SIGN_IN_MAX,
+          }))
+        ) {
+          return;
+        }
+        const pwRes = validatePasswordPolicy(
+          typeof bodyObj?.newPassword === "string" ? bodyObj.newPassword : "",
+        );
+        if (!pwRes.valid) {
+          return reply.status(400).send({
+            error: { code: "VALIDATION_ERROR", message: pwRes.error },
+            requestId: request.id,
+          });
+        }
+
+        // Coordinate password reset directly with the canonical per-user advisory lock
+        // (`resetCredentialPasswordTransactionally`) so concurrent password reset,
+        // password change, and account deletion can never deadlock (`40P01`).
+        const parsedQuery = new URL(request.url, config.API_PUBLIC_ORIGIN).searchParams;
+        const rawToken =
+          typeof bodyObj?.token === "string" && bodyObj.token.trim() !== ""
+            ? bodyObj.token.trim()
+            : (parsedQuery.get("token")?.trim() ?? "");
+        if (!rawToken) {
+          return reply.status(400).send(projectSafeAuthResponse(route, 400, ""));
+        }
+
+        const hashedIdentifier = hashResetTokenIdentifier(rawToken);
+        const owner = await findResetVerificationOwner(databasePool, hashedIdentifier);
+        if (!owner) {
+          return reply.status(400).send(projectSafeAuthResponse(route, 400, ""));
+        }
+
+        let newHash: string;
+        try {
+          newHash = await authWorkLimiter.run(() => hashPassword(String(bodyObj!.newPassword)));
+        } catch (err) {
+          if (err instanceof AuthOverloadError) {
+            return sendOverloadReply(request, reply, err);
+          }
+          throw err;
+        }
+
+        const resetResult = await resetCredentialPasswordTransactionally(databasePool, {
+          userId: owner.userId,
+          hashedIdentifier,
+          newPasswordHash: newHash,
+        });
+        if (!resetResult.ok) {
+          return reply.status(400).send(projectSafeAuthResponse(route, 400, ""));
+        }
+
+        request.log.info(
+          { requestId: request.id, userId: owner.userId, event: "auth.password_reset_completed" },
+          "Auth security event",
+        );
+        return reply.status(200).send({ status: true });
+      }
+
+      const url = buildTrustedAuthUrl(request.url, config.API_PUBLIC_ORIGIN);
+      if (route === "/verify-email" || route === "/reset-password/:token") {
+        const fallback =
+          route === "/verify-email" ? "/verify-email?verified=true" : "/reset-password";
+        const safeCb = sanitizeAuthCallbackUrl(
+          url.searchParams.get("callbackURL"),
+          config.APP_PUBLIC_ORIGIN,
+          fallback,
+        );
+        url.searchParams.set("callbackURL", safeCb);
+      }
+
+      const headers = fromNodeHeaders(request.headers);
+      // Strip all untrusted proxy/forwarding metadata and inject strictly validated client IP.
+      headers.delete("x-forwarded-host");
+      headers.delete("x-forwarded-for");
+      headers.delete("x-forwarded-proto");
+      headers.delete("x-real-ip");
+      headers.delete("forwarded");
+      headers.delete("true-client-ip");
+      headers.delete("cf-connecting-ip");
+      headers.set("x-sr-client-ip", clientIp);
+
+      const fetchReq = new Request(url.toString(), {
+        method,
+        headers,
+        ...(bodyObj && method !== "GET" && method !== "HEAD"
+          ? { body: JSON.stringify(bodyObj) }
+          : {}),
+      });
+
+      const signInStore: SignInVerificationStore | undefined =
+        route === "/sign-in/email" ? {} : undefined;
+
+      let response: Response;
+      try {
+        const executeHandler = () =>
+          signInStore
+            ? signInVerificationStorage.run(signInStore, () => auth.handler(fetchReq))
+            : auth.handler(fetchReq);
+        response = requiresHashLimiter
+          ? await authWorkLimiter.run(executeHandler)
+          : await executeHandler();
+
+        // Post-insert CAS guard for sign-in: closes the narrow window between
+        // `session.create.before` and `INSERT INTO app.sessions` during a
+        // concurrent password change/reset or account deletion.
+        if (
+          route === "/sign-in/email" &&
+          response.status === 200 &&
+          signInStore?.userId &&
+          signInStore.verifiedPasswordHash
+        ) {
+          const latestHash = await getCredentialPasswordHash(databasePool, signInStore.userId);
+          if (!latestHash || latestHash !== signInStore.verifiedPasswordHash) {
+            if (signInStore.createdSessionId) {
+              await revokeUserSessionById(
+                databasePool,
+                signInStore.userId,
+                signInStore.createdSessionId,
+              );
+            }
+            clearAuthCookies(reply, isProduction);
+            request.log.info(
+              {
+                requestId: request.id,
+                userId: signInStore.userId,
+                event: "auth.signin_session_reverted_stale_credential",
+              },
+              "Auth security event",
+            );
+            return reply.status(401).send({
+              error: {
+                code: "INVALID_CREDENTIALS",
+                message: "Invalid email address or password.",
+              },
+              requestId: request.id,
+            });
+          }
+
+          // Transparent compare-and-set upgrade from legacy Better Auth scrypt hash
+          // to the current OWASP 32 MiB baseline (outside any lock; never overwrites
+          // a concurrent reset or password change).
+          if (
+            signInStore.verifiedPasswordPlain &&
+            needsPasswordRehash(signInStore.verifiedPasswordHash)
+          ) {
+            try {
+              const upgradedHash = await authWorkLimiter.run(() =>
+                hashPassword(signInStore.verifiedPasswordPlain!),
+              );
+              await rehashCredentialPasswordIfMatches(
+                databasePool,
+                signInStore.userId,
+                signInStore.verifiedPasswordHash,
+                upgradedHash,
+              );
+            } catch {
+              // Non-fatal: sign-in remains valid; upgrade will retry on next login.
+            }
+          }
+        }
+      } catch (err) {
+        if (err instanceof AuthOverloadError) {
+          return sendOverloadReply(request, reply, err);
+        }
+        throw err;
+      } finally {
+        if (signInStore) {
+          delete signInStore.verifiedPasswordPlain;
+        }
+      }
+
+      // Endpoint-specific safe response projections (never expose unexpected fields/tokens).
+      if (route === "/sign-up/email") {
+        const text = await response.text();
+        if (response.status >= 200 && response.status < 300) {
+          return reply.status(200).send(GENERIC_REGISTRATION_RESPONSE);
+        }
+        if (response.status === 422 || text.includes("USER_ALREADY_EXISTS")) {
+          request.log.info(
+            { requestId: request.id, event: "auth.signup_conflict_masked" },
+            "Auth security event",
+          );
+          return reply.status(200).send(GENERIC_REGISTRATION_RESPONSE);
+        }
+        return reply
+          .status(response.status)
+          .send(projectSafeAuthResponse(route, response.status, text));
+      }
+
+      if (route === "/request-password-reset" && response.status === 200) {
+        return reply.status(200).send(GENERIC_RESET_RESPONSE);
+      }
+
+      // Forward ONLY explicitly allowlisted safe response headers.
+      const setCookies = response.headers.getSetCookie();
+      if (setCookies.length > 0) {
+        reply.header("set-cookie", setCookies);
+      }
+      const contentType = response.headers.get("content-type");
+      if (contentType) {
+        reply.header("content-type", contentType);
+      }
+      const retryAfter = response.headers.get("retry-after");
+      if (retryAfter && /^\d+$/.test(retryAfter.trim())) {
+        reply.header("retry-after", retryAfter.trim());
+      }
+
+      reply.status(response.status);
+      if (response.status >= 300 && response.status < 400) {
+        const safeLocation = sanitizeRedirectLocationHeader(
+          response.headers.get("location"),
+          config.TRUSTED_ORIGINS,
+          config.APP_PUBLIC_ORIGIN,
+        );
+        if (safeLocation) {
+          reply.header("location", safeLocation);
+          return reply.send();
+        }
+        // Fail safely to app root if a downstream redirect target is missing/untrusted.
+        reply.header("location", `${config.APP_PUBLIC_ORIGIN}/`);
+        return reply.send();
+      }
+
+      const rawText = response.body ? await response.text() : "";
+      if (route === "/sign-in/email" && response.status === 401) {
+        request.log.info(
+          { requestId: request.id, event: "auth.signin_failed" },
+          "Auth security event",
+        );
+      }
+
+      return reply.send(projectSafeAuthResponse(route, response.status, rawText));
+    },
+  });
+
+  // --- Self-scoped authenticated application endpoints ---
+  typed.get(
+    "/api/me",
+    {
+      preHandler: [requireVerifiedAuth],
+      schema: {
+        tags: ["Account"],
+        summary: "Get current authenticated user profile, preferences, and safe session summary",
+        response: {
+          200: meResponseSchema,
+          401: errorResponseSchema,
+          403: errorResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const ctx = request.authContext!;
+      const [profile, preferences] = await Promise.all([
+        getUserProfileById(databasePool!, ctx.userId),
+        getOrCreateUserPreferences(databasePool!, ctx.userId),
+      ]);
+
+      if (!profile) {
+        clearAuthCookies(reply, isProduction);
+        return reply.status(401).send({
+          error: { code: "UNAUTHORIZED", message: "Authentication required" },
+          requestId: request.id,
+        });
+      }
+
+      return reply.status(200).send({
+        user: {
+          id: profile.id,
+          name: profile.name,
+          email: profile.email,
+          emailVerified: profile.emailVerified,
+          createdAt: profile.createdAt.toISOString(),
+          updatedAt: profile.updatedAt.toISOString(),
+        },
+        preferences: {
+          timezone: preferences.timezone,
+          updatedAt: preferences.updatedAt.toISOString(),
+        },
+        session: {
+          id: ctx.sessionId,
+          createdAt: ctx.sessionCreatedAt.toISOString(),
+          updatedAt: ctx.sessionUpdatedAt.toISOString(),
+          expiresAt: ctx.sessionExpiresAt.toISOString(),
+        },
+      });
+    },
+  );
+
+  typed.patch(
+    "/api/me",
+    {
+      preHandler: [
+        async (request, reply) => {
+          if (!(await enforceOriginCheck(request, reply))) return;
+        },
+        requireVerifiedAuth,
+      ],
+      schema: {
+        tags: ["Account"],
+        summary: "Update current user display name and/or IANA timezone",
+        body: updateProfileSchema,
+        response: {
+          200: meResponseSchema,
+          400: errorResponseSchema,
+          401: errorResponseSchema,
+          403: errorResponseSchema,
+          429: errorResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const ctx = request.authContext!;
+      if (
+        !(await enforceRateLimit(request, reply, "acct:profile-update", ctx.userId, {
+          windowSeconds: 300,
+          max: 30,
+        }))
+      ) {
+        return;
+      }
+
+      const [updatedProfile, updatedPreferences] = await Promise.all([
+        request.body.name !== undefined
+          ? updateUserDisplayName(databasePool!, ctx.userId, request.body.name)
+          : getUserProfileById(databasePool!, ctx.userId),
+        request.body.timezone !== undefined
+          ? updateUserTimezone(databasePool!, ctx.userId, request.body.timezone)
+          : getOrCreateUserPreferences(databasePool!, ctx.userId),
+      ]);
+
+      if (!updatedProfile) {
+        clearAuthCookies(reply, isProduction);
+        return reply.status(401).send({
+          error: { code: "UNAUTHORIZED", message: "Authentication required" },
+          requestId: request.id,
+        });
+      }
+
+      return reply.status(200).send({
+        user: {
+          id: updatedProfile.id,
+          name: updatedProfile.name,
+          email: updatedProfile.email,
+          emailVerified: updatedProfile.emailVerified,
+          createdAt: updatedProfile.createdAt.toISOString(),
+          updatedAt: updatedProfile.updatedAt.toISOString(),
+        },
+        preferences: {
+          timezone: updatedPreferences.timezone,
+          updatedAt: updatedPreferences.updatedAt.toISOString(),
+        },
+        session: {
+          id: ctx.sessionId,
+          createdAt: ctx.sessionCreatedAt.toISOString(),
+          updatedAt: ctx.sessionUpdatedAt.toISOString(),
+          expiresAt: ctx.sessionExpiresAt.toISOString(),
+        },
+      });
+    },
+  );
+
+  typed.get(
+    "/api/sessions",
+    {
+      preHandler: [requireVerifiedAuth],
+      schema: {
+        tags: ["Sessions"],
+        summary: "List active sessions owned by the current user (never exposes tokens)",
+        response: {
+          200: sessionListResponseSchema,
+          401: errorResponseSchema,
+          403: errorResponseSchema,
+        },
+      },
+    },
+    async (request) => {
+      const ctx = request.authContext!;
+      const rows = await listActiveUserSessions(databasePool!, ctx.userId, absoluteMaxLifetimeMs);
+      return {
+        sessions: rows.map((row) => ({
+          id: row.id,
+          createdAt: row.createdAt.toISOString(),
+          updatedAt: row.updatedAt.toISOString(),
+          expiresAt: row.expiresAt.toISOString(),
+          userAgent: row.userAgent,
+          isCurrent: row.id === ctx.sessionId,
+        })),
+      };
+    },
+  );
+
+  typed.delete(
+    "/api/sessions/:sessionId",
+    {
+      preHandler: [
+        async (request, reply) => {
+          if (!(await enforceOriginCheck(request, reply))) return;
+        },
+        requireVerifiedAuth,
+      ],
+      schema: {
+        tags: ["Sessions"],
+        summary: "Revoke a single active session owned by the current user",
+        params: sessionRevokeParamsSchema,
+        response: {
+          200: simpleStatusResponseSchema,
+          401: errorResponseSchema,
+          403: errorResponseSchema,
+          404: errorResponseSchema,
+          429: errorResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const ctx = request.authContext!;
+      if (
+        !(await enforceRateLimit(request, reply, "acct:session-revoke", ctx.userId, {
+          windowSeconds: 300,
+          max: 30,
+        }))
+      ) {
+        return;
+      }
+
+      const revoked = await revokeUserSessionById(
+        databasePool!,
+        ctx.userId,
+        request.params.sessionId,
+      );
+      if (!revoked) {
+        return reply.status(404).send({
+          error: { code: "NOT_FOUND", message: "Session not found" },
+          requestId: request.id,
+        });
+      }
+
+      if (request.params.sessionId === ctx.sessionId) {
+        clearAuthCookies(reply, isProduction);
+      }
+      request.log.info(
+        { requestId: request.id, userId: ctx.userId, event: "auth.session_revoked" },
+        "Auth security event",
+      );
+      return reply.status(200).send({ status: "ok" as const });
+    },
+  );
+
+  typed.post(
+    "/api/sessions/revoke-others",
+    {
+      preHandler: [
+        async (request, reply) => {
+          if (!(await enforceOriginCheck(request, reply))) return;
+        },
+        requireVerifiedAuth,
+      ],
+      schema: {
+        tags: ["Sessions"],
+        summary: "Revoke all active sessions except the current one",
+        response: {
+          200: revokeOthersResponseSchema,
+          401: errorResponseSchema,
+          403: errorResponseSchema,
+          429: errorResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const ctx = request.authContext!;
+      if (
+        !(await enforceRateLimit(request, reply, "acct:session-revoke-others", ctx.userId, {
+          windowSeconds: 300,
+          max: 15,
+        }))
+      ) {
+        return;
+      }
+
+      const revokedCount = await revokeOtherUserSessions(databasePool!, ctx.userId, ctx.sessionId);
+      request.log.info(
+        {
+          requestId: request.id,
+          userId: ctx.userId,
+          revokedCount,
+          event: "auth.other_sessions_revoked",
+        },
+        "Auth security event",
+      );
+      return reply.status(200).send({ status: "ok" as const, revokedCount });
+    },
+  );
+
+  typed.post(
+    "/api/account/password",
+    {
+      preHandler: [
+        async (request, reply) => {
+          if (!(await enforceOriginCheck(request, reply))) return;
+        },
+        requireVerifiedAuth,
+      ],
+      schema: {
+        tags: ["Account"],
+        summary: "Change password (compare-and-set revalidation; revokes other sessions)",
+        body: changePasswordRequestSchema,
+        response: {
+          200: simpleStatusResponseSchema,
+          400: errorResponseSchema,
+          401: errorResponseSchema,
+          403: errorResponseSchema,
+          409: errorResponseSchema,
+          429: errorResponseSchema,
+          503: errorResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const ctx = request.authContext!;
+      if (
+        !(await enforceRateLimit(request, reply, "acct:password-change", ctx.userId, {
+          windowSeconds: 900,
+          max: 10,
+        }))
+      ) {
+        return;
+      }
+
+      const expectedHash = await getCredentialPasswordHash(databasePool!, ctx.userId);
+      if (!expectedHash) {
+        return reply.status(400).send({
+          error: {
+            code: "INVALID_CREDENTIALS",
+            message: "Current password could not be verified.",
+          },
+          requestId: request.id,
+        });
+      }
+
+      let validCurrent: boolean;
+      let newHash: string;
+      try {
+        // Perform expensive scrypt hashing outside any DB lock under bounded admission control.
+        validCurrent = await authWorkLimiter.run(() =>
+          verifyPassword({
+            hash: expectedHash,
+            password: request.body.currentPassword,
+          }),
+        );
+        if (!validCurrent) {
+          request.log.info(
+            { requestId: request.id, userId: ctx.userId, event: "auth.password_change_failed" },
+            "Auth security event",
+          );
+          return reply.status(400).send({
+            error: {
+              code: "INVALID_PASSWORD",
+              message: "Current password is incorrect.",
+            },
+            requestId: request.id,
+          });
+        }
+
+        if (request.body.newPassword === request.body.currentPassword) {
+          return reply.status(400).send({
+            error: {
+              code: "VALIDATION_ERROR",
+              message: "New password must be different from your current password.",
+            },
+            requestId: request.id,
+          });
+        }
+
+        newHash = await authWorkLimiter.run(() => hashPassword(request.body.newPassword));
+      } catch (err) {
+        if (err instanceof AuthOverloadError) {
+          return sendOverloadReply(request, reply, err);
+        }
+        throw err;
+      }
+
+      // Compare-and-set transactional mutation: locks user -> account -> session
+      // and verifies both password hash and session validity atomically.
+      const mutation = await changeCredentialPasswordTransactionally(
+        databasePool!,
+        ctx.userId,
+        expectedHash,
+        newHash,
+        ctx.sessionId,
+        absoluteMaxLifetimeMs,
+      );
+
+      if (!mutation.ok) {
+        if (mutation.reason === "session_invalid") {
+          clearAuthCookies(reply, isProduction);
+          return reply.status(401).send({
+            error: {
+              code: "UNAUTHORIZED",
+              message: "Your session is no longer valid. Please sign in again.",
+            },
+            requestId: request.id,
+          });
+        }
+        return reply.status(409).send({
+          error: {
+            code: "CREDENTIAL_CONFLICT",
+            message: "Your credentials changed concurrently. Please sign in and retry.",
+          },
+          requestId: request.id,
+        });
+      }
+
+      // Post-commit notification must NEVER falsely fail an already-committed password change.
+      let notificationSent = false;
+      if (emailAdapter) {
+        try {
+          await emailAdapter.send({
+            kind: "password_changed",
+            to: ctx.email,
+            subject: `Your ${APP_WORKING_NAME} password was changed`,
+            text: "Your account password was changed and other active sessions were signed out. If you did not make this change, reset your password immediately.",
+            createdAt: new Date().toISOString(),
+          });
+          notificationSent = true;
+        } catch (emailErr) {
+          request.log.warn(
+            {
+              requestId: request.id,
+              userId: ctx.userId,
+              event: "auth.password_changed_email_failed",
+              ...toSafeErrorMeta(emailErr),
+            },
+            "Password change committed, but notification email failed",
+          );
+        }
+      }
+
+      request.log.info(
+        {
+          requestId: request.id,
+          userId: ctx.userId,
+          notificationSent,
+          event: "auth.password_changed",
+        },
+        "Auth security event",
+      );
+      return reply.status(200).send({ status: "ok" as const, notificationSent });
+    },
+  );
+
+  typed.post(
+    "/api/account/delete",
+    {
+      preHandler: [
+        async (request, reply) => {
+          if (!(await enforceOriginCheck(request, reply))) return;
+        },
+        requireVerifiedAuth,
+      ],
+      schema: {
+        tags: ["Account"],
+        summary: "Permanently delete the current user account (compare-and-set revalidation)",
+        body: deleteAccountRequestSchema,
+        response: {
+          200: deleteAccountResponseSchema,
+          400: errorResponseSchema,
+          401: errorResponseSchema,
+          403: errorResponseSchema,
+          409: errorResponseSchema,
+          429: errorResponseSchema,
+          503: errorResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const ctx = request.authContext!;
+      if (
+        !(await enforceRateLimit(request, reply, "acct:delete", ctx.userId, {
+          windowSeconds: 900,
+          max: 5,
+        }))
+      ) {
+        return;
+      }
+
+      const expectedHash = await getCredentialPasswordHash(databasePool!, ctx.userId);
+      if (!expectedHash) {
+        return reply.status(400).send({
+          error: {
+            code: "INVALID_CREDENTIALS",
+            message: "Current password could not be verified.",
+          },
+          requestId: request.id,
+        });
+      }
+
+      let validCurrent: boolean;
+      try {
+        validCurrent = await authWorkLimiter.run(() =>
+          verifyPassword({
+            hash: expectedHash,
+            password: request.body.currentPassword,
+          }),
+        );
+      } catch (err) {
+        if (err instanceof AuthOverloadError) {
+          return sendOverloadReply(request, reply, err);
+        }
+        throw err;
+      }
+
+      if (!validCurrent) {
+        request.log.info(
+          { requestId: request.id, userId: ctx.userId, event: "auth.account_delete_denied" },
+          "Auth security event",
+        );
+        return reply.status(400).send({
+          error: {
+            code: "INVALID_PASSWORD",
+            message: "Current password is incorrect.",
+          },
+          requestId: request.id,
+        });
+      }
+
+      const mutation = await deleteUserAccountTransactionally(
+        databasePool!,
+        ctx.userId,
+        normalizeEmail(ctx.email),
+        expectedHash,
+        ctx.sessionId,
+        absoluteMaxLifetimeMs,
+      );
+
+      if (!mutation.ok) {
+        if (mutation.reason === "session_invalid") {
+          clearAuthCookies(reply, isProduction);
+          return reply.status(401).send({
+            error: {
+              code: "UNAUTHORIZED",
+              message: "Your session is no longer valid. Please sign in again.",
+            },
+            requestId: request.id,
+          });
+        }
+        return reply.status(409).send({
+          error: {
+            code: "CREDENTIAL_CONFLICT",
+            message: "Your account state changed concurrently. Please sign in and retry.",
+          },
+          requestId: request.id,
+        });
+      }
+
+      clearAuthCookies(reply, isProduction);
+
+      request.log.info(
+        { requestId: request.id, userId: ctx.userId, event: "auth.account_deleted" },
+        "Auth security event",
+      );
+      return reply.status(200).send({ deleted: true as const });
     },
   );
 
@@ -250,13 +1509,11 @@ export async function buildApp(
           ? error.statusCode
           : 500;
 
-    // Log strictly allowlisted non-sensitive error metadata; never dump raw
-    // error objects, messages, stack traces, SQL text, parameters, or causes.
     request.log.error(
       {
         requestId: request.id,
         method: request.method,
-        path: stripUrlQuery(request.url),
+        path: sanitizeRequestPathForLog(request.url),
         ...toSafeErrorMeta(error, statusCode),
       },
       "Unhandled API error",
@@ -282,12 +1539,11 @@ export async function buildApp(
       });
     }
 
-    const safeMessage =
-      config.NODE_ENV === "production"
-        ? "Request could not be processed"
-        : error instanceof Error
-          ? error.message
-          : "Request could not be processed";
+    const safeMessage = isProduction
+      ? "Request could not be processed"
+      : error instanceof Error
+        ? error.message
+        : "Request could not be processed";
 
     return reply.status(statusCode).send({
       error: {

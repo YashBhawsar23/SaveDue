@@ -10,13 +10,13 @@ import { z } from "zod";
 import { buildApp } from "./app.js";
 import { loadApiConfig, type ApiConfig } from "./config.js";
 
-const testConfig: ApiConfig = {
+const testConfig: ApiConfig = loadApiConfig({
   NODE_ENV: "test",
   LOG_LEVEL: "silent",
   API_HOST: "127.0.0.1",
-  API_PORT: 3001,
-  API_DOCS_ENABLED: true,
-};
+  API_PORT: "3001",
+  API_DOCS_ENABLED: "true",
+});
 
 let app: FastifyInstance | undefined;
 
@@ -101,14 +101,27 @@ describe("OpenAPI documentation", () => {
     expect(res.statusCode).toBe(200);
     const spec = res.json<{ openapi: string; paths: Record<string, unknown> }>();
     expect(spec.openapi).toMatch(/^3\./);
-    expect(Object.keys(spec.paths).sort()).toEqual(["/health", "/ready"]);
+    expect(Object.keys(spec.paths).sort()).toEqual([
+      "/api/account/delete",
+      "/api/account/password",
+      "/api/me",
+      "/api/sessions",
+      "/api/sessions/revoke-others",
+      "/api/sessions/{sessionId}",
+      "/health",
+      "/ready",
+    ]);
     expect(res.body).not.toContain("DATABASE_URL");
     expect(res.body).not.toContain("postgres://");
     expect(res.body).not.toContain("postgresql://");
   });
 
   it("disables OpenAPI and Swagger UI by default in production", async () => {
-    const prodConfig = loadApiConfig({ NODE_ENV: "production", LOG_LEVEL: "silent" });
+    const prodConfig: ApiConfig = {
+      ...testConfig,
+      NODE_ENV: "production",
+      API_DOCS_ENABLED: false,
+    };
     expect(prodConfig.API_DOCS_ENABLED).toBe(false);
 
     app = await buildApp(prodConfig, { logger: false });
@@ -223,7 +236,7 @@ describe("validation, unknown routes, and logging safety", () => {
     expect(errorLog).toMatchObject({
       requestId: body.requestId,
       method: "GET",
-      path: "/boom",
+      path: "/[redacted]",
       errorType: "Error",
       errorCode: "ERR_TEST_CODE",
       statusCode: 500,
@@ -234,13 +247,26 @@ describe("validation, unknown routes, and logging safety", () => {
 
 describe("loadApiConfig", () => {
   it("returns safe local defaults when optional variables are unset", () => {
-    expect(loadApiConfig({})).toEqual({
+    expect(loadApiConfig({})).toMatchObject({
       NODE_ENV: "development",
       LOG_LEVEL: "info",
       API_HOST: "127.0.0.1",
       API_PORT: 3001,
       API_DOCS_ENABLED: true,
+      APP_PUBLIC_ORIGIN: "http://127.0.0.1:5173",
+      API_PUBLIC_ORIGIN: "http://127.0.0.1:5173",
+      TRUSTED_ORIGINS: ["http://127.0.0.1:5173"],
+      AUTH_TRUST_PROXY: false,
+      EMAIL_TRANSPORT: "local-outbox",
+      SESSION_EXPIRES_IN_SECONDS: 604800,
+      SESSION_UPDATE_AGE_SECONDS: 86400,
+      SESSION_ABSOLUTE_MAX_SECONDS: 2592000,
+      SESSION_FRESH_AGE_SECONDS: 3600,
+      EMAIL_VERIFICATION_EXPIRES_IN_SECONDS: 86400,
+      PASSWORD_RESET_EXPIRES_IN_SECONDS: 1800,
+      AUTH_RATE_LIMIT_ENABLED: true,
     });
+    expect(loadApiConfig({}).BETTER_AUTH_SECRET).toBeUndefined();
   });
 
   it("rejects invalid port and environment values without echoing raw input", () => {

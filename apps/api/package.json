@@ -14,8 +14,10 @@
     "@fastify/swagger-ui": "^6.1.5",
     "@saved-resources/database": "0.1.0",
     "@saved-resources/shared": "0.1.0",
+    "better-auth": "^1.7.31",
     "fastify": "^5.12.10",
     "fastify-type-provider-zod": "^7.0.0",
+    "kysely": "^0.29.10",
     "zod": "^4.6.7"
   }
 }

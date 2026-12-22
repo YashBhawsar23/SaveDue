@@ -19,6 +19,31 @@ const SAFE_TYPE_NAMES = new Set([
 const ALLOWED_ERROR_CODE_PATTERN =
   /^(?:[0-9A-Z]{5}|ERR_[A-Z0-9_]{1,48}|FST_[A-Z0-9_]{1,48}|E(?:ADDRINUSE|ADDRNOTAVAIL|CONNABORTED|CONNREFUSED|CONNRESET|HOSTUNREACH|NETUNREACH|NOENT|NOTFOUND|PERM|PIPE|SRCH|TIMEDOUT))$/;
 
+// Strict allowlist of static application routes safe to emit verbatim in logs.
+const ALLOWED_STATIC_LOG_PATHS = new Set([
+  "/",
+  "/health",
+  "/ready",
+  "/openapi.json",
+  "/docs",
+  "/docs/",
+  "/api/me",
+  "/api/sessions",
+  "/api/sessions/revoke-others",
+  "/api/account/password",
+  "/api/account/delete",
+  "/api/auth/sign-up/email",
+  "/api/auth/sign-in/email",
+  "/api/auth/sign-out",
+  "/api/auth/verify-email",
+  "/api/auth/send-verification-email",
+  "/api/auth/request-password-reset",
+  "/api/auth/reset-password",
+]);
+
+const RESET_CALLBACK_LOG_PATTERN = /^\/api\/auth\/reset-password\/[^/]+$/;
+const SESSION_REVOKE_LOG_PATTERN = /^\/api\/sessions\/[^/]+$/;
+
 export interface SafeErrorMeta {
   errorType: string;
   errorCode?: string;
@@ -41,6 +66,32 @@ export function stripUrlQuery(rawUrl: string): string {
     endIndex = hashIndex;
   }
   return rawUrl.slice(0, endIndex) || "/";
+}
+
+/**
+ * Produces a strictly allowlisted route template safe for structured logs.
+ * Prevents secret path segments (e.g. password reset tokens in
+ * `/api/auth/reset-password/<token>`), malformed encoded paths, and arbitrary
+ * probe URLs from leaking sensitive values into application logs.
+ */
+export function sanitizeRequestPathForLog(rawUrl: string): string {
+  const pathname = stripUrlQuery(rawUrl);
+  if (ALLOWED_STATIC_LOG_PATHS.has(pathname)) {
+    return pathname;
+  }
+  if (RESET_CALLBACK_LOG_PATTERN.test(pathname)) {
+    return "/api/auth/reset-password/:token";
+  }
+  if (SESSION_REVOKE_LOG_PATTERN.test(pathname)) {
+    return "/api/sessions/:sessionId";
+  }
+  if (pathname.startsWith("/docs/")) {
+    return "/docs/:asset";
+  }
+  if (pathname.startsWith("/api/auth/")) {
+    return "/api/auth/[redacted]";
+  }
+  return "/[redacted]";
 }
 
 /**

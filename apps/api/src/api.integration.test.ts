@@ -101,7 +101,11 @@ describe("API + real PostgreSQL integration", () => {
       connectTimeoutMs: 1000,
     });
     const brokenApp = await buildApp(
-      loadApiConfig({ NODE_ENV: "production", LOG_LEVEL: "silent" }),
+      {
+        ...loadApiConfig({ NODE_ENV: "test", LOG_LEVEL: "silent" }),
+        NODE_ENV: "production",
+        API_DOCS_ENABLED: false,
+      },
       {
         logger: false,
         databasePool: brokenPool,
