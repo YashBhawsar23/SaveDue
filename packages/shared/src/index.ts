@@ -1,6 +1,13 @@
 import { z } from "zod";
 
-export { APP_SLUG, APP_WORKING_NAME, APP_WORKING_TAGLINE } from "./constants.js";
+export {
+  APP_SLUG,
+  APP_WORKING_NAME,
+  APP_WORKING_TAGLINE,
+  EXPECTED_SESSION_ID_HEADER,
+  EXPECTED_USER_ID_HEADER,
+  SESSION_CONTEXT_MISMATCH_CODE,
+} from "./constants.js";
 export * from "./auth-validation.js";
 export * from "./auth.js";
 export * from "./resource-url.js";

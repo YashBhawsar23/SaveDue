@@ -1,28 +1,27 @@
 import { z } from "zod";
-import { utf8ByteLength } from "./resource-url.js";
+import {
+  MAX_BULK_RESOURCES,
+  MAX_TAGS_PER_RESOURCE,
+  dictionaryName,
+  validOrganisationText,
+  type Dictionary,
+} from "./organisation-validation.js";
 
-export const MAX_TAGS_PER_RESOURCE = 20;
-export const MAX_BULK_RESOURCES = 50;
-export type Dictionary = "categories" | "tags";
-const visible = /[^\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Cf}\p{M}]/u;
-function validText(s: string, max: number, multiline = false) {
-  return (
-    s.length <= 2 * max &&
-    [...s].length <= max &&
-    utf8ByteLength(s) <= 4 * max &&
-    !/[\p{Cs}\p{Bidi_Control}]/u.test(s) &&
-    visible.test(s) &&
-    !/\p{Cc}/u.test(multiline ? s.replace(/[\r\n\t]/g, "") : s) &&
-    (multiline || !/[\p{Zl}\p{Zp}]/u.test(s))
-  );
-}
-export function dictionaryName(raw: string, kind: Dictionary) {
-  const max = kind === "categories" ? 80 : 50;
-  const name = raw.trim().normalize("NFC");
-  const key = name.toLowerCase().normalize("NFC");
-  if (![raw, name, key].every((s) => validText(s, max))) return null;
-  return { name, key };
-}
+export {
+  CATEGORY_NAME_MAX,
+  MAX_BULK_RESOURCES,
+  MAX_TAGS_PER_RESOURCE,
+  NOTE_MAX_BYTES,
+  NOTE_MAX_CODE_POINTS,
+  TAG_NAME_MAX,
+  countCodePoints,
+  dictionaryName,
+  isUuid,
+  validOrganisationText,
+  validateNoteText,
+  type Dictionary,
+} from "./organisation-validation.js";
+
 export function nameSchema(kind: Dictionary) {
   return z
     .string()
@@ -38,7 +37,7 @@ export const dictionaryResponse = z.object({
 });
 export const privateNote = z
   .string()
-  .refine((s) => validText(s, 5000, true), "Invalid note")
+  .refine((s) => validOrganisationText(s, 5000, true), "Invalid note")
   .describe("Private plain text, 1–5000 code points, 20000 UTF-8 bytes maximum")
   .nullable();
 function ids(min: number) {

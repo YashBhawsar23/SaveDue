@@ -9,12 +9,14 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-describe("App account foundation", () => {
-  it("renders accessible heading, working title notice, and semantic landmarks", () => {
+describe("App foundation and SaveDue branding", () => {
+  it("renders SaveDue branding, accessible heading, and semantic landmarks without stage chatter", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
     render(<App />);
 
-    expect(screen.getByRole("heading", { level: 1, name: "Saved Resources" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Save links now. Revisit them with context." }),
+    ).toBeInTheDocument();
     expect(screen.getByRole("banner")).toBeInTheDocument();
     expect(screen.getByRole("main")).toBeInTheDocument();
     expect(screen.getByRole("contentinfo")).toBeInTheDocument();
@@ -23,8 +25,10 @@ describe("App account foundation", () => {
     expect(skipLink).toHaveAttribute("href", "#main-content");
     expect(screen.getByRole("main")).toHaveAttribute("id", "main-content");
 
-    expect(screen.getByText(/Stage 03 · Account foundation/i)).toBeInTheDocument();
-    expect(screen.getByText(/Final product name remains undecided/i)).toBeInTheDocument();
+    expect(screen.getAllByText("SaveDue").length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText(/Working title/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Stage 03/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Final product name remains undecided/i)).not.toBeInTheDocument();
   });
 
   it("renders registration form with accessible password toggle and autofill attributes", () => {
@@ -35,9 +39,9 @@ describe("App account foundation", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: "Create your account" }),
     ).toBeInTheDocument();
-    expect(screen.getByLabelText("Display name")).toHaveAttribute("autocomplete", "name");
-    expect(screen.getByLabelText("Email address")).toHaveAttribute("autocomplete", "email");
-    expect(screen.getByLabelText("Password")).toHaveAttribute("autocomplete", "new-password");
+    expect(screen.getByLabelText(/Display name/)).toHaveAttribute("autocomplete", "name");
+    expect(screen.getByLabelText(/Email address/)).toHaveAttribute("autocomplete", "email");
+    expect(screen.getByLabelText(/^Password/)).toHaveAttribute("autocomplete", "new-password");
     expect(screen.getByRole("button", { name: "Show password" })).toHaveAttribute(
       "aria-pressed",
       "false",
@@ -53,9 +57,9 @@ describe("App account foundation", () => {
     const createAccount = nav.querySelector('a[href="/register"]')!;
     const signIn = nav.querySelector('a[href="/sign-in"]')!;
 
-    expect(createAccount).toHaveClass("transition-none", "bg-slate-900", "text-white");
+    expect(createAccount).toHaveClass("transition-none", "bg-accent", "text-accent-ink");
     expect(createAccount).not.toHaveClass("transition-colors");
-    expect(signIn).toHaveClass("transition-none", "text-slate-700");
+    expect(signIn).toHaveClass("transition-none", "text-ink-secondary");
     expect(signIn).not.toHaveClass("transition-colors");
   });
 });

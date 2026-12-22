@@ -1,0 +1,355 @@
+import { APP_DISPLAY_NAME } from "@saved-resources/shared/constants";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useAuth } from "../../auth-hooks.js";
+import { Link } from "../../router.js";
+import { useRouter } from "../../router-hooks.js";
+import { Button } from "../ui/Button.js";
+import { buttonClassName } from "../ui/button-styles.js";
+import {
+  BrandMark,
+  IconBookmark,
+  IconClose,
+  IconDevices,
+  IconFolder,
+  IconLogOut,
+  IconMenu,
+  IconPlus,
+  IconShield,
+  IconTag,
+  IconUser,
+} from "../ui/Icons.js";
+
+function navItemClass(active: boolean): string {
+  return `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+    active
+      ? "bg-accent text-accent-ink"
+      : "text-ink-secondary hover:bg-surface-subtle hover:text-ink"
+  }`;
+}
+
+export function AppShell({ children }: { children: ReactNode }) {
+  const { account, signOut } = useAuth();
+  const { location, navigate } = useRouter();
+  const queryClient = useQueryClient();
+  const [drawerOpenForPath, setDrawerOpenForPath] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
+  const signingOutRef = useRef(false);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
+
+  const pathname = location.pathname;
+  const drawerOpen = drawerOpenForPath === pathname;
+  const isLibraryActive = pathname === "/app" || pathname.startsWith("/app/resources/");
+  const isCategoriesActive = pathname === "/app/categories";
+  const isTagsActive = pathname === "/app/tags";
+
+  // Close mobile drawer cleanly when viewport expands to desktop width.
+  useEffect(() => {
+    if (!drawerOpen || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onChange = (event: MediaQueryListEvent) => {
+      if (event.matches) setDrawerOpenForPath(null);
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [drawerOpen]);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const opener = menuButtonRef.current;
+    const timer = window.setTimeout(() => {
+      closeButtonRef.current?.focus();
+    }, 0);
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setDrawerOpenForPath(null);
+        return;
+      }
+      if (event.key !== "Tab" || !drawerRef.current) return;
+      const focusables = Array.from(
+        drawerRef.current.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      if (
+        event.shiftKey &&
+        (document.activeElement === first || !drawerRef.current.contains(document.activeElement))
+      ) {
+        event.preventDefault();
+        last.focus();
+      } else if (
+        !event.shiftKey &&
+        (document.activeElement === last || !drawerRef.current.contains(document.activeElement))
+      ) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = prevOverflow;
+      if (opener && opener.isConnected && !opener.matches(":disabled")) {
+        opener.focus();
+      }
+    };
+  }, [drawerOpen]);
+
+  const handleSignOut = async () => {
+    if (signingOutRef.current) return;
+    signingOutRef.current = true;
+    setSigningOut(true);
+    void queryClient.cancelQueries();
+    try {
+      const result = await signOut();
+      if (result.outcome === "stale") return;
+      queryClient.clear();
+      navigate("/sign-in", { replace: true, bypassDirty: true });
+    } finally {
+      signingOutRef.current = false;
+      setSigningOut(false);
+    }
+  };
+
+  const renderNavContent = (onNavigate?: () => void) => (
+    <div className="flex min-h-0 flex-1 flex-col gap-5">
+      <div className="shrink-0 px-1">
+        <Link
+          to="/app/resources/new"
+          onClick={onNavigate}
+          className={buttonClassName({ variant: "primary", fullWidth: true })}
+        >
+          <IconPlus className="h-4 w-4" />
+          <span>Save link</span>
+        </Link>
+      </div>
+
+      <nav aria-label="Primary" className="min-h-0 flex-1 space-y-5 overflow-y-auto px-1">
+        <div className="space-y-1">
+          <p className="px-3 pb-1 text-xs font-semibold tracking-wider text-ink-muted uppercase">
+            Workspace
+          </p>
+          <Link
+            to="/app"
+            onClick={onNavigate}
+            aria-current={isLibraryActive ? "page" : undefined}
+            className={navItemClass(isLibraryActive)}
+          >
+            <IconBookmark className="h-4 w-4 shrink-0" />
+            <span>Library</span>
+          </Link>
+          <Link
+            to="/app/categories"
+            onClick={onNavigate}
+            aria-current={isCategoriesActive ? "page" : undefined}
+            className={navItemClass(isCategoriesActive)}
+          >
+            <IconFolder className="h-4 w-4 shrink-0" />
+            <span>Categories</span>
+          </Link>
+          <Link
+            to="/app/tags"
+            onClick={onNavigate}
+            aria-current={isTagsActive ? "page" : undefined}
+            className={navItemClass(isTagsActive)}
+          >
+            <IconTag className="h-4 w-4 shrink-0" />
+            <span>Tags</span>
+          </Link>
+        </div>
+
+        <div className="space-y-1 border-t border-border pt-4">
+          <p className="px-3 pb-1 text-xs font-semibold tracking-wider text-ink-muted uppercase">
+            Account
+          </p>
+          <Link
+            to="/settings"
+            onClick={onNavigate}
+            aria-current={pathname === "/settings" ? "page" : undefined}
+            className={navItemClass(pathname === "/settings")}
+          >
+            <IconUser className="h-4 w-4 shrink-0" />
+            <span>Account</span>
+          </Link>
+          <Link
+            to="/settings/profile"
+            onClick={onNavigate}
+            aria-current={pathname === "/settings/profile" ? "page" : undefined}
+            className={navItemClass(pathname === "/settings/profile")}
+          >
+            <IconUser className="h-4 w-4 shrink-0" />
+            <span>Profile</span>
+          </Link>
+          <Link
+            to="/settings/password"
+            onClick={onNavigate}
+            aria-current={pathname === "/settings/password" ? "page" : undefined}
+            className={navItemClass(pathname === "/settings/password")}
+          >
+            <IconShield className="h-4 w-4 shrink-0" />
+            <span>Password</span>
+          </Link>
+          <Link
+            to="/settings/sessions"
+            onClick={onNavigate}
+            aria-current={pathname === "/settings/sessions" ? "page" : undefined}
+            className={navItemClass(pathname === "/settings/sessions")}
+          >
+            <IconDevices className="h-4 w-4 shrink-0" />
+            <span>Sessions</span>
+          </Link>
+        </div>
+      </nav>
+
+      {account ? (
+        <div className="shrink-0 border-t border-border px-2 pt-4">
+          <div className="mb-3 flex min-w-0 items-center gap-2.5 px-1">
+            <div
+              aria-hidden="true"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-subtle text-xs font-semibold text-accent"
+            >
+              {account.user.name.trim().charAt(0).toUpperCase() || "U"}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-medium text-ink">{account.user.name}</p>
+              <p className="truncate text-xs text-ink-muted">{account.user.email}</p>
+            </div>
+          </div>
+          <Button
+            variant="ghost"
+            fullWidth
+            loading={signingOut}
+            onClick={() => void handleSignOut()}
+            className="justify-start px-3 text-ink-secondary"
+          >
+            <IconLogOut className="h-4 w-4 shrink-0" />
+            <span>{signingOut ? "Signing out..." : "Sign out"}</span>
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-screen bg-bg text-ink">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-accent focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-accent-ink"
+      >
+        Skip to main content
+      </a>
+
+      {/* Desktop fixed left sidebar */}
+      <aside
+        inert={drawerOpen || undefined}
+        className="hidden w-60 shrink-0 border-r border-border bg-surface lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:px-3 lg:py-5"
+      >
+        <Link
+          to="/app"
+          className="mb-6 flex items-center gap-2.5 rounded-lg px-2 py-1 text-base font-semibold tracking-tight text-ink transition-none"
+        >
+          <BrandMark className="h-7 w-7 shrink-0" />
+          <span>{APP_DISPLAY_NAME}</span>
+        </Link>
+        {renderNavContent()}
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Mobile/tablet compact header */}
+        <header
+          inert={drawerOpen || undefined}
+          className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-border bg-surface px-4 py-3 lg:hidden"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Button
+              ref={menuButtonRef}
+              variant="ghost"
+              size="icon"
+              onClick={() => setDrawerOpenForPath(pathname)}
+              aria-label="Open navigation menu"
+              aria-expanded={drawerOpen}
+              aria-controls="mobile-nav-drawer"
+            >
+              <IconMenu />
+            </Button>
+            <Link
+              to="/app"
+              className="flex min-w-0 items-center gap-2 rounded-lg text-base font-semibold tracking-tight text-ink transition-none"
+            >
+              <BrandMark className="h-6 w-6 shrink-0" />
+              <span className="truncate">{APP_DISPLAY_NAME}</span>
+            </Link>
+          </div>
+          <Link
+            to="/app/resources/new"
+            className={buttonClassName({ variant: "primary", size: "sm" })}
+          >
+            <IconPlus className="h-3.5 w-3.5" />
+            <span>Save link</span>
+          </Link>
+        </header>
+
+        {/* Mobile/tablet modal navigation drawer */}
+        {drawerOpen ? (
+          <div
+            className="fixed inset-0 z-50 flex lg:hidden"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setDrawerOpenForPath(null);
+            }}
+          >
+            <div className="fixed inset-0 bg-[#141817]/40" aria-hidden="true" />
+            <div
+              id="mobile-nav-drawer"
+              ref={drawerRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label="Navigation menu"
+              className="relative z-10 flex h-[100dvh] w-72 max-w-[85vw] flex-col overflow-hidden border-r border-border bg-surface px-3 py-4 shadow-xl"
+            >
+              <div className="mb-4 flex shrink-0 items-center justify-between px-2">
+                <Link
+                  to="/app"
+                  onClick={() => setDrawerOpenForPath(null)}
+                  className="flex items-center gap-2 rounded-lg text-base font-semibold tracking-tight text-ink transition-none"
+                >
+                  <BrandMark className="h-6 w-6 shrink-0" />
+                  <span>{APP_DISPLAY_NAME}</span>
+                </Link>
+                <Button
+                  ref={closeButtonRef}
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setDrawerOpenForPath(null)}
+                  aria-label="Close navigation menu"
+                >
+                  <IconClose />
+                </Button>
+              </div>
+              {renderNavContent(() => setDrawerOpenForPath(null))}
+            </div>
+          </div>
+        ) : null}
+
+        <main
+          id="main-content"
+          tabIndex={-1}
+          inert={drawerOpen || undefined}
+          className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 focus:outline-none sm:px-6 sm:py-8 lg:px-8"
+        >
+          {children}
+        </main>
+      </div>
+    </div>
+  );
+}

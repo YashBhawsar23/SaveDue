@@ -1,10 +1,10 @@
-# Saved Resources _(Working Title)_
+# SaveDue
 
-> **Project status** · Stage 04 approved at `88478c6`. Stage 05 implemented pending independent review.
+> **Project status** · Stage 05 approved and merged into `main` at `50108da` (PR #5). Stage 06 (Core Application UI and Design System) implemented pending independent review.
 > **Zero-cost constraint:** Recurring infrastructure and third-party services must remain **₹0 (\$0) per month** (`NFR-COST-001`; see [Free-Tier Deployment Strategy](docs/architecture/free-tier-deployment-strategy.md)).
-> **Temporary identifier:** `saved-resources` (**SaveDue** product name).
+> **Internal workspace identifier:** `saved-resources` (**SaveDue** product name).
 
-AI-powered, multi-user actionable link and resource management web application. Stages 01–03 (foundation, PostgreSQL infrastructure, authentication & user isolation) are approved and merged (`2804644`). See [Stage 05 organisation contracts](docs/architecture/organisation-api.md) and [review reports](docs/stages/stage-05/). Dashboard UI, search, jobs and AI are deferred.
+AI-powered, multi-user actionable link and resource management web application. Stages 01–05 (foundation, PostgreSQL infrastructure, authentication & user isolation, resource CRUD, categories/tags/notes/bulk organisation) are approved and merged into `main` (`50108da`). Stage 06 delivers the responsive, accessible SaveDue web application UI connected to those APIs (see [Design System](docs/design/design-system.md) and [Stage 06 reports](docs/stages/stage-06/)). Search, background jobs, webpage extraction, AI enrichment, and reminders are deferred.
 
 ## Workspace Layout
 
@@ -62,4 +62,4 @@ npm run dev:worker  # Standalone worker smoke lifecycle
 - **Architecture:** [System Architecture](docs/architecture/system-architecture.md) · [Authentication Architecture](docs/architecture/authentication.md) · [Database Architecture](docs/architecture/database-architecture.md) · [Free-Tier Deployment Strategy](docs/architecture/free-tier-deployment-strategy.md) · [Domain Model](docs/architecture/domain-model.md) · [Quality Attributes](docs/architecture/quality-attributes.md) · [ADRs](docs/decisions/)
 - **Security & Privacy:** [Threat Model](docs/security/threat-model.md) · [Privacy & Data Handling](docs/security/privacy-and-data-handling.md) · [Security Policy](SECURITY.md)
 - **Engineering:** [Testing Strategy](docs/testing/testing-strategy.md) · [Local Development](docs/operations/local-development.md) · [Environment Configuration](docs/operations/environment-configuration.md) · [Contributing](CONTRIBUTING.md)
-- **Stage Records:** [Stage 01](docs/stages/stage-01/) · [Stage 02](docs/stages/stage-02/) · [Stage 03](docs/stages/stage-03/) · [Stage 04](docs/stages/stage-04/)
+- **Stage Records:** [Stage 01](docs/stages/stage-01/) · [Stage 02](docs/stages/stage-02/) · [Stage 03](docs/stages/stage-03/) · [Stage 04](docs/stages/stage-04/) · [Stage 05](docs/stages/stage-05/) · [Stage 06](docs/stages/stage-06/)

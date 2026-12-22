@@ -5,75 +5,146 @@ import {
   validateDisplayName,
   validatePasswordPolicy,
 } from "@saved-resources/shared/auth-validation";
-import { APP_WORKING_NAME, APP_WORKING_TAGLINE } from "@saved-resources/shared/constants";
+import { APP_DISPLAY_NAME, APP_DISPLAY_TAGLINE } from "@saved-resources/shared/constants";
 import { useEffect, useState, type FormEvent } from "react";
 import { authApi } from "../api.js";
 import { useAuth } from "../auth-hooks.js";
 import { PasswordField } from "../components/PasswordField.js";
+import { Alert } from "../components/ui/Alert.js";
+import { Badge } from "../components/ui/Badge.js";
+import { Button } from "../components/ui/Button.js";
+import { buttonClassName } from "../components/ui/button-styles.js";
+import { FormField, TextInput } from "../components/ui/Field.js";
+import {
+  IconBookmark,
+  IconFolder,
+  IconNote,
+  IconShield,
+  IconStar,
+} from "../components/ui/Icons.js";
 import { Link } from "../router.js";
 import { useRouter } from "../router-hooks.js";
 
-const CARD_CLASS =
-  "mx-auto max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-xs sm:p-7";
-const INPUT_CLASS =
-  "block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-slate-900 focus:ring-2 focus:ring-slate-900 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500";
-const PRIMARY_BTN_CLASS =
-  "w-full rounded-md bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-60";
+const CARD_CLASS = "mx-auto max-w-md rounded-xl border border-border bg-surface p-6 sm:p-7";
 const LINK_CLASS =
-  "font-medium text-slate-900 underline underline-offset-2 hover:text-slate-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900";
+  "font-medium text-accent underline underline-offset-2 hover:text-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
 export function HomePage() {
   const { status } = useAuth();
   return (
-    <div className="space-y-8">
-      <section aria-labelledby="foundation-heading" className="space-y-4">
-        <p className="text-sm font-medium text-slate-600">Stage 03 · Account foundation</p>
-        <h1
-          id="foundation-heading"
-          className="text-3xl font-semibold tracking-tight text-slate-900 sm:text-4xl"
+    <div className="space-y-12">
+      <section
+        aria-labelledby="hero-heading"
+        className="grid items-center gap-8 lg:grid-cols-12 lg:gap-12"
+      >
+        <div className="space-y-5 lg:col-span-7">
+          <p className="text-xs font-semibold tracking-wider text-accent uppercase">
+            {APP_DISPLAY_NAME}
+          </p>
+          <h1
+            id="hero-heading"
+            className="text-3xl leading-[1.15] font-semibold tracking-tight text-ink sm:text-5xl"
+          >
+            Save links now. Revisit them with context.
+          </h1>
+          <p className="max-w-xl text-base leading-relaxed text-ink-secondary sm:text-lg">
+            {APP_DISPLAY_TAGLINE}
+          </p>
+          <div className="flex flex-wrap gap-3 pt-1">
+            {status === "authenticated" ? (
+              <Link to="/app" className={buttonClassName({ variant: "primary" })}>
+                Open your Library
+              </Link>
+            ) : (
+              <>
+                <Link to="/register" className={buttonClassName({ variant: "primary" })}>
+                  Create an account
+                </Link>
+                <Link to="/sign-in" className={buttonClassName({ variant: "secondary" })}>
+                  Sign in
+                </Link>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Static illustrative card showing actual SaveDue features (no external requests) */}
+        <div
+          aria-label="Example saved link preview"
+          className="rounded-2xl border border-border bg-surface p-5 shadow-sm lg:col-span-5"
         >
-          {APP_WORKING_NAME}
-        </h1>
-        <p className="max-w-2xl text-base leading-relaxed text-slate-700">{APP_WORKING_TAGLINE}</p>
-        <div className="flex flex-wrap gap-3 pt-2">
-          {status === "authenticated" ? (
-            <Link
-              to="/app"
-              className="rounded-md bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
-            >
-              Go to your account
-            </Link>
-          ) : (
-            <>
-              <Link
-                to="/register"
-                className="rounded-md bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
-              >
-                Create an account
-              </Link>
-              <Link
-                to="/sign-in"
-                className="rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-900 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
-              >
-                Sign in
-              </Link>
-            </>
-          )}
+          <p className="mb-3 text-xs font-medium text-ink-muted">Example saved link</p>
+          <div className="space-y-3 rounded-xl border border-border bg-bg p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-ink">
+                  Frontend Engineer Role — Design Systems
+                </p>
+                <p className="mt-0.5 text-xs text-ink-muted">careers.example.com</p>
+              </div>
+              <span className="text-star" aria-hidden="true">
+                <IconStar filled className="h-4 w-4" />
+              </span>
+            </div>
+            <p className="text-xs leading-relaxed text-ink-secondary">
+              Strong accessibility focus and small product team. Review role requirements before
+              applying this weekend.
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              <Badge tone="star">Favourite</Badge>
+              <Badge tone="accent">Careers</Badge>
+              <Badge tone="neutral">to-review</Badge>
+              <Badge tone="neutral">remote</Badge>
+            </div>
+            <div className="flex items-center gap-1.5 border-t border-border pt-2.5 text-xs text-ink-muted">
+              <IconNote className="h-3.5 w-3.5 shrink-0" />
+              <span>Private note saved</span>
+            </div>
+          </div>
         </div>
       </section>
 
-      <section
-        aria-labelledby="stage-scope-heading"
-        className="rounded-lg border border-slate-200 bg-white p-5 sm:p-6"
-      >
-        <h2 id="stage-scope-heading" className="text-lg font-semibold text-slate-900">
-          What is available in this build
+      <section aria-labelledby="features-heading" className="space-y-5">
+        <h2 id="features-heading" className="text-xl font-semibold tracking-tight text-ink">
+          Calm, private link management
         </h2>
-        <p className="mt-2 text-sm leading-relaxed text-slate-700">
-          This Stage 03 build provides secure account registration, email verification, sign-in and
-          sign-out, password recovery, password changes, profile and timezone settings, active
-          session management, and permanent account deletion. Saved link management, webpage
-          extraction, AI enrichment, search, and reminders are planned for later stages.
+        <div className="grid gap-4 sm:grid-cols-3">
+          <div className="space-y-2 rounded-xl border border-border bg-surface p-5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent-subtle text-accent">
+              <IconBookmark className="h-4 w-4" />
+            </div>
+            <h3 className="text-sm font-semibold text-ink">Save with just a URL</h3>
+            <p className="text-sm leading-relaxed text-ink-secondary">
+              Paste a link immediately. Add a title, description, or private note now or update it
+              whenever you are ready.
+            </p>
+          </div>
+
+          <div className="space-y-2 rounded-xl border border-border bg-surface p-5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent-subtle text-accent">
+              <IconFolder className="h-4 w-4" />
+            </div>
+            <h3 className="text-sm font-semibold text-ink">Organise your way</h3>
+            <p className="text-sm leading-relaxed text-ink-secondary">
+              Group links with categories and up to 20 tags per item, star favourites, archive older
+              saves, and run bulk updates safely.
+            </p>
+          </div>
+
+          <div className="space-y-2 rounded-xl border border-border bg-surface p-5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent-subtle text-accent">
+              <IconShield className="h-4 w-4" />
+            </div>
+            <h3 className="text-sm font-semibold text-ink">Private by default</h3>
+            <p className="text-sm leading-relaxed text-ink-secondary">
+              Every account is strictly isolated. {APP_DISPLAY_NAME} never auto-fetches your saved
+              URLs or embeds third-party trackers.
+            </p>
+          </div>
+        </div>
+        <p className="text-xs leading-relaxed text-ink-muted">
+          Automatic webpage extraction, search across your full archive, and revisit reminders are
+          planned for future updates.
         </p>
       </section>
     </div>
@@ -121,56 +192,49 @@ export function RegisterPage() {
 
   return (
     <section aria-labelledby="register-heading" className={CARD_CLASS}>
-      <h1 id="register-heading" className="text-2xl font-semibold tracking-tight text-slate-900">
+      <h1 id="register-heading" className="text-2xl font-semibold tracking-tight text-ink">
         Create your account
       </h1>
-      <p className="mt-1.5 text-sm text-slate-600">
+      <p className="mt-1.5 text-sm text-ink-secondary">
         We will send a verification link before activating access to your account.
       </p>
 
       <form onSubmit={(e) => void handleSubmit(e)} noValidate className="mt-6 space-y-4">
         {error ? (
-          <div
-            role="alert"
-            className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
-          >
-            {error}
-          </div>
+          <Alert tone="error">
+            <p>{error}</p>
+          </Alert>
         ) : null}
 
-        <div className="space-y-1.5">
-          <label htmlFor="register-name" className="block text-sm font-medium text-slate-900">
-            Display name
-          </label>
-          <input
-            id="register-name"
-            name="name"
-            type="text"
-            autoComplete="name"
-            required
-            disabled={submitting}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className={INPUT_CLASS}
-          />
-        </div>
+        <FormField id="register-name" label="Display name" required>
+          {(ariaProps) => (
+            <TextInput
+              {...ariaProps}
+              name="name"
+              type="text"
+              autoComplete="name"
+              required
+              disabled={submitting}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          )}
+        </FormField>
 
-        <div className="space-y-1.5">
-          <label htmlFor="register-email" className="block text-sm font-medium text-slate-900">
-            Email address
-          </label>
-          <input
-            id="register-email"
-            name="email"
-            type="email"
-            autoComplete="email"
-            required
-            disabled={submitting}
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className={INPUT_CLASS}
-          />
-        </div>
+        <FormField id="register-email" label="Email address" required>
+          {(ariaProps) => (
+            <TextInput
+              {...ariaProps}
+              name="email"
+              type="email"
+              autoComplete="email"
+              required
+              disabled={submitting}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+          )}
+        </FormField>
 
         <PasswordField
           id="register-password"
@@ -183,12 +247,12 @@ export function RegisterPage() {
           hint={`Use at least ${MIN_PASSWORD_LENGTH} characters. Passphrases and spaces are encouraged.`}
         />
 
-        <button type="submit" disabled={submitting} className={PRIMARY_BTN_CLASS}>
+        <Button type="submit" variant="primary" fullWidth loading={submitting}>
           {submitting ? "Creating account..." : "Create account"}
-        </button>
+        </Button>
       </form>
 
-      <p className="mt-5 text-center text-sm text-slate-600">
+      <p className="mt-5 text-center text-sm text-ink-secondary">
         Already have an account?{" "}
         <Link to="/sign-in" className={LINK_CLASS}>
           Sign in
@@ -199,7 +263,7 @@ export function RegisterPage() {
 }
 
 export function SignInPage() {
-  const { refresh } = useAuth();
+  const { refresh, signOut, signOutWarning, clearSignOutWarning, error: authError } = useAuth();
   const { location, navigate } = useRouter();
   const params = new URLSearchParams(location.search);
   const returnTo = sanitizeReturnPath(params.get("returnTo"), "/app");
@@ -208,8 +272,18 @@ export function SignInPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [retryingSignOut, setRetryingSignOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [needsVerification, setNeedsVerification] = useState(false);
+
+  const handleRetrySignOut = async () => {
+    setRetryingSignOut(true);
+    const result = await signOut();
+    setRetryingSignOut(false);
+    if (result.outcome !== "failed" && result.outcome !== "stale") {
+      clearSignOutWarning();
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -237,7 +311,7 @@ export function SignInPage() {
       return;
     }
 
-    const me = await refresh();
+    const me = await refresh({ broadcastOnSignIn: true });
     if (!me) {
       setError("Your session could not be established. Please try again.");
       return;
@@ -247,26 +321,42 @@ export function SignInPage() {
 
   return (
     <section aria-labelledby="signin-heading" className={CARD_CLASS}>
-      <h1 id="signin-heading" className="text-2xl font-semibold tracking-tight text-slate-900">
+      <h1 id="signin-heading" className="text-2xl font-semibold tracking-tight text-ink">
         Sign in
       </h1>
-      <p className="mt-1.5 text-sm text-slate-600">Access your {APP_WORKING_NAME} account.</p>
+      <p className="mt-1.5 text-sm text-ink-secondary">Access your {APP_DISPLAY_NAME} library.</p>
 
       {resetSuccess ? (
-        <div
-          role="status"
-          className="mt-4 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900"
-        >
-          Your password has been updated. Please sign in with your new password.
-        </div>
+        <Alert tone="success" className="mt-4">
+          <p>Your password has been updated. Please sign in with your new password.</p>
+        </Alert>
+      ) : null}
+
+      {signOutWarning ? (
+        <Alert tone="warning" className="mt-4" title="Sign-out not confirmed">
+          <p>{signOutWarning}</p>
+          <div className="mt-2.5">
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={retryingSignOut}
+              onClick={() => void handleRetrySignOut()}
+            >
+              {retryingSignOut ? "Retrying..." : "Retry sign-out"}
+            </Button>
+          </div>
+        </Alert>
+      ) : null}
+
+      {authError && !signOutWarning ? (
+        <Alert tone="warning" className="mt-4">
+          <p>{authError}</p>
+        </Alert>
       ) : null}
 
       <form onSubmit={(e) => void handleSubmit(e)} noValidate className="mt-6 space-y-4">
         {error ? (
-          <div
-            role="alert"
-            className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
-          >
+          <Alert tone="error">
             <p>{error}</p>
             {needsVerification ? (
               <p className="mt-1">
@@ -275,25 +365,23 @@ export function SignInPage() {
                 </Link>
               </p>
             ) : null}
-          </div>
+          </Alert>
         ) : null}
 
-        <div className="space-y-1.5">
-          <label htmlFor="signin-email" className="block text-sm font-medium text-slate-900">
-            Email address
-          </label>
-          <input
-            id="signin-email"
-            name="email"
-            type="email"
-            autoComplete="email"
-            required
-            disabled={submitting}
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className={INPUT_CLASS}
-          />
-        </div>
+        <FormField id="signin-email" label="Email address" required>
+          {(ariaProps) => (
+            <TextInput
+              {...ariaProps}
+              name="email"
+              type="email"
+              autoComplete="email"
+              required
+              disabled={submitting}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+          )}
+        </FormField>
 
         <PasswordField
           id="signin-password"
@@ -311,12 +399,12 @@ export function SignInPage() {
           </Link>
         </div>
 
-        <button type="submit" disabled={submitting} className={PRIMARY_BTN_CLASS}>
+        <Button type="submit" variant="primary" fullWidth loading={submitting}>
           {submitting ? "Signing in..." : "Sign in"}
-        </button>
+        </Button>
       </form>
 
-      <p className="mt-5 text-center text-sm text-slate-600">
+      <p className="mt-5 text-center text-sm text-ink-secondary">
         Need an account?{" "}
         <Link to="/register" className={LINK_CLASS}>
           Create account
@@ -354,13 +442,10 @@ export function VerifyEmailPendingPage() {
 
   return (
     <section aria-labelledby="verify-pending-heading" className={CARD_CLASS}>
-      <h1
-        id="verify-pending-heading"
-        className="text-2xl font-semibold tracking-tight text-slate-900"
-      >
+      <h1 id="verify-pending-heading" className="text-2xl font-semibold tracking-tight text-ink">
         Check your inbox
       </h1>
-      <p className="mt-2 text-sm leading-relaxed text-slate-700">
+      <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
         If your email address is eligible, a verification link has been sent. Open that link to
         activate your account before signing in.
       </p>
@@ -368,48 +453,40 @@ export function VerifyEmailPendingPage() {
       <form
         onSubmit={(e) => void handleResend(e)}
         noValidate
-        className="mt-6 space-y-4 border-t border-slate-200 pt-5"
+        className="mt-6 space-y-4 border-t border-border pt-5"
       >
-        <p className="text-sm font-medium text-slate-900">Need another verification link?</p>
+        <p className="text-sm font-medium text-ink">Need another verification link?</p>
         {error ? (
-          <div
-            role="alert"
-            className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
-          >
-            {error}
-          </div>
+          <Alert tone="error">
+            <p>{error}</p>
+          </Alert>
         ) : null}
         {notice ? (
-          <div
-            role="status"
-            className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900"
-          >
-            {notice}
-          </div>
+          <Alert tone="success">
+            <p>{notice}</p>
+          </Alert>
         ) : null}
 
-        <div className="space-y-1.5">
-          <label htmlFor="resend-email" className="block text-sm font-medium text-slate-900">
-            Email address
-          </label>
-          <input
-            id="resend-email"
-            type="email"
-            autoComplete="email"
-            required
-            disabled={submitting}
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className={INPUT_CLASS}
-          />
-        </div>
+        <FormField id="resend-email" label="Email address" required>
+          {(ariaProps) => (
+            <TextInput
+              {...ariaProps}
+              type="email"
+              autoComplete="email"
+              required
+              disabled={submitting}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+          )}
+        </FormField>
 
-        <button type="submit" disabled={submitting} className={PRIMARY_BTN_CLASS}>
+        <Button type="submit" variant="primary" fullWidth loading={submitting}>
           {submitting ? "Sending..." : "Resend verification email"}
-        </button>
+        </Button>
       </form>
 
-      <p className="mt-5 text-center text-sm text-slate-600">
+      <p className="mt-5 text-center text-sm text-ink-secondary">
         <Link to="/sign-in" className={LINK_CLASS}>
           Return to sign in
         </Link>
@@ -426,21 +503,18 @@ export function VerifyEmailResultPage() {
 
   return (
     <section aria-labelledby="verify-result-heading" className={CARD_CLASS}>
-      <h1
-        id="verify-result-heading"
-        className="text-2xl font-semibold tracking-tight text-slate-900"
-      >
+      <h1 id="verify-result-heading" className="text-2xl font-semibold tracking-tight text-ink">
         {isVerified ? "Email verified" : "Verification could not be completed"}
       </h1>
-      <p className="mt-2 text-sm leading-relaxed text-slate-700">
+      <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
         {isVerified
           ? "Your email address has been verified. You can now sign in to your account."
           : "This verification link is invalid or has expired. You can request a fresh verification link below."}
       </p>
-      <div className="mt-6 flex flex-col gap-2.5">
+      <div className="mt-6">
         <Link
           to={isVerified ? "/sign-in" : "/verify-email-pending"}
-          className={`${PRIMARY_BTN_CLASS} text-center`}
+          className={buttonClassName({ variant: "primary", fullWidth: true })}
         >
           {isVerified ? "Sign in" : "Request a new verification link"}
         </Link>
@@ -475,53 +549,45 @@ export function ForgotPasswordPage() {
 
   return (
     <section aria-labelledby="forgot-heading" className={CARD_CLASS}>
-      <h1 id="forgot-heading" className="text-2xl font-semibold tracking-tight text-slate-900">
+      <h1 id="forgot-heading" className="text-2xl font-semibold tracking-tight text-ink">
         Reset your password
       </h1>
-      <p className="mt-1.5 text-sm text-slate-600">
+      <p className="mt-1.5 text-sm text-ink-secondary">
         Enter your email address and we will send a time-limited reset link if an account exists.
       </p>
 
       <form onSubmit={(e) => void handleSubmit(e)} noValidate className="mt-6 space-y-4">
         {error ? (
-          <div
-            role="alert"
-            className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
-          >
-            {error}
-          </div>
+          <Alert tone="error">
+            <p>{error}</p>
+          </Alert>
         ) : null}
         {notice ? (
-          <div
-            role="status"
-            className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900"
-          >
-            {notice}
-          </div>
+          <Alert tone="success">
+            <p>{notice}</p>
+          </Alert>
         ) : null}
 
-        <div className="space-y-1.5">
-          <label htmlFor="forgot-email" className="block text-sm font-medium text-slate-900">
-            Email address
-          </label>
-          <input
-            id="forgot-email"
-            type="email"
-            autoComplete="email"
-            required
-            disabled={submitting}
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className={INPUT_CLASS}
-          />
-        </div>
+        <FormField id="forgot-email" label="Email address" required>
+          {(ariaProps) => (
+            <TextInput
+              {...ariaProps}
+              type="email"
+              autoComplete="email"
+              required
+              disabled={submitting}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+          )}
+        </FormField>
 
-        <button type="submit" disabled={submitting} className={PRIMARY_BTN_CLASS}>
+        <Button type="submit" variant="primary" fullWidth loading={submitting}>
           {submitting ? "Sending..." : "Send reset link"}
-        </button>
+        </Button>
       </form>
 
-      <p className="mt-5 text-center text-sm text-slate-600">
+      <p className="mt-5 text-center text-sm text-ink-secondary">
         <Link to="/sign-in" className={LINK_CLASS}>
           Back to sign in
         </Link>
@@ -578,21 +644,18 @@ export function ResetPasswordPage() {
 
   return (
     <section aria-labelledby="reset-heading" className={CARD_CLASS}>
-      <h1 id="reset-heading" className="text-2xl font-semibold tracking-tight text-slate-900">
+      <h1 id="reset-heading" className="text-2xl font-semibold tracking-tight text-ink">
         Choose a new password
       </h1>
-      <p className="mt-1.5 text-sm text-slate-600">
+      <p className="mt-1.5 text-sm text-ink-secondary">
         Resetting your password signs out all existing sessions. You will need to sign in again.
       </p>
 
       <form onSubmit={(e) => void handleSubmit(e)} noValidate className="mt-6 space-y-4">
         {error ? (
-          <div
-            role="alert"
-            className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
-          >
-            {error}
-          </div>
+          <Alert tone="error">
+            <p>{error}</p>
+          </Alert>
         ) : null}
 
         <PasswordField
@@ -606,12 +669,12 @@ export function ResetPasswordPage() {
           hint={`Use at least ${MIN_PASSWORD_LENGTH} characters. Passphrases and spaces are encouraged.`}
         />
 
-        <button type="submit" disabled={submitting || !token} className={PRIMARY_BTN_CLASS}>
+        <Button type="submit" variant="primary" fullWidth loading={submitting} disabled={!token}>
           {submitting ? "Updating password..." : "Update password"}
-        </button>
+        </Button>
       </form>
 
-      <p className="mt-5 text-center text-sm text-slate-600">
+      <p className="mt-5 text-center text-sm text-ink-secondary">
         <Link to="/forgot-password" className={LINK_CLASS}>
           Request a new reset link
         </Link>
@@ -623,15 +686,15 @@ export function ResetPasswordPage() {
 export function AccountDeletedPage() {
   return (
     <section aria-labelledby="deleted-heading" className={CARD_CLASS}>
-      <h1 id="deleted-heading" className="text-2xl font-semibold tracking-tight text-slate-900">
+      <h1 id="deleted-heading" className="text-2xl font-semibold tracking-tight text-ink">
         Account deleted
       </h1>
-      <p className="mt-2 text-sm leading-relaxed text-slate-700">
-        Your account, active sessions, credentials, verification records, and saved preferences have
-        been permanently deleted.
+      <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
+        Your account, active sessions, credentials, saved links, categories, tags, and preferences
+        have been permanently deleted.
       </p>
       <div className="mt-6">
-        <Link to="/" className={`${PRIMARY_BTN_CLASS} block text-center`}>
+        <Link to="/" className={buttonClassName({ variant: "primary", fullWidth: true })}>
           Return home
         </Link>
       </div>

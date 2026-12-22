@@ -1,0 +1,235 @@
+import { SESSION_CONTEXT_MISMATCH_CODE } from "@saved-resources/shared/constants";
+import { validateAndNormalizeResourceUrl } from "@saved-resources/shared/resource-url";
+import { requestJson, type ApiResult, type CapturedAuthContext } from "../api.js";
+import { isBulkResourceResponse, isResourceDetail, isResourceListPage } from "./response-guards.js";
+
+export type ResourceStatus = "active" | "archived";
+
+export interface ResourceSummary {
+  id: string;
+  originalUrl: string;
+  normalisedUrl: string;
+  title: string | null;
+  description: string | null;
+  isFavourite: boolean;
+  status: ResourceStatus;
+  processingStatus: "manual";
+  archivedAt: string | null;
+  categoryId: string | null;
+  tagIds: string[];
+  hasNote: boolean;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ResourceDetail extends ResourceSummary {
+  note: string | null;
+}
+
+export interface ResourceListPage {
+  items: ResourceSummary[];
+  nextCursor: string | null;
+}
+
+export interface CreateResourceInput {
+  url: string;
+  title?: string | null;
+  description?: string | null;
+  categoryId?: string | null;
+  tagIds?: string[];
+  note?: string | null;
+}
+
+export interface UpdateResourceInput {
+  expectedVersion: number;
+  url?: string;
+  title?: string | null;
+  description?: string | null;
+  isFavourite?: boolean;
+  status?: ResourceStatus;
+  categoryId?: string | null;
+  tagIds?: string[];
+  note?: string | null;
+}
+
+export interface BulkItemRef {
+  resourceId: string;
+  expectedVersion: number;
+}
+
+export type BulkResourceRequest =
+  | { action: "set-category"; items: BulkItemRef[]; categoryId: string | null }
+  | { action: "add-tags"; items: BulkItemRef[]; tagIds: string[] }
+  | { action: "remove-tags"; items: BulkItemRef[]; tagIds: string[] }
+  | { action: "archive"; items: BulkItemRef[] }
+  | { action: "restore"; items: BulkItemRef[] }
+  | { action: "delete"; items: BulkItemRef[] };
+
+export interface BulkResourceResponse {
+  action: BulkResourceRequest["action"];
+  requestedCount: number;
+  affectedCount: number;
+  unchangedCount: number;
+}
+
+export const RESOURCE_PAGE_LIMIT = 25;
+
+export function isResourceArchived(resource: Pick<ResourceSummary, "status">): boolean {
+  return resource.status === "archived";
+}
+
+export function getResourceHref(
+  resource: Pick<ResourceSummary, "originalUrl" | "normalisedUrl">,
+): string {
+  return resource.normalisedUrl || resource.originalUrl;
+}
+
+export function isSafeExternalHttpUrl(raw: string): boolean {
+  const result = validateAndNormalizeResourceUrl(raw);
+  return result.valid;
+}
+
+export function getHostnameLabel(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    return parsed.hostname.replace(/^www\./i, "");
+  } catch {
+    return raw;
+  }
+}
+
+export function getResourceDisplayTitle(
+  resource: Pick<ResourceSummary, "title" | "originalUrl" | "normalisedUrl">,
+): string {
+  if (resource.title && resource.title.trim().length > 0) {
+    return resource.title;
+  }
+  return getHostnameLabel(getResourceHref(resource));
+}
+
+export function formatTimestamp(iso: string, timezone?: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  try {
+    return date.toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      ...(timezone ? { timeZone: timezone } : {}),
+    });
+  } catch {
+    return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  }
+}
+
+export function formatShortDate(iso: string, timezone?: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  try {
+    return date.toLocaleDateString(undefined, {
+      dateStyle: "medium",
+      ...(timezone ? { timeZone: timezone } : {}),
+    });
+  } catch {
+    return date.toLocaleDateString(undefined, { dateStyle: "medium" });
+  }
+}
+
+export function mapApiErrorMessage(res: ApiResult<unknown>, fallback: string): string {
+  if (res.errorCode === SESSION_CONTEXT_MISMATCH_CODE) {
+    return "Your active session changed in another tab. Please sign in again to continue safely.";
+  }
+  if (res.errorCode === "INVALID_RESPONSE" || res.errorCode === "READ_ERROR") {
+    return (
+      res.message ?? "Received an unexpected response from the server. Please refresh and verify."
+    );
+  }
+  if (res.status === 429) {
+    return res.retryAfterSeconds
+      ? `Too many requests. Please wait about ${res.retryAfterSeconds} second(s) and try again.`
+      : "Too many requests. Please wait a moment and try again.";
+  }
+  if (res.status === 401) {
+    return "Your session has expired. Please sign in again.";
+  }
+  if (res.status === 403) {
+    return "You do not have permission to perform this action.";
+  }
+  if (res.status === 404) {
+    return "This item could not be found. It may have been deleted.";
+  }
+  if (res.status === 503 || res.status === 502 || res.status === 504) {
+    return "The service is temporarily unavailable. Please try again in a moment.";
+  }
+  if (res.errorCode === "NETWORK_ERROR") {
+    return "Unable to reach the server. Please check your connection and try again.";
+  }
+  return res.message ?? fallback;
+}
+
+function contextOpts(ctx?: CapturedAuthContext | null) {
+  if (!ctx) return {};
+  return {
+    expectedContext: { userId: ctx.userId, sessionId: ctx.sessionId },
+    expectedGeneration: ctx.generation,
+  };
+}
+
+export const resourcesApi = {
+  list(
+    params: {
+      limit?: number;
+      cursor?: string | null;
+      signal?: AbortSignal;
+      authContext?: CapturedAuthContext | null;
+    } = {},
+  ) {
+    const qs = new URLSearchParams();
+    qs.set("limit", String(params.limit ?? RESOURCE_PAGE_LIMIT));
+    if (params.cursor) qs.set("cursor", params.cursor);
+    return requestJson<ResourceListPage>(`/api/resources?${qs.toString()}`, {
+      method: "GET",
+      validate: isResourceListPage,
+      ...contextOpts(params.authContext),
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+  },
+  get(resourceId: string, signal?: AbortSignal, authContext?: CapturedAuthContext | null) {
+    return requestJson<ResourceDetail>(`/api/resources/${encodeURIComponent(resourceId)}`, {
+      method: "GET",
+      validate: isResourceDetail,
+      ...contextOpts(authContext),
+      ...(signal ? { signal } : {}),
+    });
+  },
+  create(input: CreateResourceInput, authContext?: CapturedAuthContext | null) {
+    return requestJson<ResourceDetail>("/api/resources", {
+      method: "POST",
+      validate: isResourceDetail,
+      ...contextOpts(authContext),
+      body: JSON.stringify(input),
+    });
+  },
+  update(resourceId: string, input: UpdateResourceInput, authContext?: CapturedAuthContext | null) {
+    return requestJson<ResourceDetail>(`/api/resources/${encodeURIComponent(resourceId)}`, {
+      method: "PATCH",
+      validate: isResourceDetail,
+      ...contextOpts(authContext),
+      body: JSON.stringify(input),
+    });
+  },
+  delete(resourceId: string, authContext?: CapturedAuthContext | null) {
+    return requestJson<void>(`/api/resources/${encodeURIComponent(resourceId)}`, {
+      method: "DELETE",
+      ...contextOpts(authContext),
+    });
+  },
+  bulk(input: BulkResourceRequest, authContext?: CapturedAuthContext | null) {
+    return requestJson<BulkResourceResponse>("/api/resources/bulk", {
+      method: "POST",
+      validate: isBulkResourceResponse,
+      ...contextOpts(authContext),
+      body: JSON.stringify(input),
+    });
+  },
+};

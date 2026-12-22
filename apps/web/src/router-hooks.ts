@@ -7,7 +7,7 @@ export interface RouterLocation {
 
 export interface RouterContextValue {
   location: RouterLocation;
-  navigate: (to: string, options?: { replace?: boolean }) => void;
+  navigate: (to: string, options?: { replace?: boolean; bypassDirty?: boolean }) => void;
 }
 
 export const RouterContext = createContext<RouterContextValue | null>(null);
