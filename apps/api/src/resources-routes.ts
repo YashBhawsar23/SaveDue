@@ -1,3 +1,4 @@
+import { registerOrganisationRoutes } from "./organisation-routes.js";
 import {
   createResource,
   decodeResourceCursor,
@@ -45,10 +46,15 @@ export interface RegisterResourceRoutesOptions {
 /**
  * Projects a database resource record onto the safe public API response shape.
  * `title` and `description` strictly map to user-authored columns (`user_title`,
- * `user_description`) during Stage 04.
+ * `user_description`). Stage 05 adds `categoryId`, sorted `tagIds`, `hasNote`,
+ * and `note` (list responses strip `note` via `resourceListResponseSchema`).
  */
 function toResourceResponse(record: ResourceRecord): ResourceResponse {
   return {
+    categoryId: record.categoryId,
+    tagIds: record.tagIds,
+    hasNote: record.hasNote,
+    note: record.note,
     id: record.id,
     originalUrl: record.originalUrl,
     normalisedUrl: record.normalisedUrl,
@@ -91,13 +97,15 @@ function sendLockContentionReply(request: FastifyRequest, reply: FastifyReply, c
 }
 
 /**
- * Registers cohesive Stage 04 core resource management routes under `/api/resources`.
+ * Registers core resource management routes under `/api/resources` and delegates
+ * Stage 05 organisation routes (`/api/categories`, `/api/tags`, `/api/resources/bulk`).
  *
  * Security invariants:
  * - Every route enforces `requireVerifiedAuth` (server-validated session + verified email).
  * - Every mutating route enforces `enforceOriginCheck` (Origin/Referer CSRF policy).
  * - Ownership is derived strictly from `request.authContext.userId` (never from payloads).
- * - Zero outbound network requests to saved URLs; zero raw URLs, titles, or descriptions logged.
+ * - Zero outbound network requests to saved URLs; zero raw URLs, titles, descriptions,
+ *   private notes, or dictionary names logged.
  */
 export function registerResourceRoutes(
   app: FastifyInstance,
@@ -105,6 +113,7 @@ export function registerResourceRoutes(
 ): void {
   const { config, databasePool, requireVerifiedAuth, enforceOriginCheck, enforceRateLimit } =
     options;
+  registerOrganisationRoutes(app, options);
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   const readRateRule = {
@@ -129,9 +138,10 @@ export function registerResourceRoutes(
         tags: ["Resources"],
         summary: "Save a resource (save-first, URL-only supported, zero external fetching)",
         description:
-          "Requires verified session cookie and trusted Origin/Referer. Stores original and conservatively normalised HTTP(S) URLs (<= 2048 UTF-8 bytes) plus optional user-authored title (<= 300 chars) and description (<= 5000 chars). Enforces per-user uniqueness (including archived resources) and configurable save quota.",
+          "Requires verified session cookie and trusted Origin/Referer. Stores original and conservatively normalised HTTP(S) URLs (<= 2048 UTF-8 bytes) plus optional user-authored title (<= 300 chars), description (<= 5000 chars), categoryId, tagIds (<= 20), and plain-text private note (<= 5000 code points / 20000 UTF-8 bytes). Enforces per-user uniqueness (including archived resources) and configurable save quota.",
         body: createResourceRequestSchema,
         response: {
+          404: errorResponseSchema,
           201: resourceResponseSchema,
           400: errorResponseSchema,
           401: errorResponseSchema,
@@ -197,6 +207,9 @@ export function registerResourceRoutes(
           normalisedUrl: urlCheck.normalisedUrl,
           userTitle: titleCheck.value,
           userDescription: descCheck.value,
+          categoryId: request.body.categoryId,
+          tagIds: request.body.tagIds,
+          note: request.body.note,
           quotaPerUser: config.RESOURCE_QUOTA_PER_USER,
         });
       } catch (err) {
@@ -351,7 +364,7 @@ export function registerResourceRoutes(
         tags: ["Resources"],
         summary: "Update supported user-authored fields, favourite state, or archive status",
         description:
-          "Requires `expectedVersion` for optimistic concurrency control. Omitted fields remain unchanged; explicit `null` clears `title` or `description`. Repeated archive/restore requests with the current version are safe no-ops without incrementing `version`.",
+          "Requires `expectedVersion` for optimistic concurrency control. Omitted fields remain unchanged; explicit `null` clears `title` or `description`. Null clears category or note. tagIds replaces all tags, including an empty array to clear. Repeated archive/restore requests with the current version are safe no-ops without incrementing `version`.",
         params: resourceIdParamsSchema,
         body: updateResourceRequestSchema,
         response: {
@@ -423,6 +436,9 @@ export function registerResourceRoutes(
       let result: Awaited<ReturnType<typeof updateResource>>;
       try {
         result = await updateResource(databasePool!, ctx.userId, request.params.resourceId, {
+          categoryId: body.categoryId,
+          tagIds: body.tagIds,
+          note: body.note,
           expectedVersion: body.expectedVersion,
           ...(originalUrl !== undefined ? { originalUrl, normalisedUrl: normalisedUrl! } : {}),
           ...(userTitle !== undefined ? { userTitle } : {}),

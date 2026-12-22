@@ -203,3 +203,7 @@ The following decisions remain **open and deferred** to their respective stages:
 - Stage 12 transactional email provider selection and sender-domain verification requirements
 - Stage 19 hosting provider validation (Render Free, Cloudflare Pages, Neon Free or alternatives), managed PostgreSQL least-privilege provisioning workflow, backup/restore automation, and free observability options
 - Stage 20 public launch readiness, domain/TLS verification, and `SECURITY.md` disclosure contact
+
+## Stage 05 organisation
+
+Stage 05 runs entirely on the existing PostgreSQL and Fastify instances. Bound page size, tag counts and bulk sizes limit work. Monitor storage for large notes and joins. No external service or paid API is needed.

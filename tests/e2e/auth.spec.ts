@@ -16,6 +16,7 @@ import {
 } from "@saved-resources/database";
 import { loadScopedEnvFile, readScopedEnvFile } from "@saved-resources/shared/env";
 import type { Pool } from "pg";
+import { createVerifiedTestDbGuard } from "../support/verified-test-db.js";
 
 loadScopedEnvFile(".env.test");
 const devEnvCheck: NodeJS.ProcessEnv = {
@@ -41,7 +42,8 @@ const PASS_B = "copper orchard velvet compass rain";
 let pool: Pool;
 let apiProc: ChildProcess | undefined;
 let webProc: ChildProcess | undefined;
-let outboxDir: string;
+let outboxDir: string | undefined;
+const dbGuard = createVerifiedTestDbGuard();
 
 async function waitForHttp(url: string, timeoutMs = 20_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -90,6 +92,9 @@ function readLatestOutboxLink(
   email: string,
   kind: "email_verification" | "password_reset",
 ): string {
+  if (!outboxDir) {
+    throw new Error("E2E outbox directory is not initialised.");
+  }
   const files = fs
     .readdirSync(outboxDir)
     .filter((f) => f.endsWith(".json") && f.includes(kind))
@@ -146,28 +151,23 @@ test.beforeAll(async () => {
   fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
   outboxDir = fs.mkdtempSync(path.join(os.tmpdir(), "sr-e2e-outbox-"));
 
-  pool = createDatabasePool(testDbConfig, { applicationName: "sr-e2e-test" });
-  const migPool = createDatabasePool(
-    { ...testDbConfig, connectionString: testMigrationUrl },
-    { applicationName: "sr-e2e-mig" },
-  );
-  try {
-    await verifyConnectedDatabaseIdentity(pool, {
-      expectedDatabase: expectedTestTarget.database,
-      expectedRole: expectedTestTarget.username,
-      requireRestricted: true,
-    });
-    await verifyConnectedDatabaseIdentity(migPool, {
-      expectedDatabase: expectedMigTarget.database,
-      expectedRole: expectedMigTarget.username,
-      requireRestricted: true,
-    });
-  } finally {
-    await closeDatabasePool(migPool);
-  }
+  const acquired = await dbGuard.verifyAndAcquire({
+    createRuntimePool: () => createDatabasePool(testDbConfig, { applicationName: "sr-e2e-test" }),
+    createMigrationPool: () =>
+      createDatabasePool(
+        { ...testDbConfig, connectionString: testMigrationUrl },
+        { applicationName: "sr-e2e-mig" },
+      ),
+    expectedRuntime: expectedTestTarget,
+    expectedMigration: expectedMigTarget,
+    verifyIdentity: verifyConnectedDatabaseIdentity,
+    closePool: closeDatabasePool,
+  });
+  pool = acquired.runtimePool;
 
   await runMigrationsUp({ databaseUrl: testMigrationUrl });
 
+  dbGuard.assertVerified();
   await pool.query("DELETE FROM app.rate_limits");
   await pool.query("DELETE FROM app.verifications");
   await pool.query("DELETE FROM app.sessions");
@@ -223,17 +223,21 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  await Promise.allSettled([stopChild(webProc), stopChild(apiProc)]);
-  if (pool) {
-    await pool.query("DELETE FROM app.rate_limits").catch(() => {});
-    await pool.query("DELETE FROM app.verifications").catch(() => {});
-    await pool.query("DELETE FROM app.sessions").catch(() => {});
-    await pool.query("DELETE FROM app.accounts").catch(() => {});
-    await pool.query("DELETE FROM app.users").catch(() => {});
-    await closeDatabasePool(pool);
-  }
+  await dbGuard.cleanup({
+    closeResources: async () => {
+      await Promise.allSettled([stopChild(webProc), stopChild(apiProc)]);
+    },
+    destructiveCleanup: async () => {
+      await pool.query("DELETE FROM app.rate_limits");
+      await pool.query("DELETE FROM app.verifications");
+      await pool.query("DELETE FROM app.sessions");
+      await pool.query("DELETE FROM app.accounts");
+      await pool.query("DELETE FROM app.users");
+    },
+  });
   if (outboxDir) {
     fs.rmSync(outboxDir, { recursive: true, force: true });
+    outboxDir = undefined;
   }
 });
 

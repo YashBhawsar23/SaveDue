@@ -75,3 +75,7 @@ When user accounts and resource tables arrive in Stages 03–04:
 
 - Stage 02 local defaults: `max=10`, `connectionTimeoutMillis=5000`, `query_timeout=5000`, `statement_timeout=5000`, `idleTimeoutMillis=30000`, `readinessTimeoutMs=2000`.
 - Before production launch (Stage 18–19), tune total pool connections across `(API replicas × API_POOL_MAX) + (worker replicas × WORKER_POOL_MAX)` to stay safely below PostgreSQL `max_connections` (adding a connection pooler such as PgBouncer only when measured replica count demands it).
+
+## Stage 05 organisation
+
+Migration 0005 adds categories, tags, resource_tags and personal_notes under forced RLS. Owner/resource and owner/dictionary composite foreign keys prevent cross-account attachments. See [ADR 0016](../decisions/0016-resource-organisation.md) for locking and version rules.

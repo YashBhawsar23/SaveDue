@@ -1,0 +1,13 @@
+# ADR 0016 · Resource organisation
+
+Proposed for Stage 05 review. Extends ADRs 0006, 0013–0015.
+
+Use flat owner-defined categories and a nullable single category ID. No seed rows or hierarchy. A dictionary rename retains IDs. Tags use a join so additions and removals never require rewriting copied labels. A separate optional personal note keeps bodies out of routine projections. Stage 06 can resolve IDs through dictionary pages. Future AI suggestions must live separately and require user confirmation. Never include personal notes in AI or analytics payloads.
+
+The API validates original input, trimmed NFC display text and its ECMAScript locale-independent lowercase NFC key. Count Unicode scalar values, including combining and emoji sequence components. Maximum 80 for categories and 50 for tags, with four bytes per scalar as the byte ceiling. Preserve case and internal spaces. Reject malformed surrogates, control codes, bidi controls, line separators in names and strings containing only whitespace, marks, format or default-ignorable characters. No confusable detection or linguistic case folding. The application derives keys. PostgreSQL checks lengths and enforces owner/key uniqueness using C collation. It cannot verify JS normalisation. Review Unicode changes on runtime upgrades.
+
+All mutations use one user-context transaction. Credential operations take the advisory lock first. Organisation writes never acquire that lock. Lock users FOR UPDATE with 5 s lock wait, reject a missing owner, then validate references and lock selected resources by UUID in bulk. The owner lock serialises all same-user writers, including dictionary fan-out. SQL execution order within a set update is planner-dependent. Never return failure after writes. Throw to roll back. Account deletion cascades under the existing credential protocol.
+
+Composite keys tie every reference to its owner. Category deletion explicitly clears references and increments versions before deletion. The FK fallback clears only category_id. Tag deletion bumps the affected resources before cascading join removal. One increment per effective change, none for repeated values, tag permutations or dictionary renames on a resource. Raw administrative writes bypass application versioning and quotas. Use the repositories for mutations.
+
+Default quotas are 100 categories and 500 tags per owner. Bulk operations check all versions and final memberships before mutation. Limit selection to 50 and tags to 20 per resource. Apply shared read/write rates plus 10 bulk writes per minute. Serialisation trades parallel same-owner throughput for atomic quota checks, bounded work and predictable conflict handling. No cache, service, dependency or recurring expense added.

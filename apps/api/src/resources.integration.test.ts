@@ -22,6 +22,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { buildApp } from "./app.js";
 import { loadApiConfig } from "./config.js";
 import { MemoryEmailAdapter } from "./email.js";
+import { createVerifiedTestDbGuard } from "../../../tests/support/verified-test-db.js";
 
 loadScopedEnvFile(".env.test");
 const devEnvCheck: NodeJS.ProcessEnv = {
@@ -44,6 +45,7 @@ const PASS_2 = "amber cedar horizon silver stone";
 let pool: Pool;
 let app: FastifyInstance;
 let emailAdapter: MemoryEmailAdapter;
+const dbGuard = createVerifiedTestDbGuard();
 
 interface ResourceDto {
   id: string;
@@ -132,25 +134,20 @@ async function registerVerifyAndSignIn(
 }
 
 beforeAll(async () => {
-  pool = createDatabasePool(testDbConfig, { applicationName: "saved-resources-s4-int" });
-  const migPool = createDatabasePool(
-    { ...testDbConfig, connectionString: testMigrationUrl },
-    { applicationName: "saved-resources-s4-mig" },
-  );
-  try {
-    await verifyConnectedDatabaseIdentity(pool, {
-      expectedDatabase: expectedTestTarget.database,
-      expectedRole: expectedTestTarget.username,
-      requireRestricted: true,
-    });
-    await verifyConnectedDatabaseIdentity(migPool, {
-      expectedDatabase: expectedMigTarget.database,
-      expectedRole: expectedMigTarget.username,
-      requireRestricted: true,
-    });
-  } finally {
-    await closeDatabasePool(migPool);
-  }
+  const acquired = await dbGuard.verifyAndAcquire({
+    createRuntimePool: () =>
+      createDatabasePool(testDbConfig, { applicationName: "saved-resources-s4-int" }),
+    createMigrationPool: () =>
+      createDatabasePool(
+        { ...testDbConfig, connectionString: testMigrationUrl },
+        { applicationName: "saved-resources-s4-mig" },
+      ),
+    expectedRuntime: expectedTestTarget,
+    expectedMigration: expectedMigTarget,
+    verifyIdentity: verifyConnectedDatabaseIdentity,
+    closePool: closeDatabasePool,
+  });
+  pool = acquired.runtimePool;
   await runMigrationsUp({ databaseUrl: testMigrationUrl });
 
   emailAdapter = new MemoryEmailAdapter();
@@ -163,16 +160,18 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  dbGuard.assertVerified();
   emailAdapter.clear();
   await cleanTables();
 });
 
 afterAll(async () => {
-  await cleanTables().catch(() => {});
-  await app?.close();
-  if (pool) {
-    await closeDatabasePool(pool);
-  }
+  await dbGuard.cleanup({
+    closeResources: async () => {
+      await app?.close();
+    },
+    destructiveCleanup: cleanTables,
+  });
 });
 
 describe("Stage 04 core resource management (real PostgreSQL 18.6)", () => {
@@ -1354,7 +1353,7 @@ describe("Stage 04 core resource management (real PostgreSQL 18.6)", () => {
     }
   });
 
-  it("never logs raw saved URLs, query secrets, titles, descriptions, cookies, or DB error details with normal request logging enabled, enforces read & write rate limits, and publishes OpenAPI + stage-04 readiness", async () => {
+  it("never logs raw saved URLs, query secrets, titles, descriptions, cookies, or DB error details with normal request logging enabled, enforces read & write rate limits, and publishes OpenAPI + stage-05 readiness", async () => {
     const chunks: string[] = [];
     const stream = new Writable({
       write(chunk, _enc, cb) {
@@ -1552,7 +1551,7 @@ describe("Stage 04 core resource management (real PostgreSQL 18.6)", () => {
         expect(rawLogs).not.toContain(cookieVal);
       }
 
-      // OpenAPI documents all 5 /api/resources routes & readiness requires stage-04.
+      // OpenAPI documents all 5 /api/resources routes & readiness requires stage-05.
       const openapi = (await logApp.inject({ method: "GET", url: "/openapi.json" })).json<{
         paths: Record<string, Record<string, unknown>>;
       }>();
@@ -1563,7 +1562,7 @@ describe("Stage 04 core resource management (real PostgreSQL 18.6)", () => {
         expect.arrayContaining(["get", "patch", "delete"]),
       );
 
-      expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-04" })).toEqual({
+      expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-05" })).toEqual({
         ready: true,
       });
       expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-03" })).toEqual({

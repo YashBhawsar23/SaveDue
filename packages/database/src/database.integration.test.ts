@@ -4,7 +4,9 @@ import path from "node:path";
 import { loadScopedEnvFile, readScopedEnvFile } from "@saved-resources/shared/env";
 import pg, { type Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createVerifiedTestDbGuard } from "../../../tests/support/verified-test-db.js";
 import {
+  DEFAULT_MIGRATIONS_DIR,
   assertSameTestDatabaseTarget,
   checkDatabaseReadiness,
   closeDatabasePool,
@@ -38,35 +40,33 @@ const expectedMigTarget = parseEffectiveConnectionTarget(testMigrationUrl);
 
 let appPool: Pool;
 let migPool: Pool;
+const dbGuard = createVerifiedTestDbGuard();
 const tempDirs: string[] = [];
 
 beforeAll(async () => {
-  appPool = createDatabasePool(testConfig, { applicationName: "saved-resources-test-app" });
-  migPool = createDatabasePool(
-    { ...testConfig, connectionString: testMigrationUrl },
-    { applicationName: "saved-resources-test-mig" },
-  );
-
   // Fail closed: verify actual connected database and role identities BEFORE any mutation.
-  await verifyConnectedDatabaseIdentity(appPool, {
-    expectedDatabase: expectedTestTarget.database,
-    expectedRole: expectedTestTarget.username,
-    requireRestricted: true,
+  const acquired = await dbGuard.verifyAndAcquire({
+    createRuntimePool: () =>
+      createDatabasePool(testConfig, { applicationName: "saved-resources-test-app" }),
+    createMigrationPool: () =>
+      createDatabasePool(
+        { ...testConfig, connectionString: testMigrationUrl },
+        { applicationName: "saved-resources-test-mig" },
+      ),
+    expectedRuntime: expectedTestTarget,
+    expectedMigration: expectedMigTarget,
+    verifyIdentity: verifyConnectedDatabaseIdentity,
+    closePool: closeDatabasePool,
+    keepMigrationPool: true,
   });
-  await verifyConnectedDatabaseIdentity(migPool, {
-    expectedDatabase: expectedMigTarget.database,
-    expectedRole: expectedMigTarget.username,
-    requireRestricted: true,
-  });
+  appPool = acquired.runtimePool;
+  migPool = acquired.migrationPool!;
 
   await runMigrationsUp({ databaseUrl: testMigrationUrl });
 });
 
 afterAll(async () => {
-  await Promise.allSettled([
-    appPool ? closeDatabasePool(appPool) : Promise.resolve(),
-    migPool ? closeDatabasePool(migPool) : Promise.resolve(),
-  ]);
+  await dbGuard.cleanup();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) {
@@ -137,7 +137,9 @@ describe("transactions (real PostgreSQL)", () => {
   });
 
   afterAll(async () => {
-    await migPool.query(`DROP TABLE IF EXISTS ${txTable}`);
+    if (dbGuard.isVerified() && migPool) {
+      await migPool.query(`DROP TABLE IF EXISTS ${txTable}`);
+    }
   });
 
   it("commits on success, rolls back on error, blocks post-release usage, and recovers", async () => {
@@ -175,7 +177,9 @@ describe("FIX-01 protected metadata & least-privilege runtime role enforcement",
   });
 
   afterAll(async () => {
-    await migPool.query(`DROP TABLE IF EXISTS ${ungrantedTable}`);
+    if (dbGuard.isVerified() && migPool) {
+      await migPool.query(`DROP TABLE IF EXISTS ${ungrantedTable}`);
+    }
   });
 
   it("denies default DML on newly created tables unless explicitly granted", async () => {
@@ -214,7 +218,7 @@ describe("FIX-01 protected metadata & least-privilege runtime role enforcement",
     const allowed = await appPool.query<{ stage_version: string }>(
       "SELECT stage_version FROM app.foundation_metadata WHERE id = 1",
     );
-    expect(allowed.rows[0]?.stage_version).toBe("stage-04");
+    expect(allowed.rows[0]?.stage_version).toBe("stage-05");
 
     await expect(
       appPool.query("INSERT INTO app.foundation_metadata (id, stage_version) VALUES (2, 'evil')"),
@@ -360,4 +364,48 @@ describe("versioned migrations & advisory-locked concurrency", () => {
       await closeDatabasePool(satPool);
     }
   });
+});
+
+it("clean schema, populated upgrade, inverse and reapplication in disposable transaction", async () => {
+  const client = await migPool.connect();
+  const schema = "stage5_" + Date.now();
+  try {
+    await client.query("BEGIN");
+    await client.query("CREATE SCHEMA " + schema);
+    const sql = fs
+      .readdirSync(DEFAULT_MIGRATIONS_DIR)
+      .filter((n) => /^000[1-5]_.*\.sql$/.test(n))
+      .sort()
+      .map((n) =>
+        fs
+          .readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, n), "utf8")
+          .replace(/\bapp\.(?!current_user_id)/g, schema + ".")
+          .replace("IF NOT EXISTS app;", "IF NOT EXISTS " + schema + ";")
+          .split("-- Down Migration"),
+      );
+    expect(sql).toHaveLength(5);
+    for (const [up] of sql.slice(0, 4)) await client.query(up!);
+    await client.query(`SELECT set_config('app.current_user_id','owner',true);
+ INSERT INTO ${schema}.users(id,name,email) VALUES ('owner','Owner','owner@example.invalid');
+ INSERT INTO ${schema}.resources(id,user_id,original_url,normalised_url,version) VALUES(gen_random_uuid(),'owner','https://example.org','https://example.org/',7)`);
+    const read = async () => (await client.query(`SELECT * FROM ${schema}.resources`)).rows;
+    const before = await read();
+    const [up, down] = sql[4]!;
+    for (let i = 0; i < 2; i++) {
+      await client.query(up!);
+      expect(await read()).toEqual([{ ...before[0], category_id: null }]);
+      expect(
+        (await client.query("SELECT stage_version FROM " + schema + ".foundation_metadata"))
+          .rows[0],
+      ).toEqual({ stage_version: "stage-05" });
+      await client.query(
+        `INSERT INTO ${schema}.personal_notes SELECT user_id,id,'discard' FROM ${schema}.resources`,
+      );
+      await client.query(down!);
+      expect(await read()).toEqual(before);
+    }
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+  }
 });

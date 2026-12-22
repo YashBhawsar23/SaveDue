@@ -1,0 +1,10 @@
+# Organisation API
+
+See /openapi.json when documentation is enabled. All paths below require the existing verified session cookie. Mutations require trusted Origin or Referer. Private responses use no-store.
+
+- POST /api/categories or /api/tags with name returns 201 and id, name, version, createdAt, updatedAt. GET collections return items and nullable nextCursor, ordered by createdAt then UUID descending. Use limit 1–100 (default 25) and opaque cursor.
+- GET /api/categories/{categoryId} or /api/tags/{tagId} returns one entry. PATCH requires name and expectedVersion. DELETE returns 204 for owned, absent or foreign IDs. Deleting a dictionary entry preserves resources and removes only its assignments.
+- POST /api/resources still requires only url. Optional categoryId, tagIds and note apply atomically. PATCH /api/resources/{resourceId} requires expectedVersion. Omission retains each field. Null clears category or note. An array replaces tags, [] clears. A note is plain text, 1–5000 code points and up to 20000 UTF-8 bytes, with tabs and line breaks preserved. Render via text nodes. Creation, detail and PATCH include note or null. Lists expose only categoryId, sorted tagIds and hasNote alongside existing metadata.
+- POST /api/resources/bulk accepts action and items (1–50 unique resourceId and expectedVersion pairs). set-category takes categoryId or null. add-tags and remove-tags take 1–20 distinct tagIds. archive, restore and delete accept no other fields. Unchanged states retain timestamps. Delete is permanent. Successful 200 returns action, requestedCount, affectedCount, unchangedCount. One missing ID, stale version or exceeded final tag cap rejects all changes.
+
+Invalid input returns 400, missing session 401, unverified account or bad origin 403, missing or foreign references 404, stale or duplicate 409, oversized body 413, quota or budget 429. Unexpected failures return 500. Lock contention returns 503 with Retry-After. Refetch before retrying. A committed edit can make versions stale and replayed bulk deletes return 404. Never blindly replay destructive requests.

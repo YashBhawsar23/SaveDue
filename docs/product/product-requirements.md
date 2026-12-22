@@ -194,3 +194,7 @@ Bookmark/CSV/JSON import and export, browser extension with user-authorised extr
 
 - **Foundation stage:** Reproducible workspace, clean architecture docs, verified frontend/API/worker foundations, automated checks, and baseline CI.
 - **Launch readiness (future):** Independent completion of Stages 02–20, verified cross-account isolation, zero unresolved critical/high security findings, measured performance and accessibility compliance against targets, and functioning backup/restore procedures.
+
+## Stage 05 organisation
+
+FR-RESOURCE-002, 006 and 008 are implemented at the API level. FR-RESOURCE-010 retains user control through private, manual fields. FR-AUTH-008 and 009 include organisation rows. See [contracts](../architecture/organisation-api.md) and [traceability](../stages/stage-05/05-requirements-traceability.md). Dashboard controls remain in Stage 06.

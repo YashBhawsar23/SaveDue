@@ -67,3 +67,7 @@ Before public deployment:
 - Use separate credentials per environment (dev, staging, production) and per service role (migrator, API, worker).
 - Establish documented rotation procedures for auth signing secrets, DB passwords, AI API keys, and email provider keys.
 - Ensure startup checks fail fast in `production` if required secrets are missing, weak, or using local-development defaults.
+
+## Stage 05 organisation
+
+CATEGORY_QUOTA_PER_USER defaults to 100 (1–1000), TAG_QUOTA_PER_USER to 500 (1–5000), BULK_WRITE_MAX to 10 per minute (1–60). Use identical settings across API instances. Shared fixed caps are 20 tags and 50 bulk items. No new secrets.

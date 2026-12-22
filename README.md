@@ -1,10 +1,10 @@
 # Saved Resources _(Working Title)_
 
-> **Project status:** **Stage 04 — Core Link and Resource Management** (with Stage 04-R remediation) implemented locally (**pending independent review**). Stage 03 approved and merged into `main` (`2804644`, feature `907c302`). Stage 05 has **not** started.
+> **Project status** · Stage 04 approved at `88478c6`. Stage 05 implemented pending independent review.
 > **Zero-cost constraint:** Recurring infrastructure and third-party services must remain **₹0 (\$0) per month** (`NFR-COST-001`; see [Free-Tier Deployment Strategy](docs/architecture/free-tier-deployment-strategy.md)).
 > **Temporary identifier:** `saved-resources` (**SaveDue** product name).
 
-AI-powered, multi-user actionable link and resource management web application. Stages 01–03 (foundation, PostgreSQL infrastructure, authentication & user isolation) are approved and merged (`2804644`). Stage 04 (save-first core link and resource management API + `app.resources` RLS table) is implemented locally and awaits independent review. Categories, tags, notes, dashboard UI, search, background jobs, webpage extraction, AI enrichment, reminders, notifications, and browser extensions belong to future approved stages.
+AI-powered, multi-user actionable link and resource management web application. Stages 01–03 (foundation, PostgreSQL infrastructure, authentication & user isolation) are approved and merged (`2804644`). See [Stage 05 organisation contracts](docs/architecture/organisation-api.md) and [review reports](docs/stages/stage-05/). Dashboard UI, search, jobs and AI are deferred.
 
 ## Workspace Layout
 
@@ -15,7 +15,7 @@ apps/
   worker/    # Standalone Node.js + TypeScript worker lifecycle (smoke mode only)
 packages/
   shared/    # Shared schemas, URL validation, auth/resource contracts, safe logging/env
-  database/  # pg pool, transactions, RLS helpers, readiness, migrations (0001..0004)
+  database/  # pg pool, transactions, RLS helpers, readiness, migrations (0001..0005)
 scripts/
   dev.mjs    # Cross-platform local dev runner
   pg-local.mjs / db-bootstrap-roles.mjs / db-migrate.mjs
@@ -26,7 +26,7 @@ docs/
   security/      # Threat model and privacy/data-handling guidelines
   testing/       # Testing strategy
   operations/    # Local dev, DB setup/migrations, environment configuration
-  stages/        # Stage 01..04 implementation, verification, remediation, traceability
+  stages/        # Stage 01..05 implementation, verification, remediation, traceability
 .github/
   workflows/ci.yml
 ```

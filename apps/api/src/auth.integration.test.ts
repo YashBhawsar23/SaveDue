@@ -20,6 +20,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { loadApiConfig, type ApiConfig } from "./config.js";
 import { MemoryEmailAdapter } from "./email.js";
+import { createVerifiedTestDbGuard } from "../../../tests/support/verified-test-db.js";
 
 loadScopedEnvFile(".env.test");
 const devEnvCheck: NodeJS.ProcessEnv = {
@@ -110,26 +111,23 @@ async function signInAndGetCookie(email: string, password: string) {
   };
 }
 
+const dbGuard = createVerifiedTestDbGuard();
+
 beforeAll(async () => {
-  pool = createDatabasePool(testDbConfig, { applicationName: "saved-resources-auth-int" });
-  const migPool = createDatabasePool(
-    { ...testDbConfig, connectionString: testMigrationUrl },
-    { applicationName: "saved-resources-auth-int-mig" },
-  );
-  try {
-    await verifyConnectedDatabaseIdentity(pool, {
-      expectedDatabase: expectedTestTarget.database,
-      expectedRole: expectedTestTarget.username,
-      requireRestricted: true,
-    });
-    await verifyConnectedDatabaseIdentity(migPool, {
-      expectedDatabase: expectedMigTarget.database,
-      expectedRole: expectedMigTarget.username,
-      requireRestricted: true,
-    });
-  } finally {
-    await closeDatabasePool(migPool);
-  }
+  const acquired = await dbGuard.verifyAndAcquire({
+    createRuntimePool: () =>
+      createDatabasePool(testDbConfig, { applicationName: "saved-resources-auth-int" }),
+    createMigrationPool: () =>
+      createDatabasePool(
+        { ...testDbConfig, connectionString: testMigrationUrl },
+        { applicationName: "saved-resources-auth-int-mig" },
+      ),
+    expectedRuntime: expectedTestTarget,
+    expectedMigration: expectedMigTarget,
+    verifyIdentity: verifyConnectedDatabaseIdentity,
+    closePool: closeDatabasePool,
+  });
+  pool = acquired.runtimePool;
 
   await runMigrationsUp({ databaseUrl: testMigrationUrl });
 
@@ -156,16 +154,18 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  dbGuard.assertVerified();
   emailAdapter.clear();
   await cleanAuthTables();
 });
 
 afterAll(async () => {
-  await cleanAuthTables().catch(() => {});
-  await app?.close();
-  if (pool) {
-    await closeDatabasePool(pool);
-  }
+  await dbGuard.cleanup({
+    closeResources: async () => {
+      await app?.close();
+    },
+    destructiveCleanup: cleanAuthTables,
+  });
 });
 
 describe("Stage 03 authentication lifecycle & security (real PostgreSQL 18.6)", () => {

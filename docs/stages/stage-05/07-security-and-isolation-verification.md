@@ -1,0 +1,16 @@
+# Isolation and privacy verification
+
+Organisation endpoints reuse verified sessions, write-origin enforcement, request IDs, no-store and database-backed res:read and res:write budgets. Bulk requests additionally spend res:bulk. Ownership never comes from input. Parameter values are bound. Dictionary identifiers come from a fixed table map. Missing and foreign reads use 404. Foreign deletes return 204. Error handling strips sensitive validation details and maps 55P03 and 40P01 to 503 with Retry-After.
+
+The live suite creates verified accounts and exercises anonymous, unverified and cross-account access. It checks runtime RLS flags, empty context, same physical connection reuse, no TRUNCATE, denied DDL and wrong-owner insert (42501). Cross-owner category, join and note writes made with valid local user IDs fail through composite references (23503). The RLS policy is FOR ALL with both predicates. Runtime can update only permitted label columns or note bodies. Join membership uses insert/delete.
+
+The race test accepts either serial order for deletion and assignment. It requires one 409 and one success for competing versioned edits. Account deletion leaves all five protected tables empty for the owner. The failure proxy issues real SQL before throwing. Snapshots include database timestamps and versions for all five tables. Each of the seven injected failures restored the original snapshot. Five isolated repetitions passed (40 test executions). This is empirical coverage, not proof of all possible interleavings.
+
+Plain text only. No local browser persistence, AI, indexing or telemetry paths were added. Application logs exclude payloads. A synthetic marker verifies privacy. No claim of end-to-end encryption.
+
+## Stage 05-R Strengthened Security Evidence
+
+- **Fail-closed integration teardown (`FIX-S5R-01`):** All 6 integration suites guard `DELETE`/`DROP` cleanup on explicit `targetVerified` after verifying both runtime and migration identities, and close acquired pools on partial setup failure (`apps/api/src/integration-cleanup.test.ts`, `5/5`).
+- **Non-vacuous privacy verification (`FIX-S5R-02`):** Verified with `LOG_LEVEL: "info"` and `disableRequestLogging: false` (`parsedLines.length > 10`) emitting exact safe templates (`/api/categories`, `/api/tags`, `/api/resources`, `/api/resources/:resourceId`, `/api/resources/bulk`) with zero leaks of private notes, dictionary names, URL tokens, titles, IDs, cookies, or induced DB error details.
+- **Shared rate-limit exhaustion (`FIX-S5R-03`):** Verified alternating `POST` across categories/tags/resources/bulk shares `res:write` (`429 RATE_LIMITED`, `Retry-After`, zero DB mutations); alternating `GET` shares `res:read`; separate `res:bulk` rejects the 3rd bulk call while `res:write` still permits `POST /api/categories`; User B keeps independent budgets.
+- **Full 5-table negative RLS write matrix (`FIX-S5R-04`):** Verified on a single reused physical PID (`poolMax: 1`) across `categories`, `tags`, `resource_tags`, `personal_notes`, and `resources` for unset/empty context, cross-owner `INSERT`/`UPDATE`/`DELETE`, immutable `user_id` mutations (`42501`), composite FK rejections (`23503`), post-commit reset, and unchanged `snapshot(b)`.

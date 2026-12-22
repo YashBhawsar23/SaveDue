@@ -97,3 +97,5 @@ export {
   type TransactionClient,
   type WithTransactionOptions,
 } from "./transactions.js";
+
+export * from "./organisation-repo.js";
