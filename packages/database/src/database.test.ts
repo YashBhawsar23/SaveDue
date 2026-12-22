@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import type { Pool, PoolClient } from "pg";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -357,6 +358,248 @@ describe("checkDatabaseReadiness true single-flight & bounded work (FIX-03 & FIX
     });
     expect(mock.release).toHaveBeenCalledTimes(1);
     expect(mock.release).toHaveBeenCalledWith(undefined);
+  });
+
+  it("expires the probe deterministically even when mocked wall/monotonic clocks are 1 ms short of deadline, skips metadata SQL, rolls back once, and recovers (Stage 04-R2)", async () => {
+    const dateSpy = vi.spyOn(Date, "now");
+    const perfSpy = vi.spyOn(performance, "now");
+    const origSetTimeout = globalThis.setTimeout;
+    const baseWall = 1_700_000_000_000;
+    const baseMono = 10_000;
+    let currentWall = baseWall;
+    let currentMono = baseMono;
+    dateSpy.mockImplementation(() => currentWall);
+    perfSpy.mockImplementation(() => currentMono);
+
+    let fireOwnerTimer: (() => void) | undefined;
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      if (ms === 60) {
+        fireOwnerTimer = () => {
+          // Simulate timer firing 1 ms short of both recorded wall & monotonic deadlines.
+          currentWall = baseWall + 59;
+          currentMono = baseMono + 59;
+          fn(...args);
+        };
+        return { unref() {} } as unknown as ReturnType<typeof setTimeout>;
+      }
+      return origSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout);
+
+    try {
+      let resolveSelect!: () => void;
+      let selectStarted!: () => void;
+      const selectStartedPromise = new Promise<void>((resolve) => {
+        selectStarted = resolve;
+      });
+      let shouldHangSelect = true;
+      const executedSql: string[] = [];
+
+      const mock = createMockClient({
+        query: vi.fn(async (sql: string) => {
+          executedSql.push(sql);
+          if (sql === "SELECT 1 AS ok" && shouldHangSelect) {
+            selectStarted();
+            await new Promise<void>((resolve) => {
+              resolveSelect = resolve;
+            });
+          }
+          if (sql.includes("foundation_metadata")) {
+            return { rows: [{ stage_version: "stage-04" }] };
+          }
+          return { rows: [] };
+        }),
+      });
+      const pool = { connect: vi.fn(async () => mock.client) } as unknown as Pool;
+
+      const probePromise = checkDatabaseReadiness(pool, { timeoutMs: 60 });
+      await selectStartedPromise;
+      expect(fireOwnerTimer).toBeDefined();
+
+      // Fire owner timer while both clocks are still 1 ms short of deadline.
+      fireOwnerTimer!();
+      expect(await probePromise).toEqual({ ready: false, reason: "timeout" });
+
+      resolveSelect();
+      await awaitPendingReadinessChecks(pool, 500);
+
+      expect(executedSql).toContain("BEGIN READ ONLY");
+      expect(executedSql).toContain("SELECT 1 AS ok");
+      expect(executedSql.some((s) => s.includes("foundation_metadata"))).toBe(false);
+      expect(executedSql).not.toContain("COMMIT");
+      expect(executedSql.filter((s) => s === "ROLLBACK")).toHaveLength(1);
+      expect(mock.release).toHaveBeenCalledTimes(1);
+      expect(mock.release).toHaveBeenCalledWith(undefined);
+
+      // Recovery: next readiness probe executes cleanly and succeeds.
+      shouldHangSelect = false;
+      currentWall = baseWall + 200;
+      currentMono = baseMono + 200;
+      expect(await checkDatabaseReadiness(pool, { timeoutMs: 500 })).toEqual({ ready: true });
+      expect(pool.connect).toHaveBeenCalledTimes(2);
+      expect(mock.release).toHaveBeenCalledTimes(2);
+    } finally {
+      timeoutSpy.mockRestore();
+      dateSpy.mockRestore();
+      perfSpy.mockRestore();
+    }
+  });
+
+  it("does not allow a shorter-timeout joining caller to prematurely expire the shared underlying probe (Stage 04-R2)", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveSelect!: () => void;
+      let selectStarted!: () => void;
+      const selectStartedPromise = new Promise<void>((resolve) => {
+        selectStarted = resolve;
+      });
+      const executedSql: string[] = [];
+
+      const mock = createMockClient({
+        query: vi.fn(async (sql: string) => {
+          executedSql.push(sql);
+          if (sql === "SELECT 1 AS ok") {
+            selectStarted();
+            await new Promise<void>((resolve) => {
+              resolveSelect = resolve;
+            });
+          }
+          if (sql.includes("foundation_metadata")) {
+            return { rows: [{ stage_version: "stage-04" }] };
+          }
+          return { rows: [] };
+        }),
+      });
+      const pool = { connect: vi.fn(async () => mock.client) } as unknown as Pool;
+
+      const ownerPromise = checkDatabaseReadiness(pool, { timeoutMs: 500 });
+      await selectStartedPromise;
+
+      // Second caller joins the existing probe with a much shorter timeout (50 ms).
+      const joinerPromise = checkDatabaseReadiness(pool, { timeoutMs: 50 });
+
+      await vi.advanceTimersByTimeAsync(50);
+      expect(await joinerPromise).toEqual({ ready: false, reason: "timeout" });
+
+      // Underlying probe must NOT be expired; releasing SELECT 1 allows owner to succeed.
+      await vi.advanceTimersByTimeAsync(50);
+      resolveSelect();
+      expect(await ownerPromise).toEqual({ ready: true });
+      expect(executedSql).toContain("COMMIT");
+      expect(executedSql).not.toContain("ROLLBACK");
+      expect(pool.connect).toHaveBeenCalledTimes(1);
+      expect(mock.release).toHaveBeenCalledTimes(1);
+      expect(mock.release).toHaveBeenCalledWith(undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rolls back instead of committing when the deadline expires during metadata retrieval, and recovers (Stage 04-R2)", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveMeta!: () => void;
+      let metaStarted!: () => void;
+      const metaStartedPromise = new Promise<void>((resolve) => {
+        metaStarted = resolve;
+      });
+      let shouldHangMeta = true;
+      const executedSql: string[] = [];
+
+      const mock = createMockClient({
+        query: vi.fn(async (sql: string) => {
+          executedSql.push(sql);
+          if (sql.includes("foundation_metadata")) {
+            if (shouldHangMeta) {
+              metaStarted();
+              await new Promise<void>((resolve) => {
+                resolveMeta = resolve;
+              });
+            }
+            return { rows: [{ stage_version: "stage-04" }] };
+          }
+          return { rows: [] };
+        }),
+      });
+      const pool = { connect: vi.fn(async () => mock.client) } as unknown as Pool;
+
+      const probePromise = checkDatabaseReadiness(pool, { timeoutMs: 100 });
+      await metaStartedPromise;
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await probePromise).toEqual({ ready: false, reason: "timeout" });
+
+      resolveMeta();
+      await vi.advanceTimersByTimeAsync(0);
+      await awaitPendingReadinessChecks(pool, 500);
+
+      expect(executedSql.some((s) => s.includes("foundation_metadata"))).toBe(true);
+      expect(executedSql).not.toContain("COMMIT");
+      expect(executedSql.filter((s) => s === "ROLLBACK")).toHaveLength(1);
+      expect(mock.release).toHaveBeenCalledTimes(1);
+      expect(mock.release).toHaveBeenCalledWith(undefined);
+
+      shouldHangMeta = false;
+      expect(await checkDatabaseReadiness(pool, { timeoutMs: 500 })).toEqual({ ready: true });
+      expect(pool.connect).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never runs ROLLBACK or reports ready when the deadline expires after COMMIT has already started (Stage 04-R2)", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveCommit!: () => void;
+      let commitStarted!: () => void;
+      const commitStartedPromise = new Promise<void>((resolve) => {
+        commitStarted = resolve;
+      });
+      const executedSql: string[] = [];
+
+      const mock = createMockClient({
+        query: vi.fn(async (sql: string) => {
+          executedSql.push(sql);
+          if (sql.includes("foundation_metadata")) {
+            return { rows: [{ stage_version: "stage-04" }] };
+          }
+          if (sql === "COMMIT") {
+            commitStarted();
+            await new Promise<void>((resolve) => {
+              resolveCommit = resolve;
+            });
+          }
+          return { rows: [] };
+        }),
+      });
+      const pool = { connect: vi.fn(async () => mock.client) } as unknown as Pool;
+
+      const probePromise = checkDatabaseReadiness(pool, { timeoutMs: 100 });
+      await commitStartedPromise;
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await probePromise).toEqual({ ready: false, reason: "timeout" });
+      // A caller arriving while the expired COMMIT is still finishing gets timeout and no replacement connect.
+      expect(await checkDatabaseReadiness(pool, { timeoutMs: 500 })).toEqual({
+        ready: false,
+        reason: "timeout",
+      });
+      expect(pool.connect).toHaveBeenCalledTimes(1);
+
+      resolveCommit();
+      await vi.advanceTimersByTimeAsync(0);
+      await awaitPendingReadinessChecks(pool, 500);
+
+      expect(executedSql.filter((s) => s === "COMMIT")).toHaveLength(1);
+      expect(executedSql).not.toContain("ROLLBACK");
+      expect(mock.release).toHaveBeenCalledTimes(1);
+      expect(mock.release).toHaveBeenCalledWith(undefined);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

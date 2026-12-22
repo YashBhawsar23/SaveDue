@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import type { Pool, PoolClient } from "pg";
 
 export type ReadinessFailureReason =
@@ -11,17 +12,22 @@ export interface ReadinessCheckOptions {
   requiredStageVersion?: string;
 }
 
-class ReadinessTimeoutError extends Error {
-  constructor() {
-    super("Database readiness check timed out");
-    this.name = "ReadinessTimeoutError";
-  }
-}
-
 interface ActiveProbe {
   work: Promise<DatabaseReadinessResult>;
   expired: boolean;
-  deadline: number;
+  deadlineMs: number;
+  ownerTimer: NodeJS.Timeout | undefined;
+}
+
+function isProbeExpired(probe: ActiveProbe): boolean {
+  return probe.expired || performance.now() >= probe.deadlineMs;
+}
+
+function clearOwnerTimer(probe: ActiveProbe): void {
+  if (probe.ownerTimer) {
+    clearTimeout(probe.ownerTimer);
+    probe.ownerTimer = undefined;
+  }
 }
 
 // Single-in-flight readiness probes keyed by pool and requiredStageVersion.
@@ -79,23 +85,32 @@ export async function awaitPendingReadinessChecks(pool: Pool, maxWaitMs = 1500):
 function waitForProbeWithTimeout(
   probe: ActiveProbe,
   callerTimeoutMs: number,
+  isOwner: boolean,
 ): Promise<DatabaseReadinessResult> {
-  if (probe.expired || Date.now() >= probe.deadline) {
+  if (isProbeExpired(probe)) {
     return Promise.resolve({ ready: false, reason: "timeout" });
   }
 
   let timer: NodeJS.Timeout | undefined;
   const timeoutPromise = new Promise<DatabaseReadinessResult>((resolve) => {
     timer = setTimeout(() => {
-      if (Date.now() >= probe.deadline) {
+      if (isOwner) {
+        // The underlying probe's own deadline timer has fired: expire the probe
+        // unconditionally without relying on a second wall-clock comparison.
         probe.expired = true;
+        probe.ownerTimer = undefined;
       }
       resolve({ ready: false, reason: "timeout" });
     }, callerTimeoutMs);
+    if (isOwner) {
+      probe.ownerTimer = timer;
+    }
   });
 
   return Promise.race([probe.work, timeoutPromise]).finally(() => {
-    if (timer) {
+    if (isOwner) {
+      clearOwnerTimer(probe);
+    } else if (timer) {
       clearTimeout(timer);
     }
   });
@@ -106,11 +121,16 @@ function waitForProbeWithTimeout(
  * against PostgreSQL:
  * - While a probe for `(pool, requiredStageVersion)` is active or cleaning up,
  *   NO replacement probe or extra `pool.connect()` is started.
- * - Callers whose deadline expires receive `{ ready: false, reason: "timeout" }`
- *   immediately; the underlying probe stays registered until cleanup settles.
+ * - The underlying probe owns a single monotonic deadline timer; firing that
+ *   timer marks `probe.expired = true` unconditionally (immune to wall-clock
+ *   jitter or timer firing 1 ms early relative to `Date.now()`).
+ * - Joining callers with shorter timeouts resolve their own timeout result
+ *   without prematurely expiring the shared underlying probe.
  * - An older probe removes only its own registration (`probeMap.get(key) === activeProbe`).
  * - Delayed acquisitions resolving after expiration release immediately with ZERO SQL.
  * - Active queries run inside `BEGIN READ ONLY` with server-side `SET LOCAL statement_timeout`.
+ * - Expiry is checked after every async SQL step including metadata retrieval
+ *   and after COMMIT (never running unsafe duplicate ROLLBACK after COMMIT).
  * - Clients with uncertain transaction/query state are destroyed (`release(true)`).
  */
 export async function checkDatabaseReadiness(
@@ -127,13 +147,14 @@ export async function checkDatabaseReadiness(
   const probeMap = getProbeMap(pool);
   const existing = probeMap.get(requiredStageVersion);
   if (existing) {
-    return waitForProbeWithTimeout(existing, timeoutMs);
+    return waitForProbeWithTimeout(existing, timeoutMs, false);
   }
 
   const activeProbe: ActiveProbe = {
     work: Promise.resolve({ ready: false, reason: "connection_failed" }),
     expired: false,
-    deadline: Date.now() + timeoutMs,
+    deadlineMs: performance.now() + timeoutMs,
+    ownerTimer: undefined,
   };
 
   const runProbe = async (): Promise<DatabaseReadinessResult> => {
@@ -145,7 +166,7 @@ export async function checkDatabaseReadiness(
       client = await pool.connect();
 
       // If deadline expired while waiting for acquisition, release immediately with zero SQL.
-      const remainingBeforeSql = activeProbe.deadline - Date.now();
+      const remainingBeforeSql = Math.floor(activeProbe.deadlineMs - performance.now());
       if (activeProbe.expired || remainingBeforeSql <= 0) {
         return { ready: false, reason: "timeout" };
       }
@@ -154,19 +175,19 @@ export async function checkDatabaseReadiness(
       await client.query("BEGIN READ ONLY");
       inTx = true;
 
-      if (activeProbe.expired || Date.now() >= activeProbe.deadline) {
+      if (isProbeExpired(activeProbe)) {
         return { ready: false, reason: "timeout" };
       }
 
       await client.query(`SET LOCAL statement_timeout = ${stmtTimeoutMs}`);
 
-      if (activeProbe.expired || Date.now() >= activeProbe.deadline) {
+      if (isProbeExpired(activeProbe)) {
         return { ready: false, reason: "timeout" };
       }
 
       await client.query("SELECT 1 AS ok");
 
-      if (activeProbe.expired || Date.now() >= activeProbe.deadline) {
+      if (isProbeExpired(activeProbe)) {
         return { ready: false, reason: "timeout" };
       }
 
@@ -174,8 +195,19 @@ export async function checkDatabaseReadiness(
         "SELECT stage_version FROM app.foundation_metadata WHERE id = 1",
       );
 
+      // Do not initiate COMMIT if the deadline expired during metadata retrieval.
+      if (isProbeExpired(activeProbe)) {
+        return { ready: false, reason: "timeout" };
+      }
+
       await client.query("COMMIT");
       inTx = false;
+
+      // COMMIT already completed safely (do not attempt ROLLBACK), but never
+      // report an expired probe as ready.
+      if (isProbeExpired(activeProbe)) {
+        return { ready: false, reason: "timeout" };
+      }
 
       if (meta.rows[0]?.stage_version !== requiredStageVersion) {
         return { ready: false, reason: "migrations_missing" };
@@ -183,10 +215,6 @@ export async function checkDatabaseReadiness(
 
       return { ready: true };
     } catch (queryError) {
-      if (queryError instanceof ReadinessTimeoutError) {
-        return { ready: false, reason: "timeout" };
-      }
-
       const code =
         typeof queryError === "object" && queryError !== null && "code" in queryError
           ? queryError.code
@@ -218,8 +246,10 @@ export async function checkDatabaseReadiness(
     }
   };
 
-  // Never reject probe work; guarantee registration is cleared ONLY after full cleanup.
+  // Never reject probe work; guarantee registration and owner timer are cleared
+  // ONLY after full cleanup settles.
   const probeWork = runProbe().finally(() => {
+    clearOwnerTimer(activeProbe);
     activeProbe.expired = true;
     if (probeMap.get(requiredStageVersion) === activeProbe) {
       probeMap.delete(requiredStageVersion);
@@ -235,5 +265,5 @@ export async function checkDatabaseReadiness(
   );
   trackBackground(pool, background);
 
-  return waitForProbeWithTimeout(activeProbe, timeoutMs);
+  return waitForProbeWithTimeout(activeProbe, timeoutMs, true);
 }
