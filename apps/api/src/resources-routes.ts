@@ -1,8 +1,10 @@
 import { registerOrganisationRoutes } from "./organisation-routes.js";
 import {
+  computeSearchContextFingerprint,
   createResource,
   decodeResourceCursor,
   deleteResource,
+  getOrCreateUserPreferences,
   getResourceById,
   listResources,
   updateResource,
@@ -12,6 +14,9 @@ import {
   createResourceRequestSchema,
   errorResponseSchema,
   listResourcesQuerySchema,
+  localDateExclusiveEndToUtc,
+  localDateMidnightToUtc,
+  normalizeSearchQuery,
   RESOURCE_DESCRIPTION_MAX_LENGTH,
   RESOURCE_TITLE_MAX_LENGTH,
   resourceConflictResponseSchema,
@@ -266,9 +271,9 @@ export function registerResourceRoutes(
       preHandler: [requireVerifiedAuth],
       schema: {
         tags: ["Resources"],
-        summary: "List owned resources (bounded keyset pagination, newest first)",
+        summary: "Search, filter, sort, and paginate owned resources",
         description:
-          "Returns resources owned by the authenticated user sorted by `created_at DESC, id DESC`. Default limit is 25; maximum limit is 100. Opaque keyset cursors never confer authorisation.",
+          "Returns resources owned by the authenticated user using native PostgreSQL full-text search ('simple' config across title, description, original/normalised URL, tags, and private notes), AND-combined filters, deterministic allowlisted sorting, and context-bound keyset pagination. Default limit is 25; maximum limit is 100. Private note bodies and search vectors are never returned in list summaries. Legacy v1 cursors are accepted only for unfiltered newest-first requests.",
         querystring: listResourcesQuerySchema,
         response: {
           200: resourceListResponseSchema,
@@ -287,14 +292,79 @@ export function registerResourceRoutes(
         return;
       }
 
+      const query = request.query;
+
+      // Normalise search text strictly without echoing raw search text in error messages.
+      let normalizedQ = "";
+      let searchTerms: string[] | undefined;
+      let hasSearchableLexemes = true;
+      if (query.q !== undefined) {
+        const parsedQ = normalizeSearchQuery(query.q);
+        if (!parsedQ.valid) {
+          return reply.status(400).send({
+            error: { code: "VALIDATION_ERROR", message: parsedQ.error },
+            requestId: request.id,
+          });
+        }
+        normalizedQ = parsedQ.normalized;
+        if (normalizedQ.length > 0) {
+          searchTerms = parsedQ.terms;
+          hasSearchableLexemes = parsedQ.hasSearchableLexemes;
+        }
+      }
+
+      // Resolve user's verified IANA timezone ONLY when date bounds are supplied.
+      let timezone = "UTC";
+      let savedFromUtc: Date | undefined;
+      let savedToUtc: Date | undefined;
+      if (query.savedFrom !== undefined || query.savedTo !== undefined) {
+        const prefs = await getOrCreateUserPreferences(databasePool!, ctx.userId);
+        timezone = prefs.timezone || "UTC";
+        if (query.savedFrom !== undefined) {
+          savedFromUtc = localDateMidnightToUtc(query.savedFrom, timezone);
+        }
+        if (query.savedTo !== undefined) {
+          savedToUtc = localDateExclusiveEndToUtc(query.savedTo, timezone);
+        }
+      }
+
+      const isDefaultUnfilteredNewest =
+        query.sort === "newest" &&
+        normalizedQ === "" &&
+        query.categoryId === undefined &&
+        (query.tagIds === undefined || query.tagIds.length === 0) &&
+        query.status === undefined &&
+        query.isFavourite === undefined &&
+        query.processingStatus === undefined &&
+        query.savedFrom === undefined &&
+        query.savedTo === undefined;
+
+      const fingerprint = computeSearchContextFingerprint({
+        userId: ctx.userId,
+        q: normalizedQ,
+        categoryId: query.categoryId ?? null,
+        tagIds: query.tagIds ?? [],
+        status: query.status ?? null,
+        isFavourite: query.isFavourite ?? null,
+        processingStatus: query.processingStatus ?? null,
+        savedFrom: query.savedFrom ?? null,
+        savedTo: query.savedTo ?? null,
+        timezone,
+        sort: query.sort,
+      });
+
       let decodedCursor = undefined;
-      if (request.query.cursor !== undefined) {
-        const parsed = decodeResourceCursor(request.query.cursor);
+      if (query.cursor !== undefined) {
+        const parsed = decodeResourceCursor(query.cursor, {
+          sort: query.sort,
+          fingerprint,
+          allowLegacyV1: isDefaultUnfilteredNewest,
+        });
         if (!parsed) {
           return reply.status(400).send({
             error: {
-              code: "VALIDATION_ERROR",
-              message: "Invalid pagination cursor.",
+              code: "INVALID_CURSOR",
+              message: "Invalid or expired pagination cursor. Please reload the first page.",
             },
             requestId: request.id,
           });
@@ -302,14 +372,45 @@ export function registerResourceRoutes(
         decodedCursor = parsed;
       }
 
-      const page = await listResources(databasePool!, ctx.userId, {
-        limit: request.query.limit,
-        ...(decodedCursor ? { cursor: decodedCursor } : {}),
-      });
+      let result: Awaited<ReturnType<typeof listResources>>;
+      try {
+        result = await listResources(databasePool!, ctx.userId, {
+          limit: query.limit,
+          sort: query.sort,
+          fingerprint,
+          ...(searchTerms !== undefined ? { searchTerms, hasSearchableLexemes } : {}),
+          ...(query.categoryId !== undefined ? { categoryId: query.categoryId } : {}),
+          ...(query.tagIds !== undefined && query.tagIds.length > 0
+            ? { tagIds: query.tagIds }
+            : {}),
+          ...(query.status !== undefined ? { status: query.status } : {}),
+          ...(query.isFavourite !== undefined ? { isFavourite: query.isFavourite } : {}),
+          ...(query.processingStatus !== undefined
+            ? { processingStatus: query.processingStatus }
+            : {}),
+          ...(savedFromUtc !== undefined ? { savedFromUtc } : {}),
+          ...(savedToUtc !== undefined ? { savedToUtc } : {}),
+          ...(decodedCursor ? { cursor: decodedCursor } : {}),
+        });
+      } catch (err) {
+        const lockCode = isLockContentionError(err);
+        if (lockCode) return sendLockContentionReply(request, reply, lockCode);
+        throw err;
+      }
+
+      if (!result.ok) {
+        return reply.status(400).send({
+          error: {
+            code: "INVALID_CURSOR",
+            message: "Invalid or expired pagination cursor. Please reload the first page.",
+          },
+          requestId: request.id,
+        });
+      }
 
       return reply.status(200).send({
-        items: page.items.map(toResourceResponse),
-        nextCursor: page.nextCursor,
+        items: result.items.map(toResourceResponse),
+        nextCursor: result.nextCursor,
       });
     },
   );

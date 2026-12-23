@@ -1,6 +1,9 @@
 export const queryKeys = {
   resources: (userId: string) => [userId, "resources"] as const,
+  /** Common prefix covering all search/filter/sort list variants for invalidation. */
   resourceList: (userId: string) => [userId, "resources", "list"] as const,
+  resourceSearchList: (userId: string, canonicalKey: string) =>
+    [userId, "resources", "list", canonicalKey] as const,
   resourceDetail: (userId: string, resourceId: string) =>
     [userId, "resources", "detail", resourceId] as const,
   categories: (userId: string) => [userId, "categories"] as const,

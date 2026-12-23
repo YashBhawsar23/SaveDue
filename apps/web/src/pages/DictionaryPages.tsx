@@ -132,6 +132,11 @@ function DictionaryManager({ kind, listQuery }: { kind: Dictionary; listQuery: D
       setEditName("");
       setEditError(null);
       await queryClient.invalidateQueries({ queryKey: key });
+      // Tag names are indexed in server-side resource search; invalidate cached
+      // resource list/search variants immediately on tag rename.
+      if (!isCategories) {
+        await queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) });
+      }
       if (!isCurrentSession(vars.capturedGen)) return;
       toast.push(`Renamed to "${updated.name}".`, "success");
     },

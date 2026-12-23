@@ -11,6 +11,7 @@ import { useToast } from "./components/ui/toast-hooks.js";
 import { DirtyGuardProvider } from "./lib/dirty-guard.js";
 import { useDirtyGuard } from "./lib/dirty-guard-hooks.js";
 import { UserQueryProvider } from "./lib/query-client.js";
+import { deriveClientSearchScope } from "./lib/search-params.js";
 import {
   AccountOverviewPage,
   ChangePasswordPage,
@@ -46,14 +47,32 @@ function safeDecodePathSegment(segment: string): string | null {
 
 function ProtectedWorkspace({ children }: { children: ReactNode }) {
   const { status, account, sessionGeneration } = useAuth();
-  const { location, navigate } = useRouter();
+  const { location, navigate, setActiveSearchScope } = useRouter();
+
+  const currentSearchScope =
+    status === "authenticated" && account
+      ? deriveClientSearchScope(account.user.id, account.session.id)
+      : null;
+
+  useEffect(() => {
+    setActiveSearchScope(currentSearchScope);
+    return () => {
+      setActiveSearchScope(null);
+    };
+  }, [currentSearchScope, setActiveSearchScope]);
 
   useEffect(() => {
     if (status === "unauthenticated") {
-      const returnTo = encodeURIComponent(`${location.pathname}${location.search}`);
-      navigate(`/sign-in?returnTo=${returnTo}`, { replace: true, bypassDirty: true });
+      // Never propagate private Library search/filter query strings into sign-in return URLs.
+      const returnPath = location.pathname === "/app" ? "/app" : location.pathname;
+      const returnTo = encodeURIComponent(returnPath);
+      navigate(`/sign-in?returnTo=${returnTo}`, {
+        replace: true,
+        bypassDirty: true,
+        searchScope: null,
+      });
     }
-  }, [status, location.pathname, location.search, navigate]);
+  }, [status, location.pathname, navigate]);
 
   if (status === "loading") {
     return (

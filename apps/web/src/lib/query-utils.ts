@@ -59,7 +59,9 @@ export function useAuthExpiryRedirect() {
           void queryClient.cancelQueries();
           queryClient.clear();
           clearAccount();
-          const returnTo = encodeURIComponent(`${location.pathname}${location.search}`);
+          // Never propagate private Library search/filter query strings into sign-in return URLs.
+          const returnPath = location.pathname === "/app" ? "/app" : location.pathname;
+          const returnTo = encodeURIComponent(returnPath);
           navigate(`/sign-in?returnTo=${returnTo}`, { replace: true, bypassDirty: true });
           return true;
         }
@@ -71,7 +73,6 @@ export function useAuthExpiryRedirect() {
       handleContextMismatch,
       isCurrentSession,
       location.pathname,
-      location.search,
       navigate,
       queryClient,
     ],

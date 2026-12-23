@@ -594,7 +594,8 @@ it("measures a real resource page with 1000 rows, 5000 associations and 1000 not
   const page = await listResources(measured, a.userId, { limit: 25 });
   expect(page.items).toHaveLength(25);
   expect(page.items.every((i) => i.hasNote && i.note === null && i.tagIds.length === 5)).toBe(true);
-  expect(queries).toHaveLength(4);
+  // BEGIN, set_config, SET LOCAL statement_timeout, SELECT, COMMIT
+  expect(queries).toHaveLength(5);
 });
 
 it("FIX-S5R-02: emits real request logs with zero private-note, dictionary, URL, cookie, or DB-error leaks", async () => {

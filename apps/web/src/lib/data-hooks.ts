@@ -11,21 +11,42 @@ import {
 } from "./organisation-api.js";
 import { queryKeys } from "./query-keys.js";
 import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "./query-utils.js";
+import {
+  EMPTY_LIBRARY_SEARCH_STATE,
+  canonicalSearchCacheKey,
+  type LibrarySearchState,
+} from "./search-params.js";
 import { RESOURCE_PAGE_LIMIT, resourcesApi } from "./resources-api.js";
 
 const MAX_TARGETED_DICTIONARY_LOOKUPS = 20;
 
-export function useResourcesInfinite(userId: string) {
+export function useResourcesInfinite(
+  userId: string,
+  searchState: LibrarySearchState = EMPTY_LIBRARY_SEARCH_STATE,
+  options?: { enabled?: boolean },
+) {
   const { sessionGeneration } = useAuth();
   const handleAuthExpiry = useAuthExpiryRedirect();
+  const cacheKey = canonicalSearchCacheKey(searchState);
   const query = useInfiniteQuery({
-    queryKey: queryKeys.resourceList(userId),
+    queryKey: queryKeys.resourceSearchList(userId, cacheKey),
+    enabled: options?.enabled ?? true,
     initialPageParam: null as string | null,
+    // Bound cache growth across many distinct search/filter combinations.
+    gcTime: 2 * 60_000,
     queryFn: async ({ pageParam, signal }) =>
       unwrapApiResult(
         await resourcesApi.list({
           limit: RESOURCE_PAGE_LIMIT,
           cursor: pageParam,
+          q: searchState.q || undefined,
+          categoryId: searchState.categoryId,
+          tagIds: searchState.tagIds,
+          status: searchState.status,
+          isFavourite: searchState.isFavourite,
+          savedFrom: searchState.savedFrom,
+          savedTo: searchState.savedTo,
+          sort: searchState.sort,
           signal,
           authContext: captureExpectedAuthContext(),
         }),

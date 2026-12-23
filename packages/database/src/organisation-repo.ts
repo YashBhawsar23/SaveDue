@@ -6,7 +6,7 @@ import {
 } from "@saved-resources/shared";
 import type { Pool } from "pg";
 import { withUserTransaction, type TransactionClient } from "./transactions.js";
-import { encodeResourceCursor, type DecodedResourceCursor } from "./cursor.js";
+import { encodeResourceCursor, type DecodedDictionaryCursor } from "./cursor.js";
 
 export class OrganisationError extends Error {
   constructor(
@@ -102,13 +102,15 @@ export async function readDictionary(
   user: string,
   kind: Dictionary,
   limit: number,
-  cursor?: DecodedResourceCursor,
+  cursor?: DecodedDictionaryCursor,
   id?: string,
 ) {
   return withUserTransaction(pool, user, async (tx) => {
+    const cursorCreatedAt = cursor?.createdAt;
+    const cursorId = cursor?.id;
     const { rows } = await tx.query<Entry>(
       `SELECT ${columns} FROM ${tables[kind]} WHERE user_id=$1 AND ($2::uuid IS NULL OR id=$2) AND ($3::timestamptz IS NULL OR (created_at,id)<($3,$4::uuid)) ORDER BY created_at DESC,id DESC LIMIT $5`,
-      [user, id, cursor?.createdAt, cursor?.id, limit + 1],
+      [user, id, cursorCreatedAt, cursorId, limit + 1],
     );
     if (id && !rows.length) missing();
     return {

@@ -563,16 +563,14 @@ describe("Stage 04 core resource management (real PostgreSQL 18.6)", () => {
     ).json<{ items: ResourceDto[] }>();
     expect(listB.items.map((i) => i.id)).toEqual([idB]);
 
-    const listBWithCursorA = (
-      await app.inject({
-        method: "GET",
-        url: `/api/resources?limit=10&cursor=${encodeURIComponent(pageA.nextCursor!)}`,
-        headers: { cookie: userB.cookie },
-      })
-    ).json<{ items: ResourceDto[] }>();
-    expect(
-      listBWithCursorA.items.every((i) => i.id !== idA && i.title !== "Alice private title"),
-    ).toBe(true);
+    const listBWithCursorA = await app.inject({
+      method: "GET",
+      url: `/api/resources?limit=10&cursor=${encodeURIComponent(pageA.nextCursor!)}`,
+      headers: { cookie: userB.cookie },
+    });
+    // Stage 07 binds v2 cursors to the authenticated owner/context fingerprint.
+    expect(listBWithCursorA.statusCode).toBe(400);
+    expect(listBWithCursorA.json<{ error: { code: string } }>().error.code).toBe("INVALID_CURSOR");
 
     // Forged owner / unknown fields rejected with 400 on POST and PATCH.
     expect(
@@ -1551,7 +1549,7 @@ describe("Stage 04 core resource management (real PostgreSQL 18.6)", () => {
         expect(rawLogs).not.toContain(cookieVal);
       }
 
-      // OpenAPI documents all 5 /api/resources routes & readiness requires stage-05.
+      // OpenAPI documents all 5 /api/resources routes & readiness requires stage-07.
       const openapi = (await logApp.inject({ method: "GET", url: "/openapi.json" })).json<{
         paths: Record<string, Record<string, unknown>>;
       }>();
@@ -1562,10 +1560,10 @@ describe("Stage 04 core resource management (real PostgreSQL 18.6)", () => {
         expect.arrayContaining(["get", "patch", "delete"]),
       );
 
-      expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-05" })).toEqual({
+      expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-07" })).toEqual({
         ready: true,
       });
-      expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-03" })).toEqual({
+      expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-05" })).toEqual({
         ready: false,
         reason: "migrations_missing",
       });

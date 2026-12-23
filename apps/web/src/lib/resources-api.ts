@@ -1,4 +1,8 @@
 import { SESSION_CONTEXT_MISMATCH_CODE } from "@saved-resources/shared/constants";
+import {
+  DEFAULT_RESOURCE_SORT,
+  type ResourceSort,
+} from "@saved-resources/shared/search-validation";
 import { validateAndNormalizeResourceUrl } from "@saved-resources/shared/resource-url";
 import { requestJson, type ApiResult, type CapturedAuthContext } from "../api.js";
 import { isBulkResourceResponse, isResourceDetail, isResourceListPage } from "./response-guards.js";
@@ -175,9 +179,21 @@ function contextOpts(ctx?: CapturedAuthContext | null) {
   };
 }
 
+export interface ResourceSearchParams {
+  q?: string | undefined;
+  categoryId?: string | null | undefined;
+  tagIds?: string[] | undefined;
+  status?: ResourceStatus | null | undefined;
+  isFavourite?: boolean | null | undefined;
+  processingStatus?: "manual" | null | undefined;
+  savedFrom?: string | null | undefined;
+  savedTo?: string | null | undefined;
+  sort?: ResourceSort | undefined;
+}
+
 export const resourcesApi = {
   list(
-    params: {
+    params: ResourceSearchParams & {
       limit?: number;
       cursor?: string | null;
       signal?: AbortSignal;
@@ -186,6 +202,19 @@ export const resourcesApi = {
   ) {
     const qs = new URLSearchParams();
     qs.set("limit", String(params.limit ?? RESOURCE_PAGE_LIMIT));
+    if (params.q && params.q.trim().length > 0) qs.set("q", params.q.trim());
+    if (params.categoryId) qs.set("categoryId", params.categoryId);
+    if (params.tagIds && params.tagIds.length > 0) {
+      qs.set("tagIds", [...params.tagIds].sort().join(","));
+    }
+    if (params.status) qs.set("status", params.status);
+    if (params.isFavourite !== undefined && params.isFavourite !== null) {
+      qs.set("isFavourite", String(params.isFavourite));
+    }
+    if (params.processingStatus) qs.set("processingStatus", params.processingStatus);
+    if (params.savedFrom) qs.set("savedFrom", params.savedFrom);
+    if (params.savedTo) qs.set("savedTo", params.savedTo);
+    if (params.sort && params.sort !== DEFAULT_RESOURCE_SORT) qs.set("sort", params.sort);
     if (params.cursor) qs.set("cursor", params.cursor);
     return requestJson<ResourceListPage>(`/api/resources?${qs.toString()}`, {
       method: "GET",

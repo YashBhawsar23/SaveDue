@@ -2,7 +2,7 @@ import {
   bulkResources,
   changeDictionary,
   readDictionary,
-  decodeResourceCursor,
+  decodeDictionaryCursor,
   OrganisationError,
 } from "@saved-resources/database";
 import {
@@ -104,7 +104,7 @@ export function registerOrganisationRoutes(
         },
       },
       async (r, p) => {
-        const cursor = r.query.cursor ? decodeResourceCursor(r.query.cursor) : undefined;
+        const cursor = r.query.cursor ? decodeDictionaryCursor(r.query.cursor) : undefined;
         if (cursor === null) throw new OrganisationError(400, "INVALID_CURSOR");
         const page = await readDictionary(pool, r.authContext!.userId, kind, r.query.limit, cursor);
         return p.code(200).send({ ...page, items: page.items.map(entry) });
