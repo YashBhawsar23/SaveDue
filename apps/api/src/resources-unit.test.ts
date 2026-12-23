@@ -9,6 +9,8 @@ describe("resource pagination cursor codec", () => {
     const createdAt = new Date("2026-12-22T05:30:45.123Z");
     const encoded = encodeResourceCursor({ createdAt, id });
     expect(decodeResourceCursor(encoded)).toEqual({
+      version: 1,
+      sort: "newest",
       createdAt,
       id: id.toLowerCase(),
     });

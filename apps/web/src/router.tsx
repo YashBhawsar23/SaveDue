@@ -11,29 +11,47 @@ import {
 import { useDirtyGuard } from "./lib/dirty-guard-hooks.js";
 import { RouterContext, useRouter, type RouterLocation } from "./router-hooks.js";
 
-function readLocation(): RouterLocation {
-  return {
-    pathname: window.location.pathname || "/",
-    search: window.location.search || "",
-  };
+interface HistoryStatePayload {
+  __srIdx?: unknown;
+  __srScope?: unknown;
 }
 
 function readHistoryIndex(): number | null {
-  const state = window.history.state as { __srIdx?: unknown } | null;
+  const state = window.history.state as HistoryStatePayload | null;
   return typeof state?.__srIdx === "number" && Number.isInteger(state.__srIdx)
     ? state.__srIdx
     : null;
 }
 
-function withHistoryIndex(idx: number): { __srIdx: number } {
-  return { __srIdx: idx };
+function readHistoryScope(): string | null {
+  const state = window.history.state as HistoryStatePayload | null;
+  return typeof state?.__srScope === "string" && state.__srScope.length > 0
+    ? state.__srScope
+    : null;
+}
+
+function readLocation(): RouterLocation {
+  return {
+    pathname: window.location.pathname || "/",
+    search: window.location.search || "",
+    historyScope: readHistoryScope(),
+  };
+}
+
+function buildHistoryState(
+  idx: number,
+  scope: string | null,
+): { __srIdx: number; __srScope?: string } {
+  return scope ? { __srIdx: idx, __srScope: scope } : { __srIdx: idx };
 }
 
 interface PendingPopState {
   fromIdx: number;
+  fromScope: string | null;
   toIdx: number | null;
   deltaToTarget: number | null;
   targetUrl: string;
+  targetScope: string | null;
 }
 
 export function RouterProvider({ children }: { children: ReactNode }) {
@@ -41,17 +59,24 @@ export function RouterProvider({ children }: { children: ReactNode }) {
   const { confirmNavigation, setDirty, isDirty, clearPending } = useDirtyGuard();
   const currentIdxRef = useRef<number>(readHistoryIndex() ?? 0);
   const currentPathRef = useRef<string>(`${location.pathname}${location.search}`);
+  const currentScopeRef = useRef<string | null>(location.historyScope);
   const internalNavKindRef = useRef<"revert" | "commit" | null>(null);
   const pendingPopRef = useRef<PendingPopState | null>(null);
+  const activeSearchScopeRef = useRef<string | null>(null);
+
+  const setActiveSearchScope = useCallback((scope: string | null) => {
+    activeSearchScopeRef.current = scope;
+  }, []);
 
   // Stamp the initial history entry with a numeric index if missing so Back/Forward
   // dirty-navigation cancellation restores cleanly without duplicate entries.
+  // Preserve any existing client-only `__srScope` marker across page refresh.
   useEffect(() => {
     if (readHistoryIndex() === null) {
       // Read live window.location so child mount effects (e.g. token scrubbing on
       // /reset-password) are never overwritten by an initial closure snapshot.
       window.history.replaceState(
-        withHistoryIndex(0),
+        buildHistoryState(0, readHistoryScope()),
         "",
         `${window.location.pathname}${window.location.search}${window.location.hash}`,
       );
@@ -62,7 +87,8 @@ export function RouterProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     currentPathRef.current = `${location.pathname}${location.search}`;
-  }, [location.pathname, location.search]);
+    currentScopeRef.current = location.historyScope;
+  }, [location.pathname, location.search, location.historyScope]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -109,7 +135,11 @@ export function RouterProvider({ children }: { children: ReactNode }) {
             window.history.go(correction);
           }
         } else if (targetIdx === null) {
-          window.history.replaceState(withHistoryIndex(anchorIdx), "", currentPathRef.current);
+          window.history.replaceState(
+            buildHistoryState(anchorIdx, pendingPopRef.current.fromScope),
+            "",
+            currentPathRef.current,
+          );
         }
         return;
       }
@@ -123,26 +153,39 @@ export function RouterProvider({ children }: { children: ReactNode }) {
       }
 
       const prevIdx = currentIdxRef.current;
+      const fromScope = currentScopeRef.current;
+      const targetScope = targetLoc.historyScope;
       const safeTo = sanitizeReturnPath(targetUrl, "/");
 
       // Missing or unexpected history index: avoid unsafe history.go() loops and
-      // never create duplicate entries; fall back cleanly on confirm.
+      // never create duplicate entries; preserve original dirty and target scopes
+      // so foreign or unassociated search URLs are never restamped with the active session.
       if (targetIdx === null || targetIdx === prevIdx) {
         const pending: PendingPopState = {
           fromIdx: prevIdx,
+          fromScope,
           toIdx: targetIdx,
           deltaToTarget: null,
           targetUrl: safeTo,
+          targetScope,
         };
         pendingPopRef.current = pending;
-        window.history.replaceState(withHistoryIndex(prevIdx), "", currentPathRef.current);
+        window.history.replaceState(
+          buildHistoryState(prevIdx, fromScope),
+          "",
+          currentPathRef.current,
+        );
         confirmNavigation(
           () => {
             const active = pendingPopRef.current;
             pendingPopRef.current = null;
             if (!active) return;
             setDirty(false);
-            window.history.replaceState(withHistoryIndex(active.fromIdx), "", active.targetUrl);
+            window.history.replaceState(
+              buildHistoryState(active.fromIdx, active.targetScope),
+              "",
+              active.targetUrl,
+            );
             currentIdxRef.current = active.fromIdx;
             setLocation(readLocation());
           },
@@ -164,9 +207,11 @@ export function RouterProvider({ children }: { children: ReactNode }) {
 
       pendingPopRef.current = {
         fromIdx: prevIdx,
+        fromScope,
         toIdx: targetIdx,
         deltaToTarget,
         targetUrl: safeTo,
+        targetScope,
       };
 
       // Immediately revert to the dirty entry so the original target entry remains
@@ -184,7 +229,11 @@ export function RouterProvider({ children }: { children: ReactNode }) {
             internalNavKindRef.current = "commit";
             window.history.go(active.deltaToTarget);
           } else {
-            window.history.replaceState(withHistoryIndex(active.fromIdx), "", active.targetUrl);
+            window.history.replaceState(
+              buildHistoryState(active.fromIdx, active.targetScope),
+              "",
+              active.targetUrl,
+            );
             currentIdxRef.current = active.fromIdx;
             setLocation(readLocation());
           }
@@ -214,16 +263,25 @@ export function RouterProvider({ children }: { children: ReactNode }) {
   }, [location.pathname]);
 
   const navigate = useCallback(
-    (to: string, options?: { replace?: boolean; bypassDirty?: boolean }) => {
+    (
+      to: string,
+      options?: { replace?: boolean; bypassDirty?: boolean; searchScope?: string | null },
+    ) => {
       const safeTo = sanitizeReturnPath(to, "/");
+      const scope =
+        options?.searchScope !== undefined
+          ? options.searchScope
+          : safeTo.startsWith("/app")
+            ? activeSearchScopeRef.current
+            : null;
       const perform = () => {
         pendingPopRef.current = null;
         internalNavKindRef.current = null;
         if (options?.replace) {
-          window.history.replaceState(withHistoryIndex(currentIdxRef.current), "", safeTo);
+          window.history.replaceState(buildHistoryState(currentIdxRef.current, scope), "", safeTo);
         } else {
           const nextIdx = currentIdxRef.current + 1;
-          window.history.pushState(withHistoryIndex(nextIdx), "", safeTo);
+          window.history.pushState(buildHistoryState(nextIdx, scope), "", safeTo);
           currentIdxRef.current = nextIdx;
         }
         setLocation(readLocation());
@@ -247,7 +305,11 @@ export function RouterProvider({ children }: { children: ReactNode }) {
     [clearPending, confirmNavigation],
   );
 
-  return <RouterContext.Provider value={{ location, navigate }}>{children}</RouterContext.Provider>;
+  return (
+    <RouterContext.Provider value={{ location, navigate, setActiveSearchScope }}>
+      {children}
+    </RouterContext.Provider>
+  );
 }
 
 interface LinkProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> {

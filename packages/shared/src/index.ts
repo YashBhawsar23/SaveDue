@@ -11,6 +11,7 @@ export {
 export * from "./auth-validation.js";
 export * from "./auth.js";
 export * from "./resource-url.js";
+export * from "./search-validation.js";
 export * from "./resources.js";
 
 export const healthResponseSchema = z.object({

@@ -1,5 +1,15 @@
-import { encodeResourceCursor, type DecodedResourceCursor } from "./cursor.js";
+import {
+  computeSearchContextFingerprint,
+  encodeResourceCursor,
+  type DecodedResourceCursor,
+} from "./cursor.js";
 export * from "./cursor.js";
+import {
+  escapeLikeLiteral,
+  hasSearchableLexeme,
+  isUrlLikeSearchTerm,
+  type ResourceSort,
+} from "@saved-resources/shared/search-validation";
 import {
   checkReferences,
   lockOwner,
@@ -222,55 +232,288 @@ export async function getResourceById(
 
 export interface ListResourcesInput {
   limit: number;
+  sort?: ResourceSort;
+  fingerprint?: string;
+  /** Pre-normalised unique search terms (from `normalizeSearchQuery`). */
+  searchTerms?: string[];
+  /** False when search input contains only punctuation/whitespace (yields empty result safely). */
+  hasSearchableLexemes?: boolean;
+  /** Owned category UUID, `"uncategorised"`, or undefined for all categories. */
+  categoryId?: string;
+  /** Canonical sorted deduplicated tag UUIDs (AND semantics). */
+  tagIds?: string[];
+  status?: ResourceLifecycleStatus;
+  isFavourite?: boolean;
+  processingStatus?: ResourceProcessingLifecycleStatus;
+  /** Inclusive UTC instant for local-midnight `savedFrom`. */
+  savedFromUtc?: Date;
+  /** Exclusive UTC instant for next-day local-midnight `savedTo`. */
+  savedToUtc?: Date;
   cursor?: DecodedResourceCursor;
 }
 
-export interface ListResourcesResult {
-  items: ResourceRecord[];
-  nextCursor: string | null;
-}
+export type ListResourcesResult =
+  | {
+      ok: true;
+      items: ResourceRecord[];
+      nextCursor: string | null;
+    }
+  | {
+      ok: false;
+      reason: "invalid_cursor";
+    };
+
+// Fixed internal allowlist of SQL sort expressions (never interpolated from user input).
+const TITLE_SORT_EXPR = `lower(COALESCE(NULLIF(btrim(resources.user_title), ''), resources.normalised_url)) COLLATE "C"`;
+
+const SORT_ORDER_BY: Record<ResourceSort, string> = {
+  newest: "resources.created_at DESC, resources.id DESC",
+  oldest: "resources.created_at ASC, resources.id ASC",
+  updated: "resources.updated_at DESC, resources.id DESC",
+  "title-asc": `${TITLE_SORT_EXPR} ASC, resources.id ASC`,
+  "title-desc": `${TITLE_SORT_EXPR} DESC, resources.id DESC`,
+};
+
+const SEARCH_DOC_EXPR = `(
+  setweight(to_tsvector('simple', COALESCE(resources.user_title, '')), 'A') ||
+  setweight(to_tsvector('simple', COALESCE(resources.user_description, '')), 'B') ||
+  setweight(to_tsvector('simple', resources.original_url || ' ' || resources.normalised_url), 'C') ||
+  setweight(to_tsvector('simple', COALESCE((
+    SELECT string_agg(t.name, ' ')
+    FROM app.resource_tags rt
+    JOIN app.tags t ON t.user_id = rt.user_id AND t.id = rt.tag_id
+    WHERE rt.user_id = resources.user_id AND rt.resource_id = resources.id
+  ), '')), 'B') ||
+  setweight(to_tsvector('simple', COALESCE((
+    SELECT n.body
+    FROM app.personal_notes n
+    WHERE n.user_id = resources.user_id AND n.resource_id = resources.id
+  ), '')), 'C')
+)`;
+
+const SEARCH_STATEMENT_TIMEOUT_MS = 3000;
 
 /**
- * Lists owned resources using bounded, deterministic keyset pagination
- * (`created_at DESC, id DESC`). Never runs an unconditional `COUNT(*)`.
+ * Lists owned resources with Stage 07 server-side full-text search, multi-facet
+ * filtering, deterministic allowlisted sorting, and keyset pagination.
+ *
+ * Security & performance guarantees:
+ * - Always executes inside `withUserTransaction` (RLS + explicit `user_id = $1`).
+ * - Every related-table subquery (`resource_tags`, `tags`, `personal_notes`)
+ *   includes explicit owner predicates.
+ * - All user values are strictly parameterised; `ORDER BY` comes from a fixed allowlist.
+ * - Bounded transaction-local `statement_timeout` prevents runaway queries.
+ * - Private note bodies and search vectors are NEVER returned in list summaries.
+ * - Never executes an unconditional `COUNT(*)`.
  */
 export async function listResources(
   pool: Pool,
   userId: string,
   input: ListResourcesInput,
 ): Promise<ListResourcesResult> {
+  const sort: ResourceSort = input.sort ?? "newest";
+  const hasSearch = input.searchTerms !== undefined && input.searchTerms.length > 0;
+
+  // Punctuation-only search input produces no searchable lexemes: return empty safely
+  // rather than accidentally matching every resource.
+  if (input.hasSearchableLexemes === false && input.searchTerms !== undefined) {
+    return { ok: true, items: [], nextCursor: null };
+  }
+
   const fetchLimit = input.limit + 1;
+
   return withUserTransaction(pool, userId, async (tx) => {
-    const res = input.cursor
-      ? await tx.query<RawResourceRow>(
-          `SELECT ${SUMMARY}
-           FROM app.resources
-           WHERE user_id = $1
-             AND (created_at, id) < ($2::timestamptz(3), $3::uuid)
-           ORDER BY created_at DESC, id DESC
-           LIMIT $4`,
-          [userId, input.cursor.createdAt.toISOString(), input.cursor.id, fetchLimit],
-        )
-      : await tx.query<RawResourceRow>(
-          `SELECT ${SUMMARY}
-           FROM app.resources
-           WHERE user_id = $1
-           ORDER BY created_at DESC, id DESC
-           LIMIT $2`,
-          [userId, fetchLimit],
+    await tx.query(`SET LOCAL statement_timeout = ${SEARCH_STATEMENT_TIMEOUT_MS}`);
+
+    const params: unknown[] = [userId];
+    const push = (value: unknown): string => {
+      params.push(value);
+      return `$${params.length}`;
+    };
+
+    const where: string[] = ["resources.user_id = $1"];
+
+    // 1. Category filter (`uncategorised` or specific UUID; foreign/unknown UUID yields 0 rows).
+    if (input.categoryId === "uncategorised") {
+      where.push("resources.category_id IS NULL");
+    } else if (input.categoryId !== undefined) {
+      where.push(`resources.category_id = ${push(input.categoryId)}::uuid`);
+    }
+
+    // 2. Multi-tag AND filter (every requested tag must be assigned to the resource for this owner).
+    if (input.tagIds && input.tagIds.length > 0) {
+      for (const tagId of input.tagIds) {
+        const tagParam = push(tagId);
+        where.push(
+          `EXISTS (
+            SELECT 1 FROM app.resource_tags rt
+            WHERE rt.user_id = resources.user_id
+              AND rt.resource_id = resources.id
+              AND rt.tag_id = ${tagParam}::uuid
+          )`,
         );
+      }
+    }
+
+    // 3. Scalar attribute filters.
+    if (input.status !== undefined) {
+      where.push(`resources.status = ${push(input.status)}`);
+    }
+    if (input.isFavourite !== undefined) {
+      where.push(`resources.is_favourite = ${push(input.isFavourite)}::boolean`);
+    }
+    if (input.processingStatus !== undefined) {
+      where.push(`resources.processing_status = ${push(input.processingStatus)}`);
+    }
+
+    // 4. Saved-date range (inclusive start, exclusive next-day end).
+    if (input.savedFromUtc !== undefined) {
+      where.push(
+        `resources.created_at >= ${push(input.savedFromUtc.toISOString())}::timestamptz(3)`,
+      );
+    }
+    if (input.savedToUtc !== undefined) {
+      where.push(`resources.created_at < ${push(input.savedToUtc.toISOString())}::timestamptz(3)`);
+    }
+
+    // 5. Cross-field full-text search (explicit 'simple' config) + bounded escaped URL fallback.
+    // Standalone pure-punctuation tokens alongside searchable words are skipped for lexical
+    // matching so queries like "OWASP ! security" still match valid sibling terms.
+    // Pure-lexical terms are combined into ONE `plainto_tsquery('simple', $joined)` so
+    // PostgreSQL evaluates `SEARCH_DOC_EXPR` once per row even on max 20-term queries (avoiding
+    // 20x duplicate subplan evaluation when LATERAL subqueries are inlined).
+    // Literal URL-like terms still support escaped ILIKE substring fallback.
+    let fromClause = "FROM app.resources";
+    if (hasSearch) {
+      const terms = input.searchTerms!;
+      const lexicalTerms: string[] = [];
+      const urlFallbackClauses: string[] = [];
+      for (const term of terms) {
+        if (!hasSearchableLexeme(term)) {
+          // Pure punctuation token (e.g. "!", "-", "...") alongside searchable words: skip so
+          // it does not produce an empty tsquery that zeroes out valid sibling word matches.
+          // Pure-punctuation-only queries are already short-circuited above.
+          continue;
+        }
+        if (isUrlLikeSearchTerm(term)) {
+          const termParam = push(term);
+          const likeParam = push(`%${escapeLikeLiteral(term)}%`);
+          urlFallbackClauses.push(
+            `(
+              (numnode(plainto_tsquery('simple', ${termParam})) > 0 AND search_doc.doc @@ plainto_tsquery('simple', ${termParam}))
+              OR resources.original_url ILIKE ${likeParam} ESCAPE '\\'
+              OR resources.normalised_url ILIKE ${likeParam} ESCAPE '\\'
+            )`,
+          );
+        } else {
+          lexicalTerms.push(term);
+        }
+      }
+      const docParamClauses: string[] = [];
+      if (lexicalTerms.length > 0) {
+        const combinedParam = push(lexicalTerms.join(" "));
+        docParamClauses.push(
+          `(numnode(plainto_tsquery('simple', ${combinedParam})) > 0 AND search_doc.doc @@ plainto_tsquery('simple', ${combinedParam}))`,
+        );
+      }
+      docParamClauses.push(...urlFallbackClauses);
+      if (docParamClauses.length > 0) {
+        fromClause = `FROM app.resources\n       CROSS JOIN LATERAL (SELECT ${SEARCH_DOC_EXPR} AS doc) AS search_doc`;
+        where.push(`(${docParamClauses.join(" AND ")})`);
+      }
+    }
+
+    // 6. Deterministic keyset cursor predicate.
+    if (input.cursor) {
+      if (input.cursor.sort === "newest") {
+        const cParam = push(input.cursor.createdAt.toISOString());
+        const iParam = push(input.cursor.id);
+        where.push(
+          `(resources.created_at, resources.id) < (${cParam}::timestamptz(3), ${iParam}::uuid)`,
+        );
+      } else if (input.cursor.sort === "oldest") {
+        const cParam = push(input.cursor.createdAt.toISOString());
+        const iParam = push(input.cursor.id);
+        where.push(
+          `(resources.created_at, resources.id) > (${cParam}::timestamptz(3), ${iParam}::uuid)`,
+        );
+      } else if (input.cursor.sort === "updated") {
+        const uParam = push(input.cursor.updatedAt.toISOString());
+        const iParam = push(input.cursor.id);
+        where.push(
+          `(resources.updated_at, resources.id) < (${uParam}::timestamptz(3), ${iParam}::uuid)`,
+        );
+      } else {
+        // Owner-scoped server-resolved anchor for lossless title sorting (zero raw title/URL in cursor).
+        const anchorRes = await tx.query<{ sort_key: string; id: string }>(
+          `SELECT ${TITLE_SORT_EXPR} AS sort_key, resources.id
+           FROM app.resources
+           WHERE resources.user_id = $1 AND resources.id = $2::uuid`,
+          [userId, input.cursor.id],
+        );
+        const anchor = anchorRes.rows[0];
+        if (!anchor) {
+          return { ok: false, reason: "invalid_cursor" };
+        }
+        const keyParam = push(anchor.sort_key);
+        const idParam = push(anchor.id);
+        const op = input.cursor.sort === "title-asc" ? ">" : "<";
+        where.push(
+          `(${TITLE_SORT_EXPR}, resources.id) ${op} (${keyParam} COLLATE "C", ${idParam}::uuid)`,
+        );
+      }
+    }
+
+    const limitParam = push(fetchLimit);
+    const orderBy = SORT_ORDER_BY[sort];
+    const res = await tx.query<RawResourceRow>(
+      `SELECT ${SUMMARY}
+       ${fromClause}
+       WHERE ${where.join("\n         AND ")}
+       ORDER BY ${orderBy}
+       LIMIT ${limitParam}`,
+      params,
+    );
 
     const hasMore = res.rows.length > input.limit;
     const pageRows = hasMore ? res.rows.slice(0, input.limit) : res.rows;
     const items = pageRows.map(mapRow);
     const last = hasMore ? items[items.length - 1] : undefined;
 
-    return {
-      items,
-      nextCursor: last ? encodeResourceCursor({ createdAt: last.createdAt, id: last.id }) : null,
-    };
+    let nextCursor: string | null = null;
+    if (last) {
+      if (input.fingerprint) {
+        if (sort === "newest" || sort === "oldest") {
+          nextCursor = encodeResourceCursor({
+            sort,
+            fingerprint: input.fingerprint,
+            createdAt: last.createdAt,
+            id: last.id,
+          });
+        } else if (sort === "updated") {
+          nextCursor = encodeResourceCursor({
+            sort,
+            fingerprint: input.fingerprint,
+            updatedAt: last.updatedAt,
+            id: last.id,
+          });
+        } else {
+          nextCursor = encodeResourceCursor({
+            sort,
+            fingerprint: input.fingerprint,
+            id: last.id,
+          });
+        }
+      } else {
+        nextCursor = encodeResourceCursor({ createdAt: last.createdAt, id: last.id });
+      }
+    }
+
+    return { ok: true, items, nextCursor };
   });
 }
+
+export { computeSearchContextFingerprint };
 
 export interface UpdateResourceInput extends OrganisationInput {
   expectedVersion: number;

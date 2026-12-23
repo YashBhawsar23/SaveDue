@@ -67,7 +67,9 @@ export {
   type RateLimitRule,
 } from "./rate-limit.js";
 export {
+  computeSearchContextFingerprint,
   createResource,
+  decodeDictionaryCursor,
   decodeResourceCursor,
   deleteResource,
   encodeResourceCursor,
@@ -76,12 +78,15 @@ export {
   updateResource,
   type CreateResourceInput,
   type CreateResourceResult,
+  type DecodedDictionaryCursor,
   type DecodedResourceCursor,
+  type EncodeResourceCursorInput,
   type ListResourcesInput,
   type ListResourcesResult,
   type ResourceLifecycleStatus,
   type ResourceProcessingLifecycleStatus,
   type ResourceRecord,
+  type SearchContextFingerprintInput,
   type UpdateResourceInput,
   type UpdateResourceResult,
 } from "./resources-repo.js";

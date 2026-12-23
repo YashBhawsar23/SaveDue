@@ -1,6 +1,6 @@
 import { MAX_BULK_RESOURCES } from "@saved-resources/shared/organisation-validation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, useEffect } from "react";
 import { CategorySelect, TagSelector } from "../components/resources/ResourceFormFields.js";
 import { Alert } from "../components/ui/Alert.js";
 import { Badge } from "../components/ui/Badge.js";
@@ -49,14 +49,24 @@ import {
   type ResourceStatus,
   type ResourceSummary,
 } from "../lib/resources-api.js";
+import { SearchFilterBar } from "../components/resources/SearchFilterBar.js";
+import { useRouter } from "../router-hooks.js";
+import {
+  EMPTY_LIBRARY_SEARCH_STATE,
+  canonicalSearchCacheKey,
+  deriveClientSearchScope,
+  hasActiveSearchOrFilters,
+  parseLibrarySearchState,
+  serializeLibrarySearchState,
+  type LibrarySearchState,
+} from "../lib/search-params.js";
 import { Link } from "../router.js";
-
-type LoadedViewFilter = "all" | "active" | "favourites" | "archived";
 
 type BulkDialogMode = "set-category" | "add-tags" | "remove-tags" | "delete" | null;
 
 export function LibraryPage() {
   const { account, sessionGeneration, isCurrentSession } = useAuth();
+  const { location, navigate } = useRouter();
   const userId = account?.user.id ?? "";
   const sessionId = account?.session.id ?? "";
   const userTimezone = account?.preferences.timezone;
@@ -66,12 +76,43 @@ export function LibraryPage() {
   const handleAuthExpiry = useAuthExpiryRedirect();
   const toast = useToast();
 
-  const resourcesQuery = useResourcesInfinite(userId);
+  // Client-only session history scope guard: prevents restoring a previous
+  // session's (or unassociated deep link's) search/filter query parameters
+  // into the current authenticated user's interface or outgoing API requests.
+  const currentSearchScope = useMemo(
+    () => (userId && sessionId ? deriveClientSearchScope(userId, sessionId) : null),
+    [userId, sessionId],
+  );
+  const isForeignSearchUrl =
+    location.pathname === "/app" &&
+    location.search.length > 0 &&
+    currentSearchScope !== null &&
+    location.historyScope !== currentSearchScope;
+
+  // Committed search, filter, and sort state derived directly from the URL query string
+  // ONLY when bound to the current authenticated session history scope.
+  const searchState = useMemo(
+    () =>
+      isForeignSearchUrl ? EMPTY_LIBRARY_SEARCH_STATE : parseLibrarySearchState(location.search),
+    [isForeignSearchUrl, location.search],
+  );
+  const searchKey = useMemo(() => canonicalSearchCacheKey(searchState), [searchState]);
+  const anyActiveFilter = hasActiveSearchOrFilters(searchState);
+
+  useEffect(() => {
+    if (isForeignSearchUrl && currentSearchScope) {
+      navigate("/app", { replace: true, bypassDirty: true, searchScope: currentSearchScope });
+    }
+  }, [isForeignSearchUrl, currentSearchScope, navigate]);
+
+  const resourcesQuery = useResourcesInfinite(userId, searchState, {
+    enabled: !isForeignSearchUrl,
+  });
   const categoriesQuery = useCategoriesInfinite(userId);
   const tagsQuery = useTagsInfinite(userId);
 
-  const [viewFilter, setViewFilter] = useState<LoadedViewFilter>("all");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [prevSearchKey, setPrevSearchKey] = useState(searchKey);
   const [actionError, setActionError] = useState<string | null>(null);
   const [bulkSummary, setBulkSummary] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ResourceSummary | null>(null);
@@ -84,6 +125,30 @@ export function LibraryPage() {
   const [rowBusyId, setRowBusyId] = useState<string | null>(null);
   const bulkInFlightRef = useRef(false);
 
+  // Clear selection and open bulk snapshots immediately when search/filter/sort context changes
+  // so a hidden resource from a previous result set can never be targeted by bulk actions.
+  if (searchKey !== prevSearchKey) {
+    setPrevSearchKey(searchKey);
+    setSelectedIds([]);
+    setBulkDialog(null);
+    setBulkSnapshotItems([]);
+    setBulkSummary(null);
+  }
+
+  const commitSearchState = (next: LibrarySearchState, options?: { replace?: boolean }) => {
+    const qs = serializeLibrarySearchState(next);
+    const target = `/app${qs}`;
+    if (options?.replace) {
+      navigate(target, {
+        replace: true,
+        bypassDirty: true,
+        searchScope: currentSearchScope,
+      });
+    } else {
+      navigate(target, { searchScope: currentSearchScope });
+    }
+  };
+
   const loadedItems = resourcesQuery.items;
   const loadedById = useMemo(
     () => new Map(loadedItems.map((item) => [item.id, item])),
@@ -95,18 +160,8 @@ export function LibraryPage() {
     [selectedIds, loadedById],
   );
 
-  const visibleItems = useMemo(() => {
-    switch (viewFilter) {
-      case "active":
-        return loadedItems.filter((item) => !isResourceArchived(item));
-      case "favourites":
-        return loadedItems.filter((item) => item.isFavourite);
-      case "archived":
-        return loadedItems.filter((item) => isResourceArchived(item));
-      default:
-        return loadedItems;
-    }
-  }, [loadedItems, viewFilter]);
+  // Server-side filtering now determines the returned items directly.
+  const visibleItems = loadedItems;
 
   const toggleMutation = useMutation({
     mutationFn: async (input: {
@@ -335,18 +390,28 @@ export function LibraryPage() {
   };
 
   const loadedCountLabel = resourcesQuery.hasNextPage
-    ? `${loadedItems.length} loaded (more available)`
-    : `${loadedItems.length} ${loadedItems.length === 1 ? "link" : "links"}`;
+    ? `${loadedItems.length} shown (more available)`
+    : `${loadedItems.length} ${loadedItems.length === 1 ? "link" : "links"} shown`;
+
+  const isInvalidCursorError =
+    resourcesQuery.error instanceof ApiRequestError &&
+    resourcesQuery.error.errorCode === "INVALID_CURSOR";
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold tracking-tight text-ink sm:text-3xl">Library</h1>
-          <p className="mt-1 text-sm text-ink-secondary">
+          <p className="mt-1 text-sm text-ink-secondary" aria-live="polite">
             {resourcesQuery.isLoading
               ? "Loading your saved links..."
-              : `Your private collection · ${loadedCountLabel}`}
+              : resourcesQuery.isError
+                ? "Could not load results"
+                : `Your private collection · ${loadedCountLabel}${
+                    resourcesQuery.isFetching && !resourcesQuery.isFetchingNextPage
+                      ? " · Updating…"
+                      : ""
+                  }`}
           </p>
         </div>
         {/* Mobile header already renders a compact Save link CTA */}
@@ -370,51 +435,31 @@ export function LibraryPage() {
         </Alert>
       ) : null}
 
-      {loadedItems.length > 0 ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-          <div
-            className="flex flex-wrap items-center gap-1.5"
-            role="group"
-            aria-label="Filter loaded links"
+      <SearchFilterBar
+        key={currentSearchScope ?? "anon"}
+        searchState={searchState}
+        onCommit={commitSearchState}
+        categories={categoriesQuery.items}
+        categoriesHasNextPage={categoriesQuery.hasNextPage}
+        categoriesFetchingNext={categoriesQuery.isFetchingNextPage}
+        onLoadMoreCategories={() => void categoriesQuery.fetchNextPage()}
+        tags={tagsQuery.items}
+        tagsHasNextPage={tagsQuery.hasNextPage}
+        tagsFetchingNext={tagsQuery.isFetchingNextPage}
+        onLoadMoreTags={() => void tagsQuery.fetchNextPage()}
+        timezone={userTimezone ?? "UTC"}
+        disabled={bulkMutation.isPending}
+      />
+
+      {visibleItems.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-end gap-3 text-xs text-ink-muted">
+          <button
+            type="button"
+            onClick={selectAllVisible}
+            className="font-medium text-accent underline underline-offset-2 hover:text-accent-hover"
           >
-            {(
-              [
-                ["all", "All"],
-                ["active", "Active"],
-                ["favourites", "Favourites"],
-                ["archived", "Archived"],
-              ] as const
-            ).map(([key, label]) => {
-              const active = viewFilter === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setViewFilter(key)}
-                  className={`rounded-full px-3 py-1.5 text-xs font-medium transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-                    active
-                      ? "bg-accent text-accent-ink"
-                      : "border border-border bg-surface text-ink-secondary hover:bg-surface-subtle hover:text-ink"
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex flex-wrap items-center gap-3 text-xs text-ink-muted">
-            {resourcesQuery.hasNextPage ? <span>Filters apply to loaded links only</span> : null}
-            {visibleItems.length > 0 ? (
-              <button
-                type="button"
-                onClick={selectAllVisible}
-                className="font-medium text-accent underline underline-offset-2 hover:text-accent-hover"
-              >
-                Select loaded ({Math.min(visibleItems.length, MAX_BULK_RESOURCES)})
-              </button>
-            ) : null}
-          </div>
+            Select loaded ({Math.min(visibleItems.length, MAX_BULK_RESOURCES)})
+          </button>
         </div>
       ) : null}
 
@@ -487,16 +532,40 @@ export function LibraryPage() {
 
       {resourcesQuery.isLoading ? (
         <ResourceListSkeleton count={4} />
-      ) : resourcesQuery.isError ? (
-        <Alert tone="error" title="Could not load your library">
+      ) : resourcesQuery.isError && loadedItems.length === 0 ? (
+        <Alert
+          tone="error"
+          title={isInvalidCursorError ? "Results need to reload" : "Could not load your library"}
+        >
           <p>{describeQueryError(resourcesQuery.error, "Unable to load your saved links.")}</p>
-          <div className="mt-3">
-            <Button variant="secondary" size="sm" onClick={() => void resourcesQuery.refetch()}>
-              Retry
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                if (isInvalidCursorError) {
+                  void queryClient.resetQueries({
+                    queryKey: queryKeys.resourceSearchList(userId, searchKey),
+                  });
+                } else {
+                  void resourcesQuery.refetch();
+                }
+              }}
+            >
+              {isInvalidCursorError ? "Reload first page" : "Retry"}
             </Button>
+            {anyActiveFilter ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => commitSearchState(EMPTY_LIBRARY_SEARCH_STATE)}
+              >
+                Clear search and filters
+              </Button>
+            ) : null}
           </div>
         </Alert>
-      ) : loadedItems.length === 0 ? (
+      ) : loadedItems.length === 0 && !anyActiveFilter ? (
         <EmptyState
           icon={<IconBookmark className="h-5 w-5" />}
           title="Your library is empty"
@@ -508,30 +577,18 @@ export function LibraryPage() {
             </Link>
           }
         />
-      ) : visibleItems.length === 0 ? (
+      ) : loadedItems.length === 0 ? (
         <EmptyState
           icon={<IconBookmark className="h-5 w-5" />}
-          title="No loaded links match this view"
-          description={
-            resourcesQuery.hasNextPage
-              ? "Try switching back to All or load more links to see older items."
-              : "Try switching back to All to view your saved links."
-          }
+          title="No links match your search or filters"
+          description="Try broadening your search terms or clearing active filters to see more of your saved links."
           action={
-            <>
-              <Button variant="secondary" onClick={() => setViewFilter("all")}>
-                Show all loaded
-              </Button>
-              {resourcesQuery.hasNextPage ? (
-                <Button
-                  variant="primary"
-                  loading={resourcesQuery.isFetchingNextPage}
-                  onClick={() => void resourcesQuery.fetchNextPage()}
-                >
-                  Load more
-                </Button>
-              ) : null}
-            </>
+            <Button
+              variant="secondary"
+              onClick={() => commitSearchState(EMPTY_LIBRARY_SEARCH_STATE)}
+            >
+              Clear search and filters
+            </Button>
           }
         />
       ) : (
@@ -715,12 +772,45 @@ export function LibraryPage() {
         </ul>
       )}
 
+      {resourcesQuery.isFetchNextPageError ? (
+        <Alert
+          tone="error"
+          title={isInvalidCursorError ? "Results changed while paginating" : "Could not load more"}
+        >
+          <p>
+            {describeQueryError(resourcesQuery.error, "Unable to load the next page of links.")}
+          </p>
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                if (isInvalidCursorError) {
+                  void queryClient.resetQueries({
+                    queryKey: queryKeys.resourceSearchList(userId, searchKey),
+                  });
+                } else {
+                  void resourcesQuery.fetchNextPage();
+                }
+              }}
+            >
+              {isInvalidCursorError ? "Reload first page" : "Retry loading more"}
+            </Button>
+          </div>
+        </Alert>
+      ) : null}
+
       {resourcesQuery.hasNextPage ? (
         <div className="flex justify-center pt-2">
           <Button
             variant="secondary"
+            disabled={resourcesQuery.isFetchingNextPage}
             loading={resourcesQuery.isFetchingNextPage}
-            onClick={() => void resourcesQuery.fetchNextPage()}
+            onClick={() => {
+              if (!resourcesQuery.isFetchingNextPage) {
+                void resourcesQuery.fetchNextPage();
+              }
+            }}
           >
             {resourcesQuery.isFetchingNextPage ? "Loading more..." : "Load more"}
           </Button>

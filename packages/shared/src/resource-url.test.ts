@@ -275,7 +275,7 @@ describe("resource Zod contracts & log path sanitizer", () => {
       updateResourceRequestSchema.safeParse({ expectedVersion: 1, userId: "evil" }).success,
     ).toBe(false);
 
-    expect(listResourcesQuerySchema.parse({})).toEqual({ limit: 25 });
+    expect(listResourcesQuerySchema.parse({})).toEqual({ sort: "newest", limit: 25 });
     expect(listResourcesQuerySchema.safeParse({ limit: 0 }).success).toBe(false);
     expect(listResourcesQuerySchema.safeParse({ limit: 101 }).success).toBe(false);
     expect(listResourcesQuerySchema.safeParse({ sort: "asc" }).success).toBe(false);

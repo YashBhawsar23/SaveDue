@@ -447,20 +447,52 @@ if (isMain) {
     if (cmd === "build") {
       const outPath = args[1];
       if (!outPath) {
-        throw new Error("Usage: node scripts/review-archive.mjs build <output-zip-path>");
+        throw new Error(
+          "Usage: node scripts/review-archive.mjs build <output-zip-path> [--stage 06|07]",
+        );
       }
-      const requiredPaths = [
+      const stageFlagIdx = args.indexOf("--stage");
+      const stageId = stageFlagIdx >= 0 ? (args[stageFlagIdx + 1] ?? "") : "06";
+      const baseRequiredPaths = [
         "package.json",
         "package-lock.json",
         "apps/web/src/auth-context.tsx",
         "apps/web/src/router.tsx",
         "apps/api/src/app.ts",
         "scripts/review-archive.mjs",
-        "docs/stages/stage-06/07-verification-report.md",
-        "docs/stages/stage-06/08-requirements-traceability.md",
-        "docs/stages/stage-06/09-known-issues-and-handover.md",
-        "docs/stages/stage-06/12-final-security-handover-and-verification.md",
       ];
+      const stageRequiredPaths =
+        stageId === "07" || stageId === "07-r" || stageId === "07-r2"
+          ? [
+              "packages/database/migrations/0006_resource_search.sql",
+              "packages/shared/src/search-validation.ts",
+              "packages/database/src/cursor.ts",
+              "apps/web/src/components/resources/SearchFilterBar.tsx",
+              "docs/decisions/0018-postgresql-search-and-pagination.md",
+              "docs/stages/stage-07/01-preflight-assessment.md",
+              "docs/stages/stage-07/07-performance-and-query-plan-report.md",
+              "docs/stages/stage-07/09-verification-report.md",
+              "docs/stages/stage-07/10-requirements-traceability.md",
+              "docs/stages/stage-07/11-known-issues-and-handover.md",
+              ...(stageId === "07-r" || stageId === "07-r2"
+                ? ["docs/stages/stage-07/12-independent-review-remediation.md"]
+                : []),
+              ...(stageId === "07-r2"
+                ? ["docs/stages/stage-07/13-final-navigation-privacy-correction.md"]
+                : []),
+            ]
+          : stageId === "06"
+            ? [
+                "docs/stages/stage-06/07-verification-report.md",
+                "docs/stages/stage-06/08-requirements-traceability.md",
+                "docs/stages/stage-06/09-known-issues-and-handover.md",
+                "docs/stages/stage-06/12-final-security-handover-and-verification.md",
+              ]
+            : null;
+      if (!stageRequiredPaths) {
+        throw new Error(`Unsupported --stage value "${stageId}". Expected: 06 | 07 | 07-r | 07-r2`);
+      }
+      const requiredPaths = [...baseRequiredPaths, ...stageRequiredPaths];
       const result = buildAndVerifyReviewArchive({
         repoRoot,
         outputZipPath: path.resolve(outPath),

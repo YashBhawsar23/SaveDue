@@ -1,3 +1,13 @@
+import {
+  DEFAULT_RESOURCE_SORT,
+  RESOURCE_SORT_VALUES,
+  SEARCH_QUERY_MAX_BYTES,
+  UNCATEGORISED_FILTER_VALUE,
+  isValidCalendarDate,
+  isValidUuid,
+  normalizeSearchQuery,
+  parseTagIdsFilter,
+} from "./search-validation.js";
 import { organisationFields } from "./organisation.js";
 import { z } from "zod";
 import {
@@ -110,8 +120,64 @@ export const updateResourceRequestSchema = z
 
 export type UpdateResourceRequest = z.infer<typeof updateResourceRequestSchema>;
 
+const strictBooleanQueryParam = z.enum(["true", "false"]).transform((v) => v === "true");
+
+const searchQueryParamSchema = z.string().superRefine((value, ctx) => {
+  const res = normalizeSearchQuery(value);
+  if (!res.valid) {
+    ctx.addIssue({ code: "custom", message: res.error });
+  }
+});
+
+const categoryFilterParamSchema = z
+  .string()
+  .trim()
+  .superRefine((value, ctx) => {
+    if (value === UNCATEGORISED_FILTER_VALUE) return;
+    if (!isValidUuid(value)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `Must be a valid UUID or "${UNCATEGORISED_FILTER_VALUE}".`,
+      });
+    }
+  })
+  .transform((value) => (value === UNCATEGORISED_FILTER_VALUE ? value : value.toLowerCase()));
+
+const tagIdsFilterParamSchema = z
+  .string()
+  .superRefine((value, ctx) => {
+    const res = parseTagIdsFilter(value);
+    if (!res.valid) {
+      ctx.addIssue({ code: "custom", message: res.error });
+    }
+  })
+  .transform((value) => {
+    const res = parseTagIdsFilter(value);
+    return res.valid ? res.tagIds : [];
+  });
+
+const calendarDateQueryParamSchema = z
+  .string()
+  .trim()
+  .superRefine((value, ctx) => {
+    if (!isValidCalendarDate(value)) {
+      ctx.addIssue({ code: "custom", message: "Must be a valid YYYY-MM-DD calendar date." });
+    }
+  });
+
+export const resourceSortSchema = z.enum(RESOURCE_SORT_VALUES);
+
 export const listResourcesQuerySchema = z
   .object({
+    q: searchQueryParamSchema.optional(),
+    categoryId: categoryFilterParamSchema.optional(),
+    tagIds: tagIdsFilterParamSchema.optional(),
+    status: resourceStatusSchema.optional(),
+    isFavourite: strictBooleanQueryParam.optional(),
+    processingStatus: resourceProcessingStatusSchema.optional(),
+    savedFrom: calendarDateQueryParamSchema.optional(),
+    savedTo: calendarDateQueryParamSchema.optional(),
+    sort: resourceSortSchema.default(DEFAULT_RESOURCE_SORT),
     limit: z.coerce
       .number()
       .int("Must be an integer")
@@ -128,7 +194,23 @@ export const listResourcesQuerySchema = z
       )
       .optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.savedFrom && data.savedTo && data.savedFrom > data.savedTo) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["savedTo"],
+        message: "End date must not be earlier than start date.",
+      });
+    }
+    if (data.q !== undefined && Buffer.byteLength(data.q, "utf8") > SEARCH_QUERY_MAX_BYTES * 2) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["q"],
+        message: `Search query must be ${SEARCH_QUERY_MAX_BYTES} UTF-8 bytes or fewer.`,
+      });
+    }
+  });
 
 export type ListResourcesQuery = z.infer<typeof listResourcesQuerySchema>;
 

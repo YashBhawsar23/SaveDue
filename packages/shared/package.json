@@ -25,6 +25,10 @@
       "types": "./dist/organisation-validation.d.ts",
       "import": "./dist/organisation-validation.js"
     },
+    "./search-validation": {
+      "types": "./dist/search-validation.d.ts",
+      "import": "./dist/search-validation.js"
+    },
     "./env": {
       "types": "./dist/env.d.ts",
       "import": "./dist/env.js"
