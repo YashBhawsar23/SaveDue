@@ -110,3 +110,4 @@ export {
 export * from "./organisation-repo.js";
 export * from "./jobs-repo.js";
 export * from "./extractions-repo.js";
+export * from "./enrichments-repo.js";

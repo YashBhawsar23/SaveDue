@@ -1,8 +1,8 @@
 # Product Requirements Document (PRD)
 
 > **Project Identifier:** `saved-resources` (**SaveDue**; initial working title `Saved Resources`).
-> **Document Status:** Living PRD (updated through Stage 04-R).
-> **Implementation Status:** Stages 01–03 are approved and merged into `main` (`2804644`). Stage 04 (`FR-RESOURCE-001`, `004`, `005` partial, `007`, `009` partial, `010` structural separation) is implemented locally with Stage 04-R remediation and awaits independent review. All later requirements remain **planned**, **not** implemented.
+> **Document Status:** Living PRD (updated through Stage 10).
+> **Implementation Status:** Stages 01–09 are approved and merged into `main` (latest approved Stage 09 merge: `6540d51`, PR #9; Stage 08 merge: `bc0246a`, PR #8). Stage 10 (`FR-RESOURCE-010`, `FR-AI-004`–`007`, `FR-AI-008` suggestion-only, `FR-AI-009`, `FR-AI-010`, `NFR-COST-001`, `NFR-REL-001`) is implemented locally and awaits independent review. All later requirements (Stage 11+ reminders, notifications, import/export, etc.) remain **planned**, **not** implemented.
 
 ---
 

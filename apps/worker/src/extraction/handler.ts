@@ -138,6 +138,16 @@ export interface CreateExtractionHandlerOptions {
   fetchFn?: (url: string, opts: SecureFetchOptions) => ReturnType<typeof secureFetchHtml>;
   parseFn?: (html: string, opts: ParseHtmlOptions) => ReturnType<typeof parseHtmlIsolated>;
   maxBodyBytes?: number;
+  /** Optional post-persistence hook used to schedule automatic enrichment without invalidating extraction. */
+  onExtractionPersisted?: (info: {
+    resourceId: string;
+    generation: number;
+    status: "extracted" | "limited";
+    readableText: string | null;
+    deadlineMs: number;
+    nowMs: () => number;
+    signal?: AbortSignal;
+  }) => Promise<void>;
 }
 
 /**
@@ -382,6 +392,32 @@ export function createExtractionHandler(options: CreateExtractionHandlerOptions)
           generation,
         });
         return;
+      }
+
+      // Schedule automatic enrichment ONLY in its own non-fatal transaction AFTER extraction commits.
+      // Any admission failure or transient error is logged and recovered via `auto_enrichment_pending`;
+      // it never rolls back or invalidates a successful extraction.
+      if (
+        options.onExtractionPersisted &&
+        (okParse.result.status === "extracted" || okParse.result.status === "limited")
+      ) {
+        try {
+          await options.onExtractionPersisted({
+            resourceId,
+            generation,
+            status: okParse.result.status,
+            readableText: okParse.result.readableText,
+            deadlineMs: ctx.deadlineMs,
+            nowMs: ctx.nowMs,
+            ...(ctx.signal ? { signal: ctx.signal } : {}),
+          });
+        } catch (err) {
+          options.logger.warn("extraction.auto_enrichment_schedule_error", {
+            jobId: ctx.job.id,
+            generation,
+            ...toSafeErrorMeta(err),
+          });
+        }
       }
 
       options.logger.info("extraction.completed", {

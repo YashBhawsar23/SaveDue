@@ -505,7 +505,15 @@ describe("Stage 09 — secure webpage extraction lifecycle, RLS & worker fencing
     expect(reconciled.json().extraction.status).toBe("failed");
     expect(reconciled.json().extraction.errorCode).toBe("TIMEOUT");
 
-    // Verify readiness & reversible migrations 0010 and 0009 down/up preserving app.resources rows!
+    // Verify readiness & reversible migrations 0012, 0011, 0010 and 0009 down/up preserving app.resources rows!
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-10" })).toEqual({
+      ready: true,
+    });
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-10" })).toEqual({
+      ready: true,
+    });
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-09" })).toEqual({
       ready: true,
     });
@@ -518,7 +526,7 @@ describe("Stage 09 — secure webpage extraction lifecycle, RLS & worker fencing
       ready: true,
     });
     await runMigrationsUp({ databaseUrl: testMigrationUrl });
-    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-09" })).toEqual({
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-10" })).toEqual({
       ready: true,
     });
 

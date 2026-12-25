@@ -1,7 +1,7 @@
 # ADR-0009: Provider-Independent AI Integration
 
-- **Status:** Proposed (deferred to Stage 10)
-- **Date:** 2026-12-21
+- **Status:** Accepted (implemented in Stage 10)
+- **Date:** 2026-12-21 (accepted 2026-12-25)
 
 ## Context
 
@@ -38,7 +38,12 @@ Prevents lock-in, simplifies deterministic unit testing, and enforces privacy bo
 
 ## Consequences
 
-No AI SDK, API key, or prompt logic is added before Stage 10.
+Implemented in Stage 10 (`apps/worker/src/ai/`):
+
+- `AiEnrichmentAdapter` interface in `apps/worker/src/ai/types.ts` with three adapters: `disabled` (production default), `groq` (native `fetch()` to `https://api.groq.com/openai/v1/chat/completions`, default model `openai/gpt-oss-20b`, zero SDK dependencies), and `test-deterministic` (forbidden when `NODE_ENV=production`, always sets `isSynthetic: true`).
+- `apps/api` holds zero AI credentials or provider code; only `apps/worker` loads `AI_PROVIDER` / `AI_API_KEY`.
+- Strict Zod output validation, allowlisted public input (`buildAllowlistedAiInput()`), durable PostgreSQL quota reservation (`app.reserve_ai_budget()`), and explicit user consent (`app.user_preferences.ai_enrichment_enabled = false` by default).
+- See `docs/stages/stage-10/03-ai-provider-evaluation.md` for verified free-tier limits and privacy rationale.
 
 ## Reconsideration Triggers
 

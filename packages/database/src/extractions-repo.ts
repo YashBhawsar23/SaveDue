@@ -17,6 +17,7 @@ import {
 } from "./jobs-repo.js";
 import { lockOwner } from "./organisation-repo.js";
 import { withUserTransaction, type TransactionClient } from "./transactions.js";
+import { ENRICHMENT_JOB_TYPE } from "@saved-resources/shared";
 
 /**
  * Computes the deterministic SHA-256 hash of a fragment-stripped URL for
@@ -201,6 +202,26 @@ export async function scheduleResourceExtractionTx(
          AND status = 'queued'`,
       [options.userId, options.resourceId, EXTRACTION_JOB_TYPE],
     );
+  }
+
+  // On URL change (`resetExisting`), also cancel pending AI enrichment jobs and
+  // remove stale AI enrichment results so they never attach to the new URL.
+  if (options.resetExisting && !options.preserveExistingResult) {
+    await tx.query(
+      `UPDATE app.background_jobs
+       SET status = 'cancelled',
+           completed_at = date_trunc('milliseconds', clock_timestamp()),
+           updated_at = date_trunc('milliseconds', clock_timestamp())
+       WHERE user_id = $1
+         AND resource_id = $2
+         AND job_type = $3
+         AND status = 'queued'`,
+      [options.userId, options.resourceId, ENRICHMENT_JOB_TYPE],
+    );
+    await tx.query(`DELETE FROM app.resource_enrichments WHERE user_id = $1 AND resource_id = $2`, [
+      options.userId,
+      options.resourceId,
+    ]);
   }
 
   const writeNotRequested = async (
@@ -892,6 +913,13 @@ export async function persistExtractionResult(
              extracted_at = CASE
                WHEN $4 IN ('extracted', 'limited') THEN date_trunc('milliseconds', clock_timestamp())
                ELSE NULL
+             END,
+             auto_enrichment_pending = CASE
+               WHEN $4 IN ('extracted', 'limited')
+                 AND $10::text IS NOT NULL
+                 AND char_length(btrim($10::text)) >= 20
+               THEN true
+               ELSE false
              END,
              updated_at = date_trunc('milliseconds', clock_timestamp())
          WHERE user_id = $1 AND resource_id = $2 AND generation = $3`,

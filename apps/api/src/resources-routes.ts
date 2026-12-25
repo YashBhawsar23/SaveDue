@@ -1,4 +1,5 @@
 import { registerOrganisationRoutes } from "./organisation-routes.js";
+import { registerEnrichmentRoutes } from "./enrichment-routes.js";
 import {
   buildRateLimitKey,
   checkAndIncrementRateLimit,
@@ -159,6 +160,7 @@ export function registerResourceRoutes(
   const { config, databasePool, requireVerifiedAuth, enforceOriginCheck, enforceRateLimit } =
     options;
   registerOrganisationRoutes(app, options);
+  registerEnrichmentRoutes(app, options);
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   const readRateRule = {
