@@ -79,3 +79,7 @@ When user accounts and resource tables arrive in Stages 03–04:
 ## Stage 05 organisation
 
 Migration 0005 adds categories, tags, resource_tags and personal_notes under forced RLS. Owner/resource and owner/dictionary composite foreign keys prevent cross-account attachments. See [ADR 0016](../decisions/0016-resource-organisation.md) for locking and version rules.
+
+## Stage 08 background jobs
+
+Migration `0007_background_jobs.sql` adds `app.background_jobs` under `ENABLE`/`FORCE ROW LEVEL SECURITY` with composite `(user_id, resource_id)` FK `ON DELETE CASCADE`, `UNIQUE (user_id, idempotency_key)`, partial claim/lease/retention indexes, and dedicated least-privilege worker roles (`saved_resources_worker` / `saved_resources_test_worker`). Zero `SECURITY DEFINER` functions are used. See [ADR-0019](../decisions/0019-postgresql-durable-job-queue.md).

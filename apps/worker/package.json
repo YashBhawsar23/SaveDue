@@ -10,6 +10,7 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
+    "@saved-resources/database": "0.1.0",
     "@saved-resources/shared": "0.1.0",
     "zod": "^4.6.7"
   }

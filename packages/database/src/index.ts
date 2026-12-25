@@ -9,14 +9,18 @@ export {
   loadMigrationDatabaseUrl,
   loadTestDatabaseConfig,
   loadTestMigrationDatabaseUrl,
+  loadTestWorkerDatabaseConfig,
+  loadWorkerDatabaseConfig,
   normalizeHost,
   parseEffectiveConnectionTarget,
   redactDatabaseUrl,
+  validateProductionDatabaseUrl,
   verifyConnectedDatabaseIdentity,
   type ConnectedDatabaseIdentity,
   type DatabasePoolBounds,
   type DatabaseRuntimeConfig,
   type EffectiveConnectionTarget,
+  type PgTlsOptions,
   type VerifyIdentityOptions,
 } from "./config.js";
 export {
@@ -104,3 +108,4 @@ export {
 } from "./transactions.js";
 
 export * from "./organisation-repo.js";
+export * from "./jobs-repo.js";

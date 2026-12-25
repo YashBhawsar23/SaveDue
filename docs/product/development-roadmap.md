@@ -1,6 +1,6 @@
 # Development Roadmap
 
-> **Governance Rule:** This project follows a strict **stage-gated development lifecycle** and a mandatory **₹0 (\$0) per month** zero-cost infrastructure constraint (`NFR-COST-001`; see [`docs/architecture/free-tier-deployment-strategy.md`](../architecture/free-tier-deployment-strategy.md)). Stages 01 (`95c2ac6`), 02 (`2e70f24`, feature `d0707e6`), 03 (`2804644`, feature `907c302`), 04 (`88478c6`, with `5b4432b`), 05 (`50108da`, feature `0c180a7`, PR #5), and 06 (`65cb8c0`, feature `79d9d78`, PR #6; CI #21, #22, #23 PASS) are approved and merged into `main`. Stage 07 is implemented and awaits independent review.
+> **Governance Rule:** This project follows a strict **stage-gated development lifecycle** and a mandatory **₹0 (\$0) per month** zero-cost infrastructure constraint (`NFR-COST-001`; see [`docs/architecture/free-tier-deployment-strategy.md`](../architecture/free-tier-deployment-strategy.md)). Stages 01 (`95c2ac6`), 02 (`2e70f24`, feature `d0707e6`), 03 (`2804644`, feature `907c302`), 04 (`88478c6`, with `5b4432b`), 05 (`50108da`, feature `0c180a7`, PR #5), 06 (`65cb8c0`, feature `79d9d78`, PR #6), and 07 (`9000965`, feature `3e7cdbe`, PR #7) are approved and merged into `main`. Stage 08 (including Stage 08-R and Stage 08-R2) is implemented and undergoing final independent review.
 >
 > **Permanent Stage-Gate Requirement (Stages 03–20):** Every subsequent stage must evaluate zero-cost / free-tier feasibility, avoid mandatory paid dependencies, prevent unapproved recurring costs or automatic overages, and keep runtime design compatible with resource-constrained free hosting (~512 MB RAM backend target) without weakening security or isolation.
 
@@ -14,8 +14,8 @@
 | 04    | Core Link and Resource Management                         | **Approved (`88478c6`)**                    |
 | 05    | Categories, Tags, Notes and Resource Organisation         | **Approved (`50108da`, feature `0c180a7`)** |
 | 06    | Core Application UI and Design System                     | **Approved (`65cb8c0`, feature `79d9d78`)** |
-| 07    | Search, Filters, Sorting and Pagination                   | Implemented pending independent review      |
-| 08    | Durable Background Job Infrastructure                     | Not started                                 |
+| 07    | Search, Filters, Sorting and Pagination                   | **Approved (`9000965`, feature `3e7cdbe`)** |
+| 08    | Durable Background Job Infrastructure                     | Implemented pending independent review      |
 | 09    | Secure Webpage Extraction                                 | Not started                                 |
 | 10    | AI Enrichment and Intelligent Categorisation              | Not started                                 |
 | 11    | Reminders and Resource Lifecycle                          | Not started                                 |
@@ -108,7 +108,7 @@
 - **Quality gates:** SQL injection immunity, cross-account isolation, stable pagination on ties.
 - **Acceptance criteria:** Accurate, fast, user-isolated search and filtering.
 - **Exclusions:** Semantic/vector search (`pgvector`).
-- **Completion status:** Implemented pending independent review (see `docs/stages/stage-07/` and `docs/decisions/0018-postgresql-search-and-pagination.md`).
+- **Completion status:** Approved and merged into `main` (`9000965`, feature `3e7cdbe`, PR #7; see `docs/stages/stage-07/` and `docs/decisions/0018-postgresql-search-and-pagination.md`).
 
 ### Stage 08 — Durable Background Job Infrastructure
 
@@ -119,7 +119,7 @@
 - **Quality gates:** Idempotency, bounded retries, stale-lease reclamation, clean SIGTERM shutdown.
 - **Acceptance criteria:** Jobs survive worker crashes and execute reliably without duplicates.
 - **Exclusions:** Webpage extraction logic, AI API calls, email sending.
-- **Completion status:** Not started.
+- **Completion status:** Implemented and undergoing final independent review (Stage 08 + Stage 08-R + Stage 08-R2; see `docs/stages/stage-08/` and `docs/decisions/0019-postgresql-durable-job-queue.md`).
 
 ### Stage 09 — Secure Webpage Extraction
 

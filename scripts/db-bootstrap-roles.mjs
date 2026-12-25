@@ -15,8 +15,10 @@ const TEST_DB = "saved_resources_test";
 
 const DEV_MIGRATOR_ROLE = "saved_resources_migrator";
 const DEV_APP_ROLE = "saved_resources_app";
+const DEV_WORKER_ROLE = "saved_resources_worker";
 const TEST_MIGRATOR_ROLE = "saved_resources_test_migrator";
 const TEST_APP_ROLE = "saved_resources_test_app";
+const TEST_WORKER_ROLE = "saved_resources_test_worker";
 
 function requireEnv(name, env = process.env) {
   const value = env[name]?.trim();
@@ -213,7 +215,7 @@ async function revokeCrossDatabaseAccess(client, dbName, blockedRoles) {
 
 async function configureDatabasePrivileges(
   adminUrl,
-  { dbName, migratorRole, appRole, blockedRoles, verifyOptions, createClient },
+  { dbName, migratorRole, appRole, workerRole, blockedRoles, verifyOptions, createClient },
 ) {
   const parsed = new URL(adminUrl);
   parsed.pathname = `/${dbName}`;
@@ -234,6 +236,7 @@ async function configureDatabasePrivileges(
       `GRANT CONNECT, CREATE, TEMPORARY ON DATABASE "${dbName}" TO "${migratorRole}"`,
     );
     await dbClient.query(`GRANT CONNECT ON DATABASE "${dbName}" TO "${appRole}"`);
+    await dbClient.query(`GRANT CONNECT ON DATABASE "${dbName}" TO "${workerRole}"`);
 
     await dbClient.query("REVOKE ALL ON SCHEMA public FROM PUBLIC");
 
@@ -245,6 +248,7 @@ async function configureDatabasePrivileges(
     }
     await dbClient.query(`GRANT USAGE, CREATE ON SCHEMA app TO "${migratorRole}"`);
     await dbClient.query(`GRANT USAGE ON SCHEMA app TO "${appRole}"`);
+    await dbClient.query(`GRANT USAGE ON SCHEMA app TO "${workerRole}"`);
 
     // Column-owned sequences follow their parent table automatically when ALTER TABLE OWNER runs.
     const objectsRes = await dbClient.query(
@@ -276,7 +280,7 @@ async function configureDatabasePrivileges(
     }
 
     for (const oldRole of [DEV_MIGRATOR_ROLE, TEST_MIGRATOR_ROLE]) {
-      for (const targetRole of [DEV_APP_ROLE, TEST_APP_ROLE]) {
+      for (const targetRole of [DEV_APP_ROLE, TEST_APP_ROLE, DEV_WORKER_ROLE, TEST_WORKER_ROLE]) {
         await dbClient.query(
           `ALTER DEFAULT PRIVILEGES FOR ROLE "${oldRole}" IN SCHEMA app REVOKE ALL ON TABLES FROM "${targetRole}"`,
         );
@@ -289,7 +293,7 @@ async function configureDatabasePrivileges(
     const pgmigCheck = await dbClient.query("SELECT to_regclass('app.pgmigrations') AS oid");
     if (pgmigCheck.rows[0]?.oid) {
       await dbClient.query("REVOKE ALL ON TABLE app.pgmigrations FROM PUBLIC");
-      for (const role of [appRole, ...blockedRoles]) {
+      for (const role of [appRole, workerRole, ...blockedRoles]) {
         await dbClient.query(`REVOKE ALL ON TABLE app.pgmigrations FROM "${role}"`);
       }
     }
@@ -302,10 +306,53 @@ async function configureDatabasePrivileges(
       }
       await dbClient.query(`REVOKE ALL ON TABLE app.foundation_metadata FROM "${appRole}"`);
       await dbClient.query(`GRANT SELECT ON TABLE app.foundation_metadata TO "${appRole}"`);
+      await dbClient.query(`REVOKE ALL ON TABLE app.foundation_metadata FROM "${workerRole}"`);
+      await dbClient.query(`GRANT SELECT ON TABLE app.foundation_metadata TO "${workerRole}"`);
+    }
+
+    // Re-apply idempotent queue privileges & RLS policies when app.background_jobs exists.
+    const jobsCheck = await dbClient.query("SELECT to_regclass('app.background_jobs') AS oid");
+    if (jobsCheck.rows[0]?.oid) {
+      await dbClient.query("REVOKE ALL ON TABLE app.background_jobs FROM PUBLIC");
+      for (const role of blockedRoles) {
+        await dbClient.query(`REVOKE ALL ON TABLE app.background_jobs FROM "${role}"`);
+      }
+      await dbClient.query(`REVOKE ALL ON TABLE app.background_jobs FROM "${workerRole}"`);
+      await dbClient.query(`GRANT SELECT, DELETE ON TABLE app.background_jobs TO "${workerRole}"`);
+      await dbClient.query(
+        `GRANT UPDATE (status, run_at, updated_at, attempt_count, lease_token, lease_owner, lease_expires_at, last_attempt_at, completed_at, last_error_code) ON TABLE app.background_jobs TO "${workerRole}"`,
+      );
+      await dbClient.query(
+        "DROP POLICY IF EXISTS pol_bg_jobs_worker_select ON app.background_jobs",
+      );
+      await dbClient.query(
+        "DROP POLICY IF EXISTS pol_bg_jobs_worker_update ON app.background_jobs",
+      );
+      await dbClient.query(
+        "DROP POLICY IF EXISTS pol_bg_jobs_worker_delete ON app.background_jobs",
+      );
+      await dbClient.query(
+        `CREATE POLICY pol_bg_jobs_worker_select ON app.background_jobs FOR SELECT TO "${workerRole}" USING (true)`,
+      );
+      await dbClient.query(
+        `CREATE POLICY pol_bg_jobs_worker_update ON app.background_jobs FOR UPDATE TO "${workerRole}" USING (true) WITH CHECK (true)`,
+      );
+      await dbClient.query(
+        `CREATE POLICY pol_bg_jobs_worker_delete ON app.background_jobs FOR DELETE TO "${workerRole}" USING (status IN ('succeeded', 'dead_letter', 'cancelled'))`,
+      );
+      // Keep app runtime role narrowed when migration 0008 columns exist (FK cascades run as owner).
+      const has0008 = await dbClient.query(
+        `SELECT 1 FROM information_schema.columns
+         WHERE table_schema = 'app' AND table_name = 'background_jobs' AND column_name = 'request_schedule_kind'`,
+      );
+      if (has0008.rowCount && has0008.rowCount > 0) {
+        await dbClient.query(`REVOKE DELETE ON TABLE app.background_jobs FROM "${appRole}"`);
+        await dbClient.query("DROP POLICY IF EXISTS pol_bg_jobs_app_delete ON app.background_jobs");
+      }
     }
 
     console.log(
-      `[db:bootstrap-roles] Configured isolated least-privilege grants for ${dbName} (migrator=${migratorRole}, app=${appRole})`,
+      `[db:bootstrap-roles] Configured isolated least-privilege grants for ${dbName} (migrator=${migratorRole}, app=${appRole}, worker=${workerRole})`,
     );
   } finally {
     await dbClient.end();
@@ -333,13 +380,22 @@ export async function runBootstrap({
 
   const devMigratorPw = requireEnv("MIGRATOR_DB_PASSWORD", env);
   const devAppPw = requireEnv("APP_DB_PASSWORD", env);
+  const devWorkerPw = requireEnv("WORKER_DB_PASSWORD", env);
   const testMigratorPw = requireEnv("TEST_MIGRATOR_DB_PASSWORD", env);
   const testAppPw = requireEnv("TEST_APP_DB_PASSWORD", env);
+  const testWorkerPw = requireEnv("TEST_WORKER_DB_PASSWORD", env);
 
-  const uniquePasswords = new Set([devMigratorPw, devAppPw, testMigratorPw, testAppPw]);
-  if (uniquePasswords.size !== 4) {
+  const uniquePasswords = new Set([
+    devMigratorPw,
+    devAppPw,
+    devWorkerPw,
+    testMigratorPw,
+    testAppPw,
+    testWorkerPw,
+  ]);
+  if (uniquePasswords.size !== 6) {
     throw new Error(
-      "MIGRATOR_DB_PASSWORD, APP_DB_PASSWORD, TEST_MIGRATOR_DB_PASSWORD, and TEST_APP_DB_PASSWORD must all be distinct.",
+      "MIGRATOR_DB_PASSWORD, APP_DB_PASSWORD, WORKER_DB_PASSWORD, TEST_MIGRATOR_DB_PASSWORD, TEST_APP_DB_PASSWORD, and TEST_WORKER_DB_PASSWORD must all be distinct.",
     );
   }
 
@@ -367,8 +423,10 @@ export async function runBootstrap({
 
     await ensureRole(adminClient, DEV_MIGRATOR_ROLE, devMigratorPw);
     await ensureRole(adminClient, DEV_APP_ROLE, devAppPw);
+    await ensureRole(adminClient, DEV_WORKER_ROLE, devWorkerPw);
     await ensureRole(adminClient, TEST_MIGRATOR_ROLE, testMigratorPw);
     await ensureRole(adminClient, TEST_APP_ROLE, testAppPw);
+    await ensureRole(adminClient, TEST_WORKER_ROLE, testWorkerPw);
 
     await ensureDatabase(adminClient, DEV_DB);
     await ensureDatabase(adminClient, TEST_DB);
@@ -376,8 +434,10 @@ export async function runBootstrap({
     await revokeCrossDatabaseAccess(adminClient, "postgres", [
       DEV_MIGRATOR_ROLE,
       DEV_APP_ROLE,
+      DEV_WORKER_ROLE,
       TEST_MIGRATOR_ROLE,
       TEST_APP_ROLE,
+      TEST_WORKER_ROLE,
     ]);
   } finally {
     await adminClient.end();
@@ -387,7 +447,8 @@ export async function runBootstrap({
     dbName: DEV_DB,
     migratorRole: DEV_MIGRATOR_ROLE,
     appRole: DEV_APP_ROLE,
-    blockedRoles: [TEST_MIGRATOR_ROLE, TEST_APP_ROLE],
+    workerRole: DEV_WORKER_ROLE,
+    blockedRoles: [TEST_MIGRATOR_ROLE, TEST_APP_ROLE, TEST_WORKER_ROLE],
     verifyOptions,
     createClient,
   });
@@ -396,7 +457,8 @@ export async function runBootstrap({
     dbName: TEST_DB,
     migratorRole: TEST_MIGRATOR_ROLE,
     appRole: TEST_APP_ROLE,
-    blockedRoles: [DEV_MIGRATOR_ROLE, DEV_APP_ROLE],
+    workerRole: TEST_WORKER_ROLE,
+    blockedRoles: [DEV_MIGRATOR_ROLE, DEV_APP_ROLE, DEV_WORKER_ROLE],
     verifyOptions,
     createClient,
   });
