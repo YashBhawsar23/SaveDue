@@ -8,6 +8,11 @@ import {
   normalizeSearchQuery,
   parseTagIdsFilter,
 } from "./search-validation.js";
+import {
+  extractionDetailSchema,
+  extractionStatusSchema,
+  extractionSummarySchema,
+} from "./extraction-schemas.js";
 import { organisationFields } from "./organisation.js";
 import { z } from "zod";
 import {
@@ -175,6 +180,7 @@ export const listResourcesQuerySchema = z
     status: resourceStatusSchema.optional(),
     isFavourite: strictBooleanQueryParam.optional(),
     processingStatus: resourceProcessingStatusSchema.optional(),
+    extractionStatus: extractionStatusSchema.optional(),
     savedFrom: calendarDateQueryParamSchema.optional(),
     savedTo: calendarDateQueryParamSchema.optional(),
     sort: resourceSortSchema.default(DEFAULT_RESOURCE_SORT),
@@ -236,9 +242,13 @@ export const resourceSummarySchema = z.object({
   version: z.number().int().min(1),
   createdAt: z.string(),
   updatedAt: z.string(),
+  extraction: extractionSummarySchema,
 });
 
-export const resourceResponseSchema = resourceSummarySchema.extend({ note: z.string().nullable() });
+export const resourceResponseSchema = resourceSummarySchema.extend({
+  note: z.string().nullable(),
+  extraction: extractionDetailSchema,
+});
 export type ResourceResponse = z.infer<typeof resourceResponseSchema>;
 
 export const resourceListResponseSchema = z.object({

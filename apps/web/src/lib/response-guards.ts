@@ -2,8 +2,9 @@ import type { MePayload } from "../api.js";
 import type { DictionaryItem, DictionaryListPage } from "./organisation-api.js";
 import type {
   BulkResourceResponse,
+  ExtractionDetail,
+  ExtractionSummary,
   ResourceDetail,
-  ResourceListPage,
   ResourceSummary,
 } from "./resources-api.js";
 
@@ -53,6 +54,53 @@ export function isMePayload(value: unknown): value is MePayload {
   );
 }
 
+import type { ResourceListPage } from "./resources-api.js";
+
+const EXTRACTION_STATUS_SET = new Set([
+  "not_requested",
+  "queued",
+  "processing",
+  "extracted",
+  "limited",
+  "failed",
+]);
+
+function isNullableNonNegativeInt(value: unknown): value is number | null {
+  return value === null || isNonNegativeInt(value);
+}
+
+export function isExtractionSummary(value: unknown): value is ExtractionSummary {
+  if (!isObject(value)) return false;
+  return (
+    isString(value.status) &&
+    EXTRACTION_STATUS_SET.has(value.status) &&
+    isNullableString(value.errorCode) &&
+    isNullableString(value.errorMessage) &&
+    isNullableString(value.sourceHost) &&
+    typeof value.hasQueryParams === "boolean" &&
+    typeof value.requiresQueryConsent === "boolean" &&
+    typeof value.canRequestExtraction === "boolean" &&
+    isNullableString(value.siteName) &&
+    isNullableNonNegativeInt(value.wordCount) &&
+    isNullableString(value.extractedAt) &&
+    isNullableString(value.updatedAt)
+  );
+}
+
+export function isExtractionDetail(value: unknown): value is ExtractionDetail {
+  if (!isExtractionSummary(value)) return false;
+  const obj = value as unknown as Record<string, unknown>;
+  return (
+    isNullableString(obj.title) &&
+    isNullableString(obj.description) &&
+    isNullableString(obj.language) &&
+    isNullableString(obj.readableText) &&
+    isNullableNonNegativeInt(obj.httpStatus) &&
+    isNullableString(obj.requestedAt) &&
+    isNullableString(obj.startedAt)
+  );
+}
+
 export function isResourceSummary(value: unknown): value is ResourceSummary {
   if (!isObject(value)) return false;
   return (
@@ -70,14 +118,15 @@ export function isResourceSummary(value: unknown): value is ResourceSummary {
     typeof value.hasNote === "boolean" &&
     isPositiveInt(value.version) &&
     isString(value.createdAt) &&
-    isString(value.updatedAt)
+    isString(value.updatedAt) &&
+    isExtractionSummary(value.extraction)
   );
 }
 
 export function isResourceDetail(value: unknown): value is ResourceDetail {
-  return (
-    isResourceSummary(value) && isNullableString((value as unknown as Record<string, unknown>).note)
-  );
+  if (!isResourceSummary(value)) return false;
+  const obj = value as unknown as Record<string, unknown>;
+  return isNullableString(obj.note) && isExtractionDetail(obj.extraction);
 }
 
 export function isResourceListPage(value: unknown): value is ResourceListPage {

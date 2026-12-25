@@ -9,6 +9,33 @@ import { isBulkResourceResponse, isResourceDetail, isResourceListPage } from "./
 
 export type ResourceStatus = "active" | "archived";
 
+export type ExtractionStatus =
+  "not_requested" | "queued" | "processing" | "extracted" | "limited" | "failed";
+
+export interface ExtractionSummary {
+  status: ExtractionStatus;
+  errorCode: string | null;
+  errorMessage: string | null;
+  sourceHost: string | null;
+  hasQueryParams: boolean;
+  requiresQueryConsent: boolean;
+  canRequestExtraction: boolean;
+  siteName: string | null;
+  wordCount: number | null;
+  extractedAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface ExtractionDetail extends ExtractionSummary {
+  title: string | null;
+  description: string | null;
+  language: string | null;
+  readableText: string | null;
+  httpStatus: number | null;
+  requestedAt: string | null;
+  startedAt: string | null;
+}
+
 export interface ResourceSummary {
   id: string;
   originalUrl: string;
@@ -25,10 +52,12 @@ export interface ResourceSummary {
   version: number;
   createdAt: string;
   updatedAt: string;
+  extraction: ExtractionSummary;
 }
 
 export interface ResourceDetail extends ResourceSummary {
   note: string | null;
+  extraction: ExtractionDetail;
 }
 
 export interface ResourceListPage {
@@ -260,5 +289,20 @@ export const resourcesApi = {
       ...contextOpts(authContext),
       body: JSON.stringify(input),
     });
+  },
+  requestExtraction(
+    resourceId: string,
+    input: { allowQueryParams?: boolean; expectedUrl?: string; expectedVersion?: number } = {},
+    authContext?: CapturedAuthContext | null,
+  ) {
+    return requestJson<ResourceDetail>(
+      `/api/resources/${encodeURIComponent(resourceId)}/extraction`,
+      {
+        method: "POST",
+        validate: isResourceDetail,
+        ...contextOpts(authContext),
+        body: JSON.stringify(input),
+      },
+    );
   },
 };

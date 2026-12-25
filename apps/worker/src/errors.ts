@@ -7,11 +7,16 @@ import { sanitizeJobErrorCode } from "@saved-resources/shared";
 export class TransientJobError extends Error {
   readonly code: string;
   readonly retryable = true;
+  readonly retryAfterMs: number | undefined;
 
-  constructor(code: string, message?: string) {
+  constructor(code: string, message?: string, retryAfterMs?: number) {
     super(message ?? code);
     this.name = "TransientJobError";
     this.code = sanitizeJobErrorCode(code, "TRANSIENT_FAILURE");
+    this.retryAfterMs =
+      retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs >= 0
+        ? Math.min(300_000, Math.round(retryAfterMs))
+        : undefined;
   }
 }
 
@@ -33,6 +38,7 @@ export class PermanentJobError extends Error {
 export interface ClassifiedJobError {
   code: string;
   permanent: boolean;
+  retryAfterMs?: number;
 }
 
 /**
@@ -45,7 +51,11 @@ export function classifyJobError(error: unknown): ClassifiedJobError {
     return { code: error.code, permanent: true };
   }
   if (error instanceof TransientJobError) {
-    return { code: error.code, permanent: false };
+    return {
+      code: error.code,
+      permanent: false,
+      ...(error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}),
+    };
   }
   if (error instanceof Error && error.name === "AbortError") {
     return { code: "HANDLER_TIMEOUT", permanent: false };

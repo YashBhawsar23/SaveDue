@@ -10,6 +10,12 @@ import {
   isUrlLikeSearchTerm,
   type ResourceSort,
 } from "@saved-resources/shared/search-validation";
+import type { ExtractionStatus } from "@saved-resources/shared/extraction";
+import {
+  EFFECTIVE_EXTRACTION_ERROR_FROM_JOIN_SQL,
+  EFFECTIVE_EXTRACTION_STATUS_FROM_JOIN_SQL,
+  scheduleResourceExtractionTx,
+} from "./extractions-repo.js";
 import {
   checkReferences,
   lockOwner,
@@ -22,6 +28,24 @@ import { withUserTransaction } from "./transactions.js";
 
 export type ResourceLifecycleStatus = "active" | "archived";
 export type ResourceProcessingLifecycleStatus = "manual";
+
+export interface ResourceExtractionView {
+  status: ExtractionStatus;
+  errorCode: string | null;
+  sourceHost: string | null;
+  sourceHadQuery: boolean;
+  extractedTitle: string | null;
+  extractedDescription: string | null;
+  siteName: string | null;
+  language: string | null;
+  readableText: string | null;
+  wordCount: number | null;
+  httpStatus: number | null;
+  requestedAt: Date | null;
+  startedAt: Date | null;
+  extractedAt: Date | null;
+  updatedAt: Date | null;
+}
 
 export interface ResourceRecord {
   categoryId: string | null;
@@ -41,6 +65,7 @@ export interface ResourceRecord {
   version: number;
   createdAt: Date;
   updatedAt: Date;
+  extraction: ResourceExtractionView;
 }
 
 interface RawResourceRow {
@@ -61,6 +86,23 @@ interface RawResourceRow {
   version: number;
   created_at: Date;
   updated_at: Date;
+  ext_status?: ExtractionStatus | null;
+  ext_error_code?: string | null;
+  ext_source_host?: string | null;
+  ext_source_had_query?: boolean | null;
+  ext_title?: string | null;
+  ext_description?: string | null;
+  ext_site_name?: string | null;
+  ext_language?: string | null;
+  ext_readable_text?: string | null;
+  ext_word_count?: number | null;
+  ext_http_status?: number | null;
+  ext_requested_at?: Date | null;
+  ext_started_at?: Date | null;
+  ext_extracted_at?: Date | null;
+  ext_updated_at?: Date | null;
+  ext_job_status?: string | null;
+  ext_job_error_code?: string | null;
 }
 
 const RESOURCE_COLUMNS = `
@@ -80,8 +122,30 @@ const RESOURCE_COLUMNS = `
 `;
 const SUMMARY = `${RESOURCE_COLUMNS},
  ARRAY(SELECT tag_id FROM app.resource_tags t WHERE t.user_id=resources.user_id AND t.resource_id=resources.id ORDER BY tag_id) AS tag_ids,
- EXISTS(SELECT 1 FROM app.personal_notes n WHERE n.user_id=resources.user_id AND n.resource_id=resources.id) AS has_note`;
-const DETAIL = `${SUMMARY}, (SELECT body FROM app.personal_notes n WHERE n.user_id=resources.user_id AND n.resource_id=resources.id) AS note`;
+ EXISTS(SELECT 1 FROM app.personal_notes n WHERE n.user_id=resources.user_id AND n.resource_id=resources.id) AS has_note,
+ (SELECT ${EFFECTIVE_EXTRACTION_STATUS_FROM_JOIN_SQL}
+  FROM app.resource_extractions e
+  LEFT JOIN app.background_jobs j ON j.user_id=e.user_id AND j.id=e.active_job_id
+  WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_status,
+ (SELECT ${EFFECTIVE_EXTRACTION_ERROR_FROM_JOIN_SQL}
+  FROM app.resource_extractions e
+  LEFT JOIN app.background_jobs j ON j.user_id=e.user_id AND j.id=e.active_job_id
+  WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_error_code,
+ (SELECT e.source_host FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_source_host,
+ (SELECT e.source_had_query FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_source_had_query,
+ (SELECT e.site_name FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_site_name,
+ (SELECT e.word_count FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_word_count,
+ (SELECT e.extracted_at FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_extracted_at,
+ (SELECT e.updated_at FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_updated_at`;
+const DETAIL = `${SUMMARY},
+ (SELECT body FROM app.personal_notes n WHERE n.user_id=resources.user_id AND n.resource_id=resources.id) AS note,
+ (SELECT e.extracted_title FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_title,
+ (SELECT e.extracted_description FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_description,
+ (SELECT e.language FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_language,
+ (SELECT e.readable_text FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_readable_text,
+ (SELECT e.http_status FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_http_status,
+ (SELECT e.requested_at FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_requested_at,
+ (SELECT e.started_at FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_started_at`;
 
 function mapRow(row: RawResourceRow): ResourceRecord {
   return {
@@ -102,6 +166,23 @@ function mapRow(row: RawResourceRow): ResourceRecord {
     version: row.version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    extraction: {
+      status: row.ext_status ?? "not_requested",
+      errorCode: row.ext_error_code ?? null,
+      sourceHost: row.ext_source_host ?? null,
+      sourceHadQuery: row.ext_source_had_query ?? false,
+      extractedTitle: row.ext_title ?? null,
+      extractedDescription: row.ext_description ?? null,
+      siteName: row.ext_site_name ?? null,
+      language: row.ext_language ?? null,
+      readableText: row.ext_readable_text ?? null,
+      wordCount: row.ext_word_count ?? null,
+      httpStatus: row.ext_http_status ?? null,
+      requestedAt: row.ext_requested_at ?? null,
+      startedAt: row.ext_started_at ?? null,
+      extractedAt: row.ext_extracted_at ?? null,
+      updatedAt: row.ext_updated_at ?? null,
+    },
   };
 }
 
@@ -111,6 +192,9 @@ export interface CreateResourceInput extends OrganisationInput {
   userTitle: string | null;
   userDescription: string | null;
   quotaPerUser: number;
+  allowAutoEnqueue?: boolean;
+  userMaxPendingJobs?: number;
+  globalMaxPendingJobs?: number;
 }
 
 export type CreateResourceResult =
@@ -198,6 +282,23 @@ export async function createResource(
     }
 
     await writeChildren(tx, userId, id, input.tagIds, input.note ?? undefined);
+    // Schedule asynchronous extraction inside the SAME owner transaction (save-first:
+    // ineligible/sensitive/query-bearing/quota-limited links still commit cleanly!).
+    const sched = await scheduleResourceExtractionTx(tx, {
+      userId,
+      resourceId: id,
+      normalisedUrl: input.normalisedUrl,
+      allowQueryParams: false,
+      resetExisting: false,
+      ...(input.allowAutoEnqueue !== undefined ? { allowAutoEnqueue: input.allowAutoEnqueue } : {}),
+      ...(input.userMaxPendingJobs !== undefined
+        ? { userMaxPendingJobs: input.userMaxPendingJobs }
+        : {}),
+      ...(input.globalMaxPendingJobs !== undefined
+        ? { globalMaxPendingJobs: input.globalMaxPendingJobs }
+        : {}),
+    });
+    const now = new Date();
     return {
       ok: true,
       resource: mapRow({
@@ -205,6 +306,29 @@ export async function createResource(
         tag_ids: [...(input.tagIds ?? [])].sort(),
         note: input.note ?? null,
         has_note: !!input.note,
+        ext_status: sched.status === "queued" ? "queued" : "not_requested",
+        ext_error_code:
+          sched.status === "not_requested" ||
+          sched.status === "quota_exceeded" ||
+          sched.status === "queue_full"
+            ? sched.errorCode
+            : null,
+        ext_source_host:
+          sched.status === "queued" ||
+          sched.status === "not_requested" ||
+          sched.status === "quota_exceeded" ||
+          sched.status === "queue_full"
+            ? sched.sourceHost
+            : null,
+        ext_source_had_query:
+          sched.status === "queued" ||
+          sched.status === "not_requested" ||
+          sched.status === "quota_exceeded" ||
+          sched.status === "queue_full"
+            ? sched.sourceHadQuery
+            : false,
+        ext_requested_at: sched.status === "queued" ? now : null,
+        ext_updated_at: now,
       }),
     };
   });
@@ -245,6 +369,7 @@ export interface ListResourcesInput {
   status?: ResourceLifecycleStatus;
   isFavourite?: boolean;
   processingStatus?: ResourceProcessingLifecycleStatus;
+  extractionStatus?: ExtractionStatus;
   /** Inclusive UTC instant for local-midnight `savedFrom`. */
   savedFromUtc?: Date;
   /** Exclusive UTC instant for next-day local-midnight `savedTo`. */
@@ -364,6 +489,15 @@ export async function listResources(
     }
     if (input.processingStatus !== undefined) {
       where.push(`resources.processing_status = ${push(input.processingStatus)}`);
+    }
+    if (input.extractionStatus !== undefined) {
+      const esParam = push(input.extractionStatus);
+      where.push(
+        `COALESCE((SELECT ${EFFECTIVE_EXTRACTION_STATUS_FROM_JOIN_SQL}
+          FROM app.resource_extractions e
+          LEFT JOIN app.background_jobs j ON j.user_id = e.user_id AND j.id = e.active_job_id
+          WHERE e.user_id = resources.user_id AND e.resource_id = resources.id), 'not_requested') = ${esParam}`,
+      );
     }
 
     // 4. Saved-date range (inclusive start, exclusive next-day end).
@@ -523,6 +657,9 @@ export interface UpdateResourceInput extends OrganisationInput {
   userDescription?: string | null;
   isFavourite?: boolean;
   status?: ResourceLifecycleStatus;
+  allowAutoEnqueue?: boolean;
+  userMaxPendingJobs?: number;
+  globalMaxPendingJobs?: number;
 }
 
 export type UpdateResourceResult =
@@ -645,10 +782,72 @@ export async function updateResource(
         tagsChanged ? tags : undefined,
         note !== current.note ? note : undefined,
       );
+      const urlChanged = nextNormalisedUrl !== current.normalised_url;
+      let nextExtFields: Partial<RawResourceRow> = {};
+      if (urlChanged) {
+        const sched = await scheduleResourceExtractionTx(tx, {
+          userId,
+          resourceId,
+          normalisedUrl: nextNormalisedUrl,
+          allowQueryParams: false,
+          resetExisting: true,
+          ...(input.allowAutoEnqueue !== undefined
+            ? { allowAutoEnqueue: input.allowAutoEnqueue }
+            : {}),
+          ...(input.userMaxPendingJobs !== undefined
+            ? { userMaxPendingJobs: input.userMaxPendingJobs }
+            : {}),
+          ...(input.globalMaxPendingJobs !== undefined
+            ? { globalMaxPendingJobs: input.globalMaxPendingJobs }
+            : {}),
+        });
+        const now = new Date();
+        nextExtFields = {
+          ext_status: sched.status === "queued" ? "queued" : "not_requested",
+          ext_error_code:
+            sched.status === "not_requested" ||
+            sched.status === "quota_exceeded" ||
+            sched.status === "queue_full"
+              ? sched.errorCode
+              : null,
+          ext_source_host:
+            sched.status === "queued" ||
+            sched.status === "not_requested" ||
+            sched.status === "quota_exceeded" ||
+            sched.status === "queue_full"
+              ? sched.sourceHost
+              : null,
+          ext_source_had_query:
+            sched.status === "queued" ||
+            sched.status === "not_requested" ||
+            sched.status === "quota_exceeded" ||
+            sched.status === "queue_full"
+              ? sched.sourceHadQuery
+              : false,
+          ext_title: null,
+          ext_description: null,
+          ext_site_name: null,
+          ext_language: null,
+          ext_readable_text: null,
+          ext_word_count: null,
+          ext_http_status: null,
+          ext_extracted_at: null,
+          ext_started_at: null,
+          ext_requested_at: sched.status === "queued" ? now : null,
+          ext_updated_at: now,
+        };
+      }
       await tx.query("RELEASE SAVEPOINT sp_resource_update");
       return {
         ok: true,
-        resource: mapRow({ ...updated, tag_ids: tags, note, has_note: note !== null }),
+        resource: mapRow({
+          ...current,
+          ...updated,
+          tag_ids: tags,
+          note,
+          has_note: note !== null,
+          ...nextExtFields,
+        }),
       };
     } catch (err) {
       await tx.query("ROLLBACK TO SAVEPOINT sp_resource_update");

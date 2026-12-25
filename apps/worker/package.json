@@ -10,8 +10,10 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
+    "@mozilla/readability": "^0.6.0",
     "@saved-resources/database": "0.1.0",
     "@saved-resources/shared": "0.1.0",
+    "linkedom": "^0.18.15",
     "zod": "^4.6.7"
   }
 }

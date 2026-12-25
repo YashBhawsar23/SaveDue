@@ -128,7 +128,6 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
       "app.verifications",
       "app.rate_limits",
       "app.user_preferences",
-      "app.resources",
       "app.categories",
       "app.tags",
       "app.resource_tags",
@@ -139,6 +138,15 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
         code: "42501",
       });
     }
+
+    // Stage 09: worker has column-restricted SELECT (id, user_id, normalised_url) on app.resources
+    // strictly scoped to actively leased running `resource.extract` jobs only.
+    for (const forbiddenCol of ["user_title", "user_description", "original_url"]) {
+      await expect(
+        workerPool.query(`SELECT ${forbiddenCol} FROM app.resources LIMIT 1`),
+      ).rejects.toMatchObject({ code: "42501" });
+    }
+    expect((await workerPool.query("SELECT id FROM app.resources")).rowCount).toBe(0);
 
     await expect(
       workerPool.query(
@@ -406,7 +414,7 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
     expect(dupAfterDone.status).toBe("duplicate");
 
     // Genuine legacy pre-0008 row (request_schedule_kind = NULL after upgrade) fails closed with conflict!
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 3);
     let legacyJobId = "";
     try {
       const legacyInsert = await withUserTransaction(appPool, bob.userId, (tx) =>
@@ -604,8 +612,8 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
     expect(stats.queued).toBe(1);
     expect(stats.succeeded).toBe(0);
 
-    // Disposable migration 0008 down & re-up preserves queued row & stage-08 marker.
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
+    // Disposable migration 0010/0009/0008 down & re-up preserves queued row & stage markers.
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 3);
     expect(await checkDatabaseReadiness(appPool, { requiredStageVersion: "stage-08" })).toEqual({
       ready: true,
     });

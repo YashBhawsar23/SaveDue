@@ -747,10 +747,22 @@ export function LibraryPage() {
                     {archived ||
                     resource.isFavourite ||
                     resource.categoryId ||
-                    resource.tagIds.length > 0 ? (
+                    resource.tagIds.length > 0 ||
+                    resource.extraction.status !== "not_requested" ? (
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                         {resource.isFavourite ? <Badge tone="star">Favourite</Badge> : null}
                         {archived ? <Badge tone="warning">Archived</Badge> : null}
+                        {resource.extraction.status === "queued" ? (
+                          <Badge tone="neutral">Queued</Badge>
+                        ) : resource.extraction.status === "processing" ? (
+                          <Badge tone="accent">Extracting</Badge>
+                        ) : resource.extraction.status === "extracted" ? (
+                          <Badge tone="success">Extracted</Badge>
+                        ) : resource.extraction.status === "limited" ? (
+                          <Badge tone="warning">Limited</Badge>
+                        ) : resource.extraction.status === "failed" ? (
+                          <Badge tone="danger">Extraction failed</Badge>
+                        ) : null}
                         {resource.categoryId ? (
                           <Badge tone="accent">{categoryName ?? "Category"}</Badge>
                         ) : null}

@@ -29,6 +29,10 @@
       "types": "./dist/search-validation.d.ts",
       "import": "./dist/search-validation.js"
     },
+    "./extraction": {
+      "types": "./dist/extraction.d.ts",
+      "import": "./dist/extraction.js"
+    },
     "./env": {
       "types": "./dist/env.d.ts",
       "import": "./dist/env.js"
