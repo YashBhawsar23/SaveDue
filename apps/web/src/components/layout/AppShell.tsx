@@ -9,6 +9,7 @@ import { buttonClassName } from "../ui/button-styles.js";
 import {
   BrandMark,
   IconBookmark,
+  IconClock,
   IconClose,
   IconDevices,
   IconFolder,
@@ -42,6 +43,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pathname = location.pathname;
   const drawerOpen = drawerOpenForPath === pathname;
   const isLibraryActive = pathname === "/app" || pathname.startsWith("/app/resources/");
+  const isRemindersActive = pathname === "/app/reminders";
   const isCategoriesActive = pathname === "/app/categories";
   const isTagsActive = pathname === "/app/tags";
 
@@ -148,6 +150,15 @@ export function AppShell({ children }: { children: ReactNode }) {
           >
             <IconBookmark className="h-4 w-4 shrink-0" />
             <span>Library</span>
+          </Link>
+          <Link
+            to="/app/reminders"
+            onClick={onNavigate}
+            aria-current={isRemindersActive ? "page" : undefined}
+            className={navItemClass(isRemindersActive)}
+          >
+            <IconClock className="h-4 w-4 shrink-0" />
+            <span>Reminders</span>
           </Link>
           <Link
             to="/app/categories"

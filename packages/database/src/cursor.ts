@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { ReminderView } from "@saved-resources/shared/reminders";
 import type { ResourceSort } from "@saved-resources/shared/search-validation";
 
 const ISO_MS_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -67,7 +68,7 @@ export type DecodedResourceCursor =
     }
   | {
       version: 2;
-      sort: "title-asc" | "title-desc";
+      sort: "title-asc" | "title-desc" | "reminder-asc";
       fingerprint: string;
       id: string;
     };
@@ -76,7 +77,7 @@ export type EncodeResourceCursorInput =
   | { createdAt: Date; id: string; fingerprint?: undefined; sort?: "newest" }
   | { sort: "newest" | "oldest"; fingerprint: string; createdAt: Date; id: string }
   | { sort: "updated"; fingerprint: string; updatedAt: Date; id: string }
-  | { sort: "title-asc" | "title-desc"; fingerprint: string; id: string };
+  | { sort: "title-asc" | "title-desc" | "reminder-asc"; fingerprint: string; id: string };
 
 /**
  * Encodes a lossless keyset cursor.
@@ -168,7 +169,11 @@ export function decodeResourceCursor(
       if (!updatedAt) return null;
       return { version: 2, sort: "updated", fingerprint: parsed.f, updatedAt, id };
     }
-    if (targetSort === "title-asc" || targetSort === "title-desc") {
+    if (
+      targetSort === "title-asc" ||
+      targetSort === "title-desc" ||
+      targetSort === "reminder-asc"
+    ) {
       if (keys.length !== 3) return null;
       return { version: 2, sort: targetSort, fingerprint: parsed.f, id };
     }
@@ -196,4 +201,43 @@ export function decodeDictionaryCursor(raw: string): DecodedDictionaryCursor | n
   const decoded = decodeResourceCursor(raw);
   if (!decoded || decoded.version !== 1) return null;
   return decoded;
+}
+
+export interface DecodedReminderCursor {
+  view: ReminderView;
+  dueAt: Date;
+  id: string;
+}
+
+/**
+ * Encodes a lossless keyset cursor bound to the reminder view (`upcoming` | `overdue`).
+ */
+export function encodeReminderCursor(input: DecodedReminderCursor): string {
+  const payload = { r: 1, vw: input.view, d: input.dueAt.toISOString(), i: input.id };
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+}
+
+/**
+ * Strictly validates a reminder list pagination cursor against the requested view.
+ */
+export function decodeReminderCursor(
+  raw: string,
+  expectedView: ReminderView,
+): DecodedReminderCursor | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 512) return null;
+  if (!/^[A-Za-z0-9_-]+$/.test(trimmed)) return null;
+  try {
+    const json = Buffer.from(trimmed, "base64url").toString("utf8");
+    const parsed = JSON.parse(json) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const keys = Object.keys(parsed);
+    if (keys.length !== 4 || parsed.r !== 1 || parsed.vw !== expectedView) return null;
+    const dueAt = parseIsoMs(parsed.d);
+    if (!dueAt || typeof parsed.i !== "string" || !UUID_PATTERN.test(parsed.i)) return null;
+    return { view: expectedView, dueAt, id: parsed.i.toLowerCase() };
+  } catch {
+    return null;
+  }
 }

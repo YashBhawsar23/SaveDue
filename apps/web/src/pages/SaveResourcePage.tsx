@@ -13,12 +13,18 @@ import {
 } from "@saved-resources/shared/resource-url";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { ReminderFormFields } from "../components/reminders/ReminderFormFields.js";
+import {
+  createEmptyReminderDraft,
+  validateReminderDraftForSubmit,
+  type ReminderDraftState,
+} from "../components/reminders/reminder-form-utils.js";
 import { CategorySelect, TagSelector } from "../components/resources/ResourceFormFields.js";
 import { Alert } from "../components/ui/Alert.js";
 import { Button } from "../components/ui/Button.js";
 import { buttonClassName } from "../components/ui/button-styles.js";
 import { FormField, TextArea, TextInput } from "../components/ui/Field.js";
-import { IconChevronLeft, IconLink } from "../components/ui/Icons.js";
+import { IconChevronLeft, IconClock, IconLink } from "../components/ui/Icons.js";
 import { useAuth } from "../auth-hooks.js";
 import {
   useCategoriesInfinite,
@@ -47,6 +53,7 @@ interface SaveFieldErrors {
 export function SaveResourcePage() {
   const { account, sessionGeneration, isCurrentSession } = useAuth();
   const userId = account?.user.id ?? "";
+  const accountTimezone = account?.preferences.timezone || "UTC";
   const queryClient = useQueryClient();
   const handleAuthExpiry = useAuthExpiryRedirect();
   const { setDirty } = useDirtyGuard();
@@ -61,6 +68,11 @@ export function SaveResourcePage() {
   const [categoryId, setCategoryId] = useState("");
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [note, setNote] = useState("");
+  const [showReminder, setShowReminder] = useState(false);
+  const [reminderDraft, setReminderDraft] = useState<ReminderDraftState>(() =>
+    createEmptyReminderDraft(accountTimezone),
+  );
+  const [reminderError, setReminderError] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
@@ -77,8 +89,17 @@ export function SaveResourcePage() {
   );
   const tagById = useMissingDictionaryEntries(userId, "tags", tagIds, tagsQuery.byId);
 
+  const hasReminderInput = Boolean(
+    reminderDraft.localDate.trim() || reminderDraft.localTime.trim(),
+  );
   const isDirty = Boolean(
-    url.trim() || title.trim() || description.trim() || categoryId || tagIds.length || note.trim(),
+    url.trim() ||
+    title.trim() ||
+    description.trim() ||
+    categoryId ||
+    tagIds.length ||
+    note.trim() ||
+    hasReminderInput,
   );
 
   useEffect(() => {
@@ -93,6 +114,8 @@ export function SaveResourcePage() {
     setCategoryId("");
     setTagIds([]);
     setNote("");
+    setReminderDraft(createEmptyReminderDraft(accountTimezone));
+    setReminderError(null);
     setError(null);
     setFieldErrors({});
     setDuplicateId(null);
@@ -104,6 +127,7 @@ export function SaveResourcePage() {
     if (submittingRef.current) return;
     setError(null);
     setFieldErrors({});
+    setReminderError(null);
     setDuplicateId(null);
     setSavedResource(null);
 
@@ -157,6 +181,26 @@ export function SaveResourcePage() {
       return;
     }
 
+    let reminderPayload:
+      | {
+          localDate: string;
+          localTime: string;
+          expectedTimezone: string;
+          disambiguation?: "earlier" | "later";
+          expectedOffsetMinutes?: number;
+        }
+      | undefined;
+    if (hasReminderInput) {
+      const remCheck = validateReminderDraftForSubmit(reminderDraft, accountTimezone);
+      if (!remCheck.ok) {
+        setReminderError(remCheck.message);
+        setShowReminder(true);
+        setError("Please review the reminder schedule before saving.");
+        return;
+      }
+      reminderPayload = remCheck.payload;
+    }
+
     // Preserve the validated original URL input; the API normalises separately for duplicate checks.
     const payload: CreateResourceInput = {
       url: urlCheck.originalUrl,
@@ -165,6 +209,7 @@ export function SaveResourcePage() {
       ...(categoryId ? { categoryId } : {}),
       ...(tagIds.length > 0 ? { tagIds } : {}),
       ...(note.length > 0 ? { note } : {}),
+      ...(reminderPayload ? { reminder: reminderPayload } : {}),
     };
 
     const capturedGen = sessionGeneration;
@@ -193,7 +238,12 @@ export function SaveResourcePage() {
     }
 
     queryClient.setQueryData(queryKeys.resourceDetail(userId, res.data.id), res.data);
-    await queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
+      ...(res.data.activeReminder
+        ? [queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) })]
+        : []),
+    ]);
     if (!isCurrentSession(capturedGen)) return;
     setDirty(false);
     setSavedResource(res.data);
@@ -203,6 +253,9 @@ export function SaveResourcePage() {
     setCategoryId("");
     setTagIds([]);
     setNote("");
+    setReminderDraft(createEmptyReminderDraft(accountTimezone));
+    setReminderError(null);
+    setShowReminder(false);
   };
 
   const noteCodePoints = countCodePoints(note);
@@ -403,6 +456,41 @@ export function SaveResourcePage() {
                   />
                 )}
               </FormField>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="border-t border-border pt-4">
+          <button
+            type="button"
+            aria-expanded={showReminder}
+            aria-controls="save-optional-reminder"
+            onClick={() => setShowReminder((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 rounded text-sm font-medium text-accent hover:text-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            <IconClock className="h-4 w-4" />
+            <span>
+              {showReminder ? "Hide revisit reminder" : "Set an optional revisit reminder"}
+            </span>
+          </button>
+
+          {showReminder ? (
+            <div
+              id="save-optional-reminder"
+              className="mt-4 rounded-lg border border-border bg-surface-subtle/40 p-4"
+            >
+              <ReminderFormFields
+                idPrefix="save-rem"
+                draft={reminderDraft}
+                accountTimezone={accountTimezone}
+                onChange={(next) => {
+                  setReminderDraft(next);
+                  setReminderError(null);
+                }}
+                disabled={submitting}
+                error={reminderError}
+                showClear
+              />
             </div>
           ) : null}
         </div>

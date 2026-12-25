@@ -13,6 +13,11 @@ import {
   extractionStatusSchema,
   extractionSummarySchema,
 } from "./extraction-schemas.js";
+import {
+  reminderScheduleInputSchema,
+  reminderSummarySchema,
+  resourceProgressStatusSchema,
+} from "./reminders-schemas.js";
 import { organisationFields } from "./organisation.js";
 import { z } from "zod";
 import {
@@ -86,6 +91,7 @@ export const createResourceRequestSchema = z
     ...organisationFields,
     title: resourceTitleFieldSchema.optional(),
     description: resourceDescriptionFieldSchema.optional(),
+    reminder: reminderScheduleInputSchema.optional(),
   })
   .strict();
 
@@ -106,6 +112,7 @@ export const updateResourceRequestSchema = z
     description: resourceDescriptionFieldSchema.optional(),
     isFavourite: z.boolean().optional(),
     status: resourceStatusSchema.optional(),
+    progressStatus: resourceProgressStatusSchema.optional(),
   })
   .strict()
   .refine(
@@ -115,6 +122,7 @@ export const updateResourceRequestSchema = z
       data.description !== undefined ||
       data.isFavourite !== undefined ||
       data.status !== undefined ||
+      data.progressStatus !== undefined ||
       data.categoryId !== undefined ||
       data.note !== undefined ||
       data.tagIds !== undefined,
@@ -237,12 +245,16 @@ export const resourceSummarySchema = z.object({
   description: z.string().nullable(),
   isFavourite: z.boolean(),
   status: resourceStatusSchema,
+  progressStatus: resourceProgressStatusSchema,
+  reviewedAt: z.string().nullable(),
+  completedAt: z.string().nullable(),
   processingStatus: resourceProcessingStatusSchema,
   archivedAt: z.string().nullable(),
   version: z.number().int().min(1),
   createdAt: z.string(),
   updatedAt: z.string(),
   extraction: extractionSummarySchema,
+  activeReminder: reminderSummarySchema.nullable(),
 });
 
 export const resourceResponseSchema = resourceSummarySchema.extend({

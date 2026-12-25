@@ -578,7 +578,11 @@ describe("Stage 10 — AI enrichment, RLS, durable quotas, provenance & suggesti
     expect(afterDis.json().status).toBe("disabled");
     expect(afterDis.json().errorCode).toBe("AI_DISABLED");
 
-    // Reversible migrations 0012 and 0011 down/up preserve resources cleanly!
+    // Reversible migrations 0013, 0012, and 0011 down/up preserve resources cleanly!
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-11" })).toEqual({
+      ready: true,
+    });
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-10" })).toEqual({
       ready: true,
     });
@@ -591,7 +595,7 @@ describe("Stage 10 — AI enrichment, RLS, durable quotas, provenance & suggesti
       ready: true,
     });
     await runMigrationsUp({ databaseUrl: testMigrationUrl });
-    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-10" })).toEqual({
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-11" })).toEqual({
       ready: true,
     });
   });

@@ -37,6 +37,10 @@
       "types": "./dist/enrichment.d.ts",
       "import": "./dist/enrichment.js"
     },
+    "./reminders": {
+      "types": "./dist/reminders.d.ts",
+      "import": "./dist/reminders.js"
+    },
     "./env": {
       "types": "./dist/env.d.ts",
       "import": "./dist/env.js"

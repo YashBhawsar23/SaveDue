@@ -78,6 +78,7 @@ const PROTECTED_API_PREFIXES = [
   "/api/sessions",
   "/api/account",
   "/api/ai",
+  "/api/reminders",
   "/api/resources",
   "/api/categories",
   "/api/tags",

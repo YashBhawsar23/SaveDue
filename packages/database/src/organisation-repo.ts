@@ -234,12 +234,27 @@ export async function bulkResources(pool: Pool, user: string, input: BulkRequest
     } else if (action === "delete") {
       affectedCount = (await tx.query(`DELETE FROM app.resources WHERE ${where}`, args)).rowCount!;
     } else {
+      const targetStatus = action === "archive" ? "archived" : "active";
       affectedCount = (
         await tx.query(
           `UPDATE app.resources SET status=$3,archived_at=CASE WHEN $3='archived' THEN statement_timestamp() END,${bump} WHERE ${where} AND status<>$3`,
-          [...args, action === "archive" ? "archived" : "active"],
+          [...args, targetStatus],
         )
       ).rowCount!;
+      if (action === "archive") {
+        // Stage 11 invariant: bulk archive atomically cancels any active reminders on
+        // archived resources (canonical lock order: users -> resources -> reminders).
+        // Restoring never silently recreates cancelled reminders.
+        await tx.query(
+          `UPDATE app.reminders
+           SET status = 'cancelled',
+               cancelled_at = date_trunc('milliseconds', statement_timestamp()),
+               version = version + 1,
+               updated_at = date_trunc('milliseconds', statement_timestamp())
+           WHERE user_id = $1 AND resource_id = ANY($2::uuid[]) AND status = 'scheduled'`,
+          args,
+        );
+      }
     }
     return {
       action,

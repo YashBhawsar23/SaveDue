@@ -60,6 +60,10 @@ function makeResource(overrides: Record<string, unknown> = {}) {
     isFavourite: false,
     status: "active",
     processingStatus: "manual",
+    progressStatus: "unreviewed",
+    reviewedAt: null,
+    completedAt: null,
+    activeReminder: null,
     extraction: {
       status: "not_requested",
       errorCode: null,

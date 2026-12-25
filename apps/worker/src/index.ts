@@ -45,7 +45,7 @@ async function openVerifiedWorkerPool(): Promise<Pool> {
     });
     const readiness = await checkDatabaseReadiness(pool, {
       timeoutMs: dbConfig.readinessTimeoutMs,
-      requiredStageVersion: "stage-10",
+      requiredStageVersion: "stage-11",
     });
     if (!readiness.ready) {
       throw new Error(`Worker database is not ready: ${readiness.reason}`);

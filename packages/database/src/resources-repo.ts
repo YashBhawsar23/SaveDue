@@ -17,6 +17,22 @@ import {
   scheduleResourceExtractionTx,
 } from "./extractions-repo.js";
 import {
+  isReminderOverdue,
+  resolveLocalDateTimeToUtc,
+  validateReminderBounds,
+  type AmbiguousTimeCandidate,
+  type ReminderSource,
+  type ReminderStatus,
+} from "@saved-resources/shared/reminders";
+import { isValidIanaTimezone } from "@saved-resources/shared/auth-validation";
+import {
+  cancelActiveReminderForResourceTx,
+  completeActiveReminderForResourceTx,
+  mapReminderRow,
+  type ReminderRecord,
+  type ScheduleInput,
+} from "./reminders-repo.js";
+import {
   checkReferences,
   lockOwner,
   writeChildren,
@@ -27,6 +43,7 @@ import type { Pool } from "pg";
 import { withUserTransaction } from "./transactions.js";
 
 export type ResourceLifecycleStatus = "active" | "archived";
+export type ResourceProgressStatus = "unreviewed" | "reviewed" | "completed";
 export type ResourceProcessingLifecycleStatus = "manual";
 
 export interface ResourceExtractionView {
@@ -60,12 +77,16 @@ export interface ResourceRecord {
   userDescription: string | null;
   isFavourite: boolean;
   status: ResourceLifecycleStatus;
+  progressStatus: ResourceProgressStatus;
+  reviewedAt: Date | null;
+  completedAt: Date | null;
   processingStatus: ResourceProcessingLifecycleStatus;
   archivedAt: Date | null;
   version: number;
   createdAt: Date;
   updatedAt: Date;
   extraction: ResourceExtractionView;
+  activeReminder: ReminderRecord | null;
 }
 
 interface RawResourceRow {
@@ -81,11 +102,31 @@ interface RawResourceRow {
   user_description: string | null;
   is_favourite: boolean;
   status: ResourceLifecycleStatus;
+  progress_status: ResourceProgressStatus;
+  reviewed_at: Date | null;
+  completed_at: Date | null;
   processing_status: ResourceProcessingLifecycleStatus;
   archived_at: Date | null;
   version: number;
   created_at: Date;
   updated_at: Date;
+  rem_id?: string | null;
+  rem_due_at?: Date | null;
+  rem_scheduled_timezone?: string | null;
+  rem_status?: ReminderStatus | null;
+  rem_version?: number | null;
+  rem_source?: ReminderSource | null;
+  rem_source_enrichment_id?: string | null;
+  rem_source_extraction_generation?: number | null;
+  rem_source_deadline_index?: number | null;
+  rem_source_deadline_decision?: "accepted" | "corrected" | null;
+  rem_source_deadline_date_iso?: string | null;
+  rem_source_deadline_label?: string | null;
+  rem_completed_at?: Date | null;
+  rem_cancelled_at?: Date | null;
+  rem_created_at?: Date | null;
+  rem_updated_at?: Date | null;
+  server_now?: Date | null;
   ext_status?: ExtractionStatus | null;
   ext_error_code?: string | null;
   ext_source_host?: string | null;
@@ -114,13 +155,57 @@ const RESOURCE_COLUMNS = `
   user_description,
   is_favourite,
   status,
+  progress_status,
+  reviewed_at,
+  completed_at,
   processing_status,
   archived_at,
   version,
   created_at,
   updated_at,category_id
 `;
-const SUMMARY = `${RESOURCE_COLUMNS},
+const QUALIFIED_RESOURCE_COLUMNS = `
+  resources.id,
+  resources.user_id,
+  resources.original_url,
+  resources.normalised_url,
+  resources.user_title,
+  resources.user_description,
+  resources.is_favourite,
+  resources.status,
+  resources.progress_status,
+  resources.reviewed_at,
+  resources.completed_at,
+  resources.processing_status,
+  resources.archived_at,
+  resources.version,
+  resources.created_at,
+  resources.updated_at,
+  resources.category_id
+`;
+const ACTIVE_REMINDER_JOIN_SQL = `LEFT JOIN app.reminders active_rem
+  ON active_rem.user_id = resources.user_id
+ AND active_rem.resource_id = resources.id
+ AND active_rem.status = 'scheduled'`;
+const ACTIVE_REMINDER_COLUMNS = `
+  active_rem.id AS rem_id,
+  active_rem.due_at AS rem_due_at,
+  active_rem.scheduled_timezone AS rem_scheduled_timezone,
+  active_rem.status AS rem_status,
+  active_rem.version AS rem_version,
+  active_rem.source AS rem_source,
+  active_rem.source_enrichment_id AS rem_source_enrichment_id,
+  active_rem.source_extraction_generation AS rem_source_extraction_generation,
+  active_rem.source_deadline_index AS rem_source_deadline_index,
+  active_rem.source_deadline_decision AS rem_source_deadline_decision,
+  active_rem.source_deadline_date_iso AS rem_source_deadline_date_iso,
+  active_rem.source_deadline_label AS rem_source_deadline_label,
+  active_rem.completed_at AS rem_completed_at,
+  active_rem.cancelled_at AS rem_cancelled_at,
+  active_rem.created_at AS rem_created_at,
+  active_rem.updated_at AS rem_updated_at,
+  date_trunc('milliseconds', now()) AS server_now`;
+const SUMMARY = `${QUALIFIED_RESOURCE_COLUMNS},
  ARRAY(SELECT tag_id FROM app.resource_tags t WHERE t.user_id=resources.user_id AND t.resource_id=resources.id ORDER BY tag_id) AS tag_ids,
  EXISTS(SELECT 1 FROM app.personal_notes n WHERE n.user_id=resources.user_id AND n.resource_id=resources.id) AS has_note,
  (SELECT ${EFFECTIVE_EXTRACTION_STATUS_FROM_JOIN_SQL}
@@ -136,7 +221,8 @@ const SUMMARY = `${RESOURCE_COLUMNS},
  (SELECT e.site_name FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_site_name,
  (SELECT e.word_count FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_word_count,
  (SELECT e.extracted_at FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_extracted_at,
- (SELECT e.updated_at FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_updated_at`;
+ (SELECT e.updated_at FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_updated_at,
+ ${ACTIVE_REMINDER_COLUMNS}`;
 const DETAIL = `${SUMMARY},
  (SELECT body FROM app.personal_notes n WHERE n.user_id=resources.user_id AND n.resource_id=resources.id) AS note,
  (SELECT e.extracted_title FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_title,
@@ -147,7 +233,32 @@ const DETAIL = `${SUMMARY},
  (SELECT e.requested_at FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_requested_at,
  (SELECT e.started_at FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_started_at`;
 
-function mapRow(row: RawResourceRow): ResourceRecord {
+function mapRow(row: RawResourceRow, nowUtc: Date = new Date()): ResourceRecord {
+  const activeReminder: ReminderRecord | null =
+    row.rem_id && row.rem_due_at && row.rem_scheduled_timezone && row.rem_status && row.rem_version
+      ? {
+          id: row.rem_id,
+          userId: row.user_id,
+          resourceId: row.id,
+          dueAt: row.rem_due_at,
+          scheduledTimezone: row.rem_scheduled_timezone,
+          status: row.rem_status,
+          version: row.rem_version,
+          source: row.rem_source ?? "manual",
+          sourceEnrichmentId: row.rem_source_enrichment_id ?? null,
+          sourceExtractionGeneration: row.rem_source_extraction_generation ?? null,
+          sourceDeadlineIndex: row.rem_source_deadline_index ?? null,
+          sourceDeadlineDecision: row.rem_source_deadline_decision ?? null,
+          sourceDeadlineDateIso: row.rem_source_deadline_date_iso ?? null,
+          sourceDeadlineLabel: row.rem_source_deadline_label ?? null,
+          completedAt: row.rem_completed_at ?? null,
+          cancelledAt: row.rem_cancelled_at ?? null,
+          createdAt: row.rem_created_at ?? row.created_at,
+          updatedAt: row.rem_updated_at ?? row.updated_at,
+          isOverdue: isReminderOverdue(row.rem_status, row.rem_due_at, nowUtc),
+        }
+      : null;
+
   return {
     id: row.id,
     categoryId: row.category_id,
@@ -161,6 +272,9 @@ function mapRow(row: RawResourceRow): ResourceRecord {
     userDescription: row.user_description,
     isFavourite: row.is_favourite,
     status: row.status,
+    progressStatus: row.progress_status,
+    reviewedAt: row.reviewed_at,
+    completedAt: row.completed_at,
     processingStatus: row.processing_status,
     archivedAt: row.archived_at,
     version: row.version,
@@ -183,6 +297,7 @@ function mapRow(row: RawResourceRow): ResourceRecord {
       extractedAt: row.ext_extracted_at ?? null,
       updatedAt: row.ext_updated_at ?? null,
     },
+    activeReminder,
   };
 }
 
@@ -195,13 +310,22 @@ export interface CreateResourceInput extends OrganisationInput {
   allowAutoEnqueue?: boolean;
   userMaxPendingJobs?: number;
   globalMaxPendingJobs?: number;
+  reminder?: ScheduleInput | undefined;
 }
 
 export type CreateResourceResult =
   | { ok: true; resource: ResourceRecord }
   | { ok: false; reason: "duplicate"; existingResourceId?: string }
   | { ok: false; reason: "quota_exceeded" }
-  | { ok: false; reason: "account_missing" };
+  | { ok: false; reason: "account_missing" }
+  | { ok: false; reason: "timezone_changed"; accountTimezone: string }
+  | {
+      ok: false;
+      reason: "invalid_schedule";
+      code: string;
+      message: string;
+      candidates?: AmbiguousTimeCandidate[];
+    };
 
 /**
  * Atomically creates a resource strictly scoped to `userId` inside an RLS-enforced
@@ -245,6 +369,59 @@ export async function createResource(
     }
 
     await checkReferences(tx, userId, input);
+
+    // Validate optional initial reminder BEFORE inserting the resource row so an invalid,
+    // past, nonexistent DST, ambiguous, or stale-timezone reminder never leaves partial data.
+    let resolvedReminderDueAt: Date | null = null;
+    let resolvedReminderTz: string | null = null;
+    let authoritativeNow: Date | null = null;
+    if (input.reminder) {
+      // Always read wall-clock `clock_timestamp()` after lockOwner() so scheduling bounds
+      // never rely on a stale transaction-start `now()` timestamp.
+      const nowRes = await tx.query<{ now_ts: Date }>(
+        `SELECT date_trunc('milliseconds', clock_timestamp()) AS now_ts`,
+      );
+      authoritativeNow = nowRes.rows[0]!.now_ts;
+      const prefRes = await tx.query<{ timezone: string }>(
+        `SELECT timezone FROM app.user_preferences WHERE user_id = $1`,
+        [userId],
+      );
+      const rawTz = prefRes.rows[0]?.timezone ?? "UTC";
+      const accountTimezone = isValidIanaTimezone(rawTz) ? rawTz : "UTC";
+      if (input.reminder.expectedTimezone !== accountTimezone) {
+        return { ok: false, reason: "timezone_changed", accountTimezone };
+      }
+      const resolved = resolveLocalDateTimeToUtc(
+        input.reminder.localDate,
+        input.reminder.localTime,
+        accountTimezone,
+        {
+          disambiguation: input.reminder.disambiguation,
+          expectedOffsetMinutes: input.reminder.expectedOffsetMinutes,
+        },
+      );
+      if (!resolved.ok) {
+        return {
+          ok: false,
+          reason: "invalid_schedule",
+          code: resolved.reason.toUpperCase(),
+          message: resolved.message,
+          ...(resolved.candidates ? { candidates: resolved.candidates } : {}),
+        };
+      }
+      const bounds = validateReminderBounds(resolved.utc, authoritativeNow);
+      if (!bounds.valid) {
+        return {
+          ok: false,
+          reason: "invalid_schedule",
+          code: bounds.reason === "in_past" ? "REMINDER_IN_PAST" : "REMINDER_TOO_FAR",
+          message: bounds.message,
+        };
+      }
+      resolvedReminderDueAt = resolved.utc;
+      resolvedReminderTz = accountTimezone;
+    }
+
     const id = randomUUID();
     const insertRes = await tx.query<RawResourceRow>(
       `INSERT INTO app.resources (
@@ -282,6 +459,51 @@ export async function createResource(
     }
 
     await writeChildren(tx, userId, id, input.tagIds, input.note ?? undefined);
+
+    let createdReminder: ReminderRecord | null = null;
+    if (resolvedReminderDueAt && resolvedReminderTz && authoritativeNow) {
+      const remId = randomUUID();
+      const remInsert = await tx.query<{
+        id: string;
+        user_id: string;
+        resource_id: string;
+        due_at: Date;
+        scheduled_timezone: string;
+        status: ReminderStatus;
+        version: number;
+        source: ReminderSource;
+        source_enrichment_id: string | null;
+        source_extraction_generation: number | null;
+        source_deadline_index: number | null;
+        source_deadline_decision: "accepted" | "corrected" | null;
+        source_deadline_date_iso: string | null;
+        source_deadline_label: string | null;
+        completed_at: Date | null;
+        cancelled_at: Date | null;
+        created_at: Date;
+        updated_at: Date;
+      }>(
+        `INSERT INTO app.reminders (
+           id, user_id, resource_id, due_at, scheduled_timezone, status, version, source,
+           created_at, updated_at
+         )
+         VALUES ($1, $2, $3, $4, $5, 'scheduled', 1, 'manual', $6, $6)
+         RETURNING id, user_id, resource_id, due_at, scheduled_timezone, status, version, source,
+                   source_enrichment_id, source_extraction_generation, source_deadline_index,
+                   source_deadline_decision, source_deadline_date_iso, source_deadline_label,
+                   completed_at, cancelled_at, created_at, updated_at`,
+        [
+          remId,
+          userId,
+          id,
+          resolvedReminderDueAt.toISOString(),
+          resolvedReminderTz,
+          authoritativeNow.toISOString(),
+        ],
+      );
+      createdReminder = mapReminderRow(remInsert.rows[0]!, authoritativeNow);
+    }
+
     // Schedule asynchronous extraction inside the SAME owner transaction (save-first:
     // ineligible/sensitive/query-bearing/quota-limited links still commit cleanly!).
     const sched = await scheduleResourceExtractionTx(tx, {
@@ -301,35 +523,41 @@ export async function createResource(
     const now = new Date();
     return {
       ok: true,
-      resource: mapRow({
-        ...created,
-        tag_ids: [...(input.tagIds ?? [])].sort(),
-        note: input.note ?? null,
-        has_note: !!input.note,
-        ext_status: sched.status === "queued" ? "queued" : "not_requested",
-        ext_error_code:
-          sched.status === "not_requested" ||
-          sched.status === "quota_exceeded" ||
-          sched.status === "queue_full"
-            ? sched.errorCode
-            : null,
-        ext_source_host:
-          sched.status === "queued" ||
-          sched.status === "not_requested" ||
-          sched.status === "quota_exceeded" ||
-          sched.status === "queue_full"
-            ? sched.sourceHost
-            : null,
-        ext_source_had_query:
-          sched.status === "queued" ||
-          sched.status === "not_requested" ||
-          sched.status === "quota_exceeded" ||
-          sched.status === "queue_full"
-            ? sched.sourceHadQuery
-            : false,
-        ext_requested_at: sched.status === "queued" ? now : null,
-        ext_updated_at: now,
-      }),
+      resource: {
+        ...mapRow(
+          {
+            ...created,
+            tag_ids: [...(input.tagIds ?? [])].sort(),
+            note: input.note ?? null,
+            has_note: !!input.note,
+            ext_status: sched.status === "queued" ? "queued" : "not_requested",
+            ext_error_code:
+              sched.status === "not_requested" ||
+              sched.status === "quota_exceeded" ||
+              sched.status === "queue_full"
+                ? sched.errorCode
+                : null,
+            ext_source_host:
+              sched.status === "queued" ||
+              sched.status === "not_requested" ||
+              sched.status === "quota_exceeded" ||
+              sched.status === "queue_full"
+                ? sched.sourceHost
+                : null,
+            ext_source_had_query:
+              sched.status === "queued" ||
+              sched.status === "not_requested" ||
+              sched.status === "quota_exceeded" ||
+              sched.status === "queue_full"
+                ? sched.sourceHadQuery
+                : false,
+            ext_requested_at: sched.status === "queued" ? now : null,
+            ext_updated_at: now,
+          },
+          authoritativeNow ?? now,
+        ),
+        activeReminder: createdReminder,
+      },
     };
   });
 }
@@ -346,11 +574,12 @@ export async function getResourceById(
     const res = await tx.query<RawResourceRow>(
       `SELECT ${DETAIL}
        FROM app.resources
-       WHERE id = $1 AND user_id = $2`,
+       ${ACTIVE_REMINDER_JOIN_SQL}
+       WHERE resources.id = $1 AND resources.user_id = $2`,
       [resourceId, userId],
     );
     const row = res.rows[0];
-    return row ? mapRow(row) : null;
+    return row ? mapRow(row, row.server_now ?? new Date()) : null;
   });
 }
 
@@ -397,6 +626,8 @@ const SORT_ORDER_BY: Record<ResourceSort, string> = {
   updated: "resources.updated_at DESC, resources.id DESC",
   "title-asc": `${TITLE_SORT_EXPR} ASC, resources.id ASC`,
   "title-desc": `${TITLE_SORT_EXPR} DESC, resources.id DESC`,
+  "reminder-asc":
+    "active_rem.due_at ASC NULLS LAST, CASE WHEN active_rem.id IS NOT NULL THEN resources.id END ASC NULLS LAST, resources.created_at DESC, resources.id DESC",
 };
 
 const SEARCH_DOC_EXPR = `(
@@ -517,7 +748,7 @@ export async function listResources(
     // PostgreSQL evaluates `SEARCH_DOC_EXPR` once per row even on max 20-term queries (avoiding
     // 20x duplicate subplan evaluation when LATERAL subqueries are inlined).
     // Literal URL-like terms still support escaped ILIKE substring fallback.
-    let fromClause = "FROM app.resources";
+    let fromClause = `FROM app.resources\n       ${ACTIVE_REMINDER_JOIN_SQL}`;
     if (hasSearch) {
       const terms = input.searchTerms!;
       const lexicalTerms: string[] = [];
@@ -552,7 +783,7 @@ export async function listResources(
       }
       docParamClauses.push(...urlFallbackClauses);
       if (docParamClauses.length > 0) {
-        fromClause = `FROM app.resources\n       CROSS JOIN LATERAL (SELECT ${SEARCH_DOC_EXPR} AS doc) AS search_doc`;
+        fromClause = `FROM app.resources\n       ${ACTIVE_REMINDER_JOIN_SQL}\n       CROSS JOIN LATERAL (SELECT ${SEARCH_DOC_EXPR} AS doc) AS search_doc`;
         where.push(`(${docParamClauses.join(" AND ")})`);
       }
     }
@@ -577,6 +808,39 @@ export async function listResources(
         where.push(
           `(resources.updated_at, resources.id) < (${uParam}::timestamptz(3), ${iParam}::uuid)`,
         );
+      } else if (input.cursor.sort === "reminder-asc") {
+        // Owner-scoped anchor for upcoming-reminder ordering (reminders first, then unreminded newest-first).
+        const anchorRes = await tx.query<{
+          rem_due_at: Date | null;
+          created_at: Date;
+          id: string;
+        }>(
+          `SELECT active_rem.due_at AS rem_due_at, resources.created_at, resources.id
+           FROM app.resources
+           ${ACTIVE_REMINDER_JOIN_SQL}
+           WHERE resources.user_id = $1 AND resources.id = $2::uuid`,
+          [userId, input.cursor.id],
+        );
+        const anchor = anchorRes.rows[0];
+        if (!anchor) {
+          return { ok: false, reason: "invalid_cursor" };
+        }
+        if (anchor.rem_due_at !== null) {
+          const dParam = push(anchor.rem_due_at.toISOString());
+          const iParam = push(anchor.id);
+          where.push(
+            `(
+              (active_rem.due_at IS NOT NULL AND (active_rem.due_at, resources.id) > (${dParam}::timestamptz(3), ${iParam}::uuid))
+              OR active_rem.id IS NULL
+            )`,
+          );
+        } else {
+          const cParam = push(anchor.created_at.toISOString());
+          const iParam = push(anchor.id);
+          where.push(
+            `(active_rem.id IS NULL AND (resources.created_at, resources.id) < (${cParam}::timestamptz(3), ${iParam}::uuid))`,
+          );
+        }
       } else {
         // Owner-scoped server-resolved anchor for lossless title sorting (zero raw title/URL in cursor).
         const anchorRes = await tx.query<{ sort_key: string; id: string }>(
@@ -611,7 +875,8 @@ export async function listResources(
 
     const hasMore = res.rows.length > input.limit;
     const pageRows = hasMore ? res.rows.slice(0, input.limit) : res.rows;
-    const items = pageRows.map(mapRow);
+    const fallbackNow = new Date();
+    const items = pageRows.map((row) => mapRow(row, row.server_now ?? fallbackNow));
     const last = hasMore ? items[items.length - 1] : undefined;
 
     let nextCursor: string | null = null;
@@ -657,6 +922,7 @@ export interface UpdateResourceInput extends OrganisationInput {
   userDescription?: string | null;
   isFavourite?: boolean;
   status?: ResourceLifecycleStatus;
+  progressStatus?: ResourceProgressStatus;
   allowAutoEnqueue?: boolean;
   userMaxPendingJobs?: number;
   globalMaxPendingJobs?: number;
@@ -694,11 +960,17 @@ export async function updateResource(
       return { ok: false, reason: "not_found" };
     }
 
+    const nowRes = await tx.query<{ now_ts: Date }>(
+      `SELECT date_trunc('milliseconds', now()) AS now_ts`,
+    );
+    const nowUtc = nowRes.rows[0]!.now_ts;
+
     const lockRes = await tx.query<RawResourceRow>(
       `SELECT ${DETAIL}
        FROM app.resources
-       WHERE id = $1 AND user_id = $2
-       FOR UPDATE`,
+       ${ACTIVE_REMINDER_JOIN_SQL}
+       WHERE resources.id = $1 AND resources.user_id = $2
+       FOR UPDATE OF resources`,
       [resourceId, userId],
     );
     const current = lockRes.rows[0];
@@ -718,6 +990,8 @@ export async function updateResource(
       input.isFavourite !== undefined ? input.isFavourite : current.is_favourite;
     const nextStatus: ResourceLifecycleStatus =
       input.status !== undefined ? input.status : current.status;
+    const nextProgressStatus: ResourceProgressStatus =
+      input.progressStatus !== undefined ? input.progressStatus : current.progress_status;
 
     await checkReferences(tx, userId, input);
     const category = input.categoryId === undefined ? current.category_id : input.categoryId;
@@ -733,10 +1007,11 @@ export async function updateResource(
       nextTitle !== current.user_title ||
       nextDescription !== current.user_description ||
       nextFavourite !== current.is_favourite ||
-      nextStatus !== current.status;
+      nextStatus !== current.status ||
+      nextProgressStatus !== current.progress_status;
 
     if (!changed) {
-      return { ok: true, resource: mapRow(current) };
+      return { ok: true, resource: mapRow(current, nowUtc) };
     }
 
     await tx.query("SAVEPOINT sp_resource_update");
@@ -751,6 +1026,16 @@ export async function updateResource(
              status = $8,
              archived_at = CASE
                WHEN $8 = 'archived' THEN COALESCE(archived_at, date_trunc('milliseconds', now()))
+               ELSE NULL
+             END,
+             progress_status = $11,
+             reviewed_at = CASE
+               WHEN $11 = 'reviewed' THEN COALESCE(reviewed_at, date_trunc('milliseconds', statement_timestamp()))
+               WHEN $11 = 'completed' THEN COALESCE(reviewed_at, date_trunc('milliseconds', statement_timestamp()))
+               ELSE NULL
+             END,
+             completed_at = CASE
+               WHEN $11 = 'completed' THEN COALESCE(completed_at, date_trunc('milliseconds', statement_timestamp()))
                ELSE NULL
              END,
              version = version + 1,
@@ -768,12 +1053,27 @@ export async function updateResource(
           nextStatus,
           input.expectedVersion,
           category,
+          nextProgressStatus,
         ],
       );
 
       const updated = updateRes.rows[0];
       if (!updated) {
         return { ok: false, reason: "version_conflict" };
+      }
+
+      // Stage 11 atomic lifecycle-to-reminder invariants (canonical lock order: user -> resource -> reminder):
+      // - Archiving cancels any active reminder (restoring never resurrects it).
+      // - Marking completed completes any active reminder (unreviewing never resurrects it).
+      // - Marking reviewed preserves future reminders.
+      // - Updating URL preserves manually scheduled reminders untouched.
+      let reminderCleared = false;
+      if (nextStatus === "archived" && current.status !== "archived") {
+        const cancelled = await cancelActiveReminderForResourceTx(tx, userId, resourceId);
+        if (cancelled > 0) reminderCleared = true;
+      } else if (nextProgressStatus === "completed" && current.progress_status !== "completed") {
+        const completed = await completeActiveReminderForResourceTx(tx, userId, resourceId);
+        if (completed > 0) reminderCleared = true;
       }
       await writeChildren(
         tx,
@@ -840,14 +1140,26 @@ export async function updateResource(
       await tx.query("RELEASE SAVEPOINT sp_resource_update");
       return {
         ok: true,
-        resource: mapRow({
-          ...current,
-          ...updated,
-          tag_ids: tags,
-          note,
-          has_note: note !== null,
-          ...nextExtFields,
-        }),
+        resource: mapRow(
+          {
+            ...current,
+            ...updated,
+            ...(reminderCleared
+              ? {
+                  rem_id: null,
+                  rem_due_at: null,
+                  rem_scheduled_timezone: null,
+                  rem_status: null,
+                  rem_version: null,
+                }
+              : {}),
+            tag_ids: tags,
+            note,
+            has_note: note !== null,
+            ...nextExtFields,
+          },
+          nowUtc,
+        ),
       };
     } catch (err) {
       await tx.query("ROLLBACK TO SAVEPOINT sp_resource_update");
