@@ -127,7 +127,6 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
       "app.accounts",
       "app.verifications",
       "app.rate_limits",
-      "app.user_preferences",
       "app.categories",
       "app.tags",
       "app.resource_tags",
@@ -138,6 +137,19 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
         code: "42501",
       });
     }
+
+    // Stage 10: worker has column-restricted SELECT (user_id, ai_enrichment_enabled) on
+    // app.user_preferences strictly scoped to actively leased running `resource.enrich` jobs.
+    await expect(
+      workerPool.query("SELECT timezone FROM app.user_preferences LIMIT 1"),
+    ).rejects.toMatchObject({ code: "42501" });
+    expect(
+      (
+        await workerPool.query(
+          "SELECT user_id, ai_enrichment_enabled FROM app.user_preferences LIMIT 1",
+        )
+      ).rowCount,
+    ).toBe(0);
 
     // Stage 09: worker has column-restricted SELECT (id, user_id, normalised_url) on app.resources
     // strictly scoped to actively leased running `resource.extract` jobs only.
@@ -414,7 +426,7 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
     expect(dupAfterDone.status).toBe("duplicate");
 
     // Genuine legacy pre-0008 row (request_schedule_kind = NULL after upgrade) fails closed with conflict!
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 3);
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 5);
     let legacyJobId = "";
     try {
       const legacyInsert = await withUserTransaction(appPool, bob.userId, (tx) =>
@@ -613,7 +625,7 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
     expect(stats.succeeded).toBe(0);
 
     // Disposable migration 0010/0009/0008 down & re-up preserves queued row & stage markers.
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 3);
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 4);
     expect(await checkDatabaseReadiness(appPool, { requiredStageVersion: "stage-08" })).toEqual({
       ready: true,
     });

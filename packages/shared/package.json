@@ -33,6 +33,10 @@
       "types": "./dist/extraction.d.ts",
       "import": "./dist/extraction.js"
     },
+    "./enrichment": {
+      "types": "./dist/enrichment.d.ts",
+      "import": "./dist/enrichment.js"
+    },
     "./env": {
       "types": "./dist/env.d.ts",
       "import": "./dist/env.js"

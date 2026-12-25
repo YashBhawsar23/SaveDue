@@ -1,16 +1,22 @@
 import {
   checkDatabaseReadiness,
+  cleanupExpiredAiUsageLedger,
   cleanupTerminalJobs,
   closeDatabasePool,
   createDatabasePool,
   inspectQueueStats,
   loadWorkerDatabaseConfig,
   parseEffectiveConnectionTarget,
+  reconcilePendingAutoEnrichments,
+  scheduleAutoEnrichment,
   verifyConnectedDatabaseIdentity,
 } from "@saved-resources/database";
 import { loadScopedEnvFile } from "@saved-resources/shared/env";
 import { toSafeErrorMeta } from "@saved-resources/shared/logging";
 import type { Pool } from "pg";
+import { loadAiWorkerConfig } from "./ai/config.js";
+import { createEnrichmentHandler, ENRICHMENT_JOB_TYPE } from "./ai/handler.js";
+import { createAiAdapterFromConfig } from "./ai/registry.js";
 import { loadWorkerConfig } from "./config.js";
 import { createExtractionHandler, EXTRACTION_JOB_TYPE } from "./extraction/handler.js";
 import { createWorkerLogger } from "./logger.js";
@@ -39,7 +45,7 @@ async function openVerifiedWorkerPool(): Promise<Pool> {
     });
     const readiness = await checkDatabaseReadiness(pool, {
       timeoutMs: dbConfig.readinessTimeoutMs,
-      requiredStageVersion: "stage-09",
+      requiredStageVersion: "stage-10",
     });
     if (!readiness.ready) {
       throw new Error(`Worker database is not ready: ${readiness.reason}`);
@@ -114,11 +120,44 @@ async function start(): Promise<void> {
 
     // Batch, continuous, inspect, and cleanup modes strictly require explicit DATABASE_WORKER_URL.
     pool = await openVerifiedWorkerPool();
+    const aiConfig = loadAiWorkerConfig(process.env);
+    const aiAdapter = createAiAdapterFromConfig(aiConfig);
     const registry = createJobHandlerRegistry({
       [EXTRACTION_JOB_TYPE]: createExtractionHandler({
         pool,
         workerId: config.WORKER_ID,
         logger,
+        onExtractionPersisted: async (info) => {
+          const outcome = await scheduleAutoEnrichment(
+            pool!,
+            {
+              resourceId: info.resourceId,
+              extractionGeneration: info.generation,
+              serverAiAvailable: aiAdapter.isEnabled,
+            },
+            {
+              deadlineMs: info.deadlineMs,
+              nowMs: info.nowMs,
+              ...(info.signal ? { signal: info.signal } : {}),
+            },
+          );
+          logger.info("extraction.auto_enrichment_evaluated", {
+            extractionGeneration: info.generation,
+            outcome,
+          });
+        },
+      }),
+      [ENRICHMENT_JOB_TYPE]: createEnrichmentHandler({
+        pool,
+        workerId: config.WORKER_ID,
+        logger,
+        adapter: aiAdapter,
+        globalRpmLimit: aiConfig.globalRpmLimit,
+        globalRpdLimit: aiConfig.globalRpdLimit,
+        globalTpmLimit: aiConfig.globalTpmLimit,
+        globalTpdLimit: aiConfig.globalTpdLimit,
+        perUserDailyLimit: aiConfig.perUserDailyLimit,
+        providerTimeoutMs: aiConfig.requestTimeoutMs,
       }),
     });
 
@@ -134,13 +173,39 @@ async function start(): Promise<void> {
         olderThanMs: config.WORKER_RETENTION_MAX_AGE_MS,
         batchSize: config.WORKER_CLEANUP_BATCH_SIZE,
       });
+      const deletedLedger = await cleanupExpiredAiUsageLedger(
+        pool,
+        config.WORKER_CLEANUP_BATCH_SIZE,
+      );
       logger.info("worker.cleanup_complete", {
         deleted,
+        deletedAiUsageLedger: deletedLedger,
         olderThanMs: config.WORKER_RETENTION_MAX_AGE_MS,
         batchSize: config.WORKER_CLEANUP_BATCH_SIZE,
       });
       process.exitCode = 0;
       return;
+    }
+
+    // Bounded crash recovery for any newly extracted rows whose worker crashed
+    // between persisting extraction and calling `scheduleAutoEnrichment()`.
+    // Does NOT backfill historical rows (`auto_enrichment_pending = false`).
+    try {
+      const recovery = await reconcilePendingAutoEnrichments(
+        pool,
+        { serverAiAvailable: aiAdapter.isEnabled },
+        { timeoutMs: 10_000, signal: controller.signal },
+      );
+      if (
+        recovery.scheduled > 0 ||
+        recovery.deferred > 0 ||
+        recovery.failed > 0 ||
+        recovery.aborted
+      ) {
+        logger.info("worker.auto_enrichment_reconciled", { ...recovery });
+      }
+    } catch (err) {
+      logger.warn("worker.auto_enrichment_reconcile_error", { ...toSafeErrorMeta(err) });
     }
 
     const runResult = await superviseWorkerRun({

@@ -44,6 +44,7 @@ import {
   type ResourceStatus,
 } from "../lib/resources-api.js";
 import { Link } from "../router.js";
+import { EnrichmentPanel } from "../components/resources/EnrichmentPanel.js";
 import { useRouter } from "../router-hooks.js";
 
 export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
@@ -668,6 +669,13 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
             </div>
           ) : null}
         </section>
+
+        <EnrichmentPanel
+          resourceId={resource.id}
+          resourceVersion={resource.version}
+          extractionGeneration={null}
+          userTimezone={userTimezone}
+        />
 
         <footer className="border-t border-border pt-4">
           <dl className="grid gap-3 text-xs sm:grid-cols-2">

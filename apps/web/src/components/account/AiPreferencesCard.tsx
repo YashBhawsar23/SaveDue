@@ -1,0 +1,147 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useAuth } from "../../auth-hooks.js";
+import { enrichmentApi } from "../../lib/enrichment-api.js";
+import { describeQueryError } from "../../lib/data-hooks.js";
+import { unwrapApiResult, useAuthExpiryRedirect } from "../../lib/query-utils.js";
+import { Alert } from "../ui/Alert.js";
+import { Badge } from "../ui/Badge.js";
+import { Button } from "../ui/Button.js";
+
+const CARD_CLASS = "rounded-xl border border-border bg-surface p-5 sm:p-6";
+
+/**
+ * Transparent opt-in AI consent control rendered inside Account settings.
+ * Clearly discloses what public extracted fields may be sent, what is never
+ * sent, and that disabling cancels pending queued jobs while already-transmitted
+ * requests cannot be recalled.
+ */
+export function AiPreferencesCard() {
+  const { account, sessionGeneration, isCurrentSession } = useAuth();
+  const userId = account?.user.id ?? "";
+  const queryClient = useQueryClient();
+  const handleAuthExpiry = useAuthExpiryRedirect();
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const prefsQuery = useQuery({
+    queryKey: ["ai-preferences", userId],
+    enabled: Boolean(userId),
+    queryFn: async ({ signal }) =>
+      unwrapApiResult(await enrichmentApi.getPreferences(signal), "Unable to load AI preferences."),
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: async (input: { enabled: boolean; capturedGen: number }) =>
+      unwrapApiResult(
+        await enrichmentApi.updatePreferences(input.enabled),
+        "Unable to update AI preferences.",
+      ),
+    onMutate: () => {
+      setNotice(null);
+      setError(null);
+    },
+    onSuccess: (updated, vars) => {
+      if (!isCurrentSession(vars.capturedGen)) return;
+      queryClient.setQueryData(["ai-preferences", userId], updated);
+      void queryClient.invalidateQueries({ queryKey: ["resource-enrichment", userId] });
+      if (updated.aiEnrichmentEnabled) {
+        setNotice("Optional AI enrichment enabled for your account.");
+      } else {
+        const cancelled = updated.cancelledJobs ?? 0;
+        setNotice(
+          cancelled > 0
+            ? `Optional AI enrichment disabled and ${cancelled} queued job(s) cancelled.`
+            : "Optional AI enrichment disabled. Pending work is stopped; already-sent requests cannot be recalled.",
+        );
+      }
+    },
+    onError: (err, vars) => {
+      if (!isCurrentSession(vars.capturedGen)) return;
+      if (handleAuthExpiry(err, vars.capturedGen)) return;
+      setError(describeQueryError(err, "Unable to update AI preferences."));
+    },
+  });
+
+  const data = prefsQuery.data;
+
+  return (
+    <section aria-labelledby="ai-prefs-heading" className={CARD_CLASS}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="ai-prefs-heading" className="text-base font-semibold text-ink">
+          Optional AI enrichment
+        </h2>
+        {data ? (
+          <Badge
+            tone={
+              data.serverAiAvailable
+                ? data.aiEnrichmentEnabled
+                  ? "success"
+                  : "neutral"
+                : "neutral"
+            }
+          >
+            {!data.serverAiAvailable
+              ? "Server AI disabled"
+              : data.aiEnrichmentEnabled
+                ? "Enabled"
+                : "Off (opt-in)"}
+          </Badge>
+        ) : null}
+      </div>
+
+      <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
+        When enabled and available on the server, SaveDue automatically processes newly extracted
+        links (and allows manual enrichment requests) by sending only extracted public webpage
+        fields (hostname, title, description, site name, language, and a bounded text excerpt) to
+        the configured AI provider to generate summaries, purpose labels, category/tag suggestions,
+        next actions, and optional deadline candidates. Enabling this setting does not automatically
+        backfill links that were already saved earlier.
+      </p>
+      <p className="mt-2 text-xs leading-relaxed text-ink-muted">
+        Never sent: private notes, passwords, cookies, session tokens, email addresses, internal
+        user IDs, raw query-bearing URLs, private category/tag lists, or full raw HTML. Automated
+        screening cannot detect every sensitive value inside webpage text. Disabling stops future
+        and queued requests, though a request already transmitted cannot be retroactively recalled.
+      </p>
+
+      {notice ? (
+        <div className="mt-3">
+          <Alert tone="success">
+            <p>{notice}</p>
+          </Alert>
+        </div>
+      ) : null}
+      {error ? (
+        <div className="mt-3">
+          <Alert tone="error">
+            <p>{error}</p>
+          </Alert>
+        </div>
+      ) : null}
+
+      <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-border pt-4">
+        <Button
+          variant={data?.aiEnrichmentEnabled ? "secondary" : "primary"}
+          size="sm"
+          loading={updateMutation.isPending}
+          disabled={prefsQuery.isLoading || !data}
+          onClick={() => {
+            if (!data || updateMutation.isPending) return;
+            updateMutation.mutate({
+              enabled: !data.aiEnrichmentEnabled,
+              capturedGen: sessionGeneration,
+            });
+          }}
+        >
+          {data?.aiEnrichmentEnabled ? "Disable AI enrichment" : "Enable AI enrichment"}
+        </Button>
+        {data && !data.serverAiAvailable ? (
+          <span className="text-xs text-ink-muted">
+            AI provider is not configured on this server; SaveDue continues working manually.
+          </span>
+        ) : null}
+      </div>
+    </section>
+  );
+}

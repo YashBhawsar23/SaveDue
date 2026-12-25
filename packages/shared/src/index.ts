@@ -86,3 +86,5 @@ export * from "./organisation.js";
 export * from "./jobs.js";
 export * from "./extraction.js";
 export * from "./extraction-schemas.js";
+export * from "./enrichment.js";
+export * from "./enrichment-schemas.js";

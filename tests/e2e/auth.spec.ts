@@ -356,6 +356,10 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
     page.getByRole("heading", { level: 1, name: "Welcome, Alice Reader" }),
   ).toBeVisible();
 
+  // Wait for any post-reload account requests (e.g. /api/ai/preferences) to settle
+  // before aging the session row so they cannot consume the renewal ahead of reload().
+  await page.waitForLoadState("networkidle");
+
   // 4b. Browser-context session renewal: age session past updateAge (24h) and verify
   // the browser receives & uses a renewed session cookie (and expires cleanly past 30d max).
   const beforeRenew = (
