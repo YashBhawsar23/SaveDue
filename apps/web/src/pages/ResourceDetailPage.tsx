@@ -1,6 +1,6 @@
 import { isUuid } from "@saved-resources/shared/organisation-validation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert } from "../components/ui/Alert.js";
 import { Badge } from "../components/ui/Badge.js";
 import { Button } from "../components/ui/Button.js";
@@ -75,6 +75,124 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [queryConsentSnapshot, setQueryConsentSnapshot] = useState<{
+    resourceId: string;
+    normalisedUrl: string;
+    version: number;
+    sessionGeneration: number;
+  } | null>(null);
+  const [showReadableText, setShowReadableText] = useState(false);
+  const [pollState, setPollState] = useState<{ key: string; count: number; timedOut: boolean }>({
+    key: "",
+    count: 0,
+    timedOut: false,
+  });
+  const pollKey = `${sessionGeneration}:${resourceId}`;
+  const pollCount = pollState.key === pollKey ? pollState.count : 0;
+  const pollTimedOut = pollState.key === pollKey ? pollState.timedOut : false;
+  const MAX_EXTRACTION_POLLS = 20;
+  const EXTRACTION_POLL_INTERVAL_MS = 3000;
+
+  const extractStatus = detailQuery.data?.extraction.status;
+  const isExtractionActive = extractStatus === "queued" || extractStatus === "processing";
+  const { refetch: refetchDetail, isError: isDetailError } = detailQuery;
+
+  // Bounded smart polling ONLY for the active resource detail view while queued/processing.
+  useEffect(() => {
+    if (!isExtractionActive || pollTimedOut || !validId || isDetailError) return;
+    const capturedGen = sessionGeneration;
+    const capturedKey = pollKey;
+    const timer = setTimeout(() => {
+      if (!isCurrentSession(capturedGen)) return;
+      setPollState((prev) => {
+        const nextCount = (prev.key === capturedKey ? prev.count : 0) + 1;
+        return {
+          key: capturedKey,
+          count: nextCount,
+          timedOut: nextCount >= MAX_EXTRACTION_POLLS,
+        };
+      });
+      void refetchDetail();
+    }, EXTRACTION_POLL_INTERVAL_MS);
+    return () => clearTimeout(timer);
+  }, [
+    isExtractionActive,
+    pollTimedOut,
+    pollCount,
+    pollKey,
+    validId,
+    isDetailError,
+    refetchDetail,
+    sessionGeneration,
+    isCurrentSession,
+  ]);
+
+  const isQueryConsentSnapshotValid =
+    queryConsentSnapshot !== null &&
+    detailQuery.data !== undefined &&
+    queryConsentSnapshot.resourceId === resourceId &&
+    queryConsentSnapshot.resourceId === detailQuery.data.id &&
+    queryConsentSnapshot.normalisedUrl === detailQuery.data.normalisedUrl &&
+    queryConsentSnapshot.version === detailQuery.data.version &&
+    queryConsentSnapshot.sessionGeneration === sessionGeneration &&
+    isCurrentSession(queryConsentSnapshot.sessionGeneration);
+
+  const isQueryConsentSnapshotStaleSameContext =
+    queryConsentSnapshot !== null &&
+    !isQueryConsentSnapshotValid &&
+    queryConsentSnapshot.resourceId === resourceId &&
+    queryConsentSnapshot.sessionGeneration === sessionGeneration &&
+    isCurrentSession(queryConsentSnapshot.sessionGeneration);
+
+  const visibleActionError =
+    actionError ??
+    (isQueryConsentSnapshotStaleSameContext
+      ? "This link changed while the confirmation dialog was open. Please review the updated link and confirm extraction again."
+      : null);
+
+  const extractMutation = useMutation({
+    mutationFn: async (input: {
+      resourceId: string;
+      allowQueryParams: boolean;
+      expectedUrl?: string;
+      expectedVersion?: number;
+      capturedGen: number;
+    }) =>
+      unwrapApiResult(
+        await resourcesApi.requestExtraction(input.resourceId, {
+          allowQueryParams: input.allowQueryParams,
+          ...(input.expectedUrl !== undefined ? { expectedUrl: input.expectedUrl } : {}),
+          ...(input.expectedVersion !== undefined
+            ? { expectedVersion: input.expectedVersion }
+            : {}),
+        }),
+        "Unable to request webpage extraction.",
+      ),
+    onMutate: () => {
+      setActionError(null);
+      setQueryConsentSnapshot(null);
+    },
+    onSuccess: async (updated, vars) => {
+      if (!isCurrentSession(vars.capturedGen)) return;
+      setPollState({ key: pollKey, count: 0, timedOut: false });
+      queryClient.setQueryData(queryKeys.resourceDetail(userId, updated.id), updated);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) });
+      if (!isCurrentSession(vars.capturedGen)) return;
+      toast.push("Webpage extraction queued.", "success");
+    },
+    onError: async (error, vars) => {
+      if (!isCurrentSession(vars.capturedGen)) return;
+      if (handleAuthExpiry(error, vars.capturedGen)) return;
+      if (error instanceof ApiRequestError && error.status === 409) {
+        setActionError(
+          "This link changed in another tab before your request. The latest version has been loaded below.",
+        );
+        await refetchDetail();
+        return;
+      }
+      setActionError(describeQueryError(error, "Unable to request webpage extraction."));
+    },
+  });
 
   const updateMutation = useMutation({
     mutationFn: async (input: {
@@ -235,9 +353,9 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
         </Link>
       </div>
 
-      {actionError ? (
+      {visibleActionError ? (
         <Alert tone="error">
-          <p>{actionError}</p>
+          <p>{visibleActionError}</p>
         </Alert>
       ) : null}
 
@@ -383,6 +501,174 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
           </section>
         ) : null}
 
+        <section
+          aria-labelledby="extraction-heading"
+          className="space-y-3 rounded-lg border border-border bg-surface-subtle/40 p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2
+                id="extraction-heading"
+                className="text-xs font-semibold tracking-wider text-ink-muted uppercase"
+              >
+                Extracted from page
+              </h2>
+              <span role="status" aria-live="polite">
+                {resource.extraction.status === "queued" ? (
+                  <Badge tone="neutral">Queued</Badge>
+                ) : resource.extraction.status === "processing" ? (
+                  <Badge tone="accent">Processing</Badge>
+                ) : resource.extraction.status === "extracted" ? (
+                  <Badge tone="success">Extracted</Badge>
+                ) : resource.extraction.status === "limited" ? (
+                  <Badge tone="warning">Limited</Badge>
+                ) : resource.extraction.status === "failed" ? (
+                  <Badge tone="danger">Failed</Badge>
+                ) : (
+                  <Badge tone="neutral">Not extracted</Badge>
+                )}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {isExtractionActive && pollTimedOut ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setPollState({ key: pollKey, count: 0, timedOut: false });
+                    void refetchDetail();
+                  }}
+                >
+                  Check status
+                </Button>
+              ) : null}
+              {resource.extraction.canRequestExtraction ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={extractMutation.isPending}
+                  onClick={() => {
+                    if (resource.extraction.requiresQueryConsent) {
+                      setActionError(null);
+                      setQueryConsentSnapshot({
+                        resourceId: resource.id,
+                        normalisedUrl: resource.normalisedUrl,
+                        version: resource.version,
+                        sessionGeneration,
+                      });
+                    } else {
+                      extractMutation.mutate({
+                        resourceId: resource.id,
+                        allowQueryParams: false,
+                        expectedUrl: resource.normalisedUrl,
+                        expectedVersion: resource.version,
+                        capturedGen: sessionGeneration,
+                      });
+                    }
+                  }}
+                >
+                  {resource.extraction.status === "extracted" ||
+                  resource.extraction.status === "limited" ||
+                  resource.extraction.status === "failed"
+                    ? "Retry extraction"
+                    : "Extract details"}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          {isExtractionActive ? (
+            <p className="text-sm text-ink-secondary">
+              {pollTimedOut
+                ? "Still waiting for the background worker to finish. You can check status again or edit details manually."
+                : "Your link is saved safely. Webpage details are being fetched in the background."}
+            </p>
+          ) : null}
+
+          {resource.extraction.errorMessage && !isExtractionActive ? (
+            <p className="text-sm text-ink-secondary">{resource.extraction.errorMessage}</p>
+          ) : null}
+
+          {resource.extraction.status === "not_requested" &&
+          !resource.extraction.errorMessage &&
+          resource.extraction.canRequestExtraction ? (
+            <p className="text-sm text-ink-muted">
+              Page metadata has not been extracted yet. Your link remains fully editable manually.
+            </p>
+          ) : null}
+
+          {resource.extraction.status === "extracted" ||
+          resource.extraction.status === "limited" ? (
+            <div className="space-y-3 border-t border-border pt-3">
+              {resource.extraction.title ? (
+                <div>
+                  <p className="text-xs font-medium text-ink-muted">Page title</p>
+                  <p className="mt-0.5 break-words text-sm font-medium text-ink">
+                    {resource.extraction.title}
+                  </p>
+                </div>
+              ) : null}
+              {resource.extraction.description ? (
+                <div>
+                  <p className="text-xs font-medium text-ink-muted">Page description</p>
+                  <p className="mt-0.5 whitespace-pre-wrap break-words text-sm text-ink-secondary">
+                    {resource.extraction.description}
+                  </p>
+                </div>
+              ) : null}
+              <dl className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-ink-muted">
+                {resource.extraction.siteName ? (
+                  <div>
+                    <dt className="inline font-medium">Source: </dt>
+                    <dd className="inline text-ink-secondary">{resource.extraction.siteName}</dd>
+                  </div>
+                ) : null}
+                {resource.extraction.language ? (
+                  <div>
+                    <dt className="inline font-medium">Language: </dt>
+                    <dd className="inline text-ink-secondary">{resource.extraction.language}</dd>
+                  </div>
+                ) : null}
+                {resource.extraction.wordCount !== null && resource.extraction.wordCount > 0 ? (
+                  <div>
+                    <dt className="inline font-medium">Length: </dt>
+                    <dd className="inline text-ink-secondary">
+                      {resource.extraction.wordCount} words
+                    </dd>
+                  </div>
+                ) : null}
+                {resource.extraction.extractedAt ? (
+                  <div>
+                    <dt className="inline font-medium">Extracted: </dt>
+                    <dd className="inline text-ink-secondary">
+                      {formatTimestamp(resource.extraction.extractedAt, userTimezone)}
+                    </dd>
+                  </div>
+                ) : null}
+              </dl>
+              {resource.extraction.readableText ? (
+                <div className="space-y-2">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowReadableText((prev) => !prev)}
+                  >
+                    {showReadableText ? "Hide extracted text" : "Show extracted text"}
+                  </Button>
+                  {showReadableText ? (
+                    <div className="max-h-72 overflow-y-auto rounded-md border border-border bg-surface p-3">
+                      <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-ink-secondary">
+                        {resource.extraction.readableText}
+                      </p>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </section>
+
         <footer className="border-t border-border pt-4">
           <dl className="grid gap-3 text-xs sm:grid-cols-2">
             <div>
@@ -400,6 +686,33 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
           </dl>
         </footer>
       </article>
+
+      <ConfirmDialog
+        open={queryConsentSnapshot !== null && isQueryConsentSnapshotValid}
+        title="Extract a link with query parameters?"
+        description="This URL includes query parameters (after '?') which can sometimes contain private IDs or access details. SaveDue will send the URL without fragments or your account information. Only continue if the link is safe to fetch."
+        confirmLabel="Extract anyway"
+        cancelLabel="Keep manual"
+        busy={extractMutation.isPending}
+        onCancel={() => setQueryConsentSnapshot(null)}
+        onConfirm={() => {
+          if (extractMutation.isPending) return;
+          if (!queryConsentSnapshot || !isQueryConsentSnapshotValid) {
+            setQueryConsentSnapshot(null);
+            setActionError(
+              "This link changed before confirmation. Please review the updated link and confirm extraction again.",
+            );
+            return;
+          }
+          extractMutation.mutate({
+            resourceId: queryConsentSnapshot.resourceId,
+            allowQueryParams: true,
+            expectedUrl: queryConsentSnapshot.normalisedUrl,
+            expectedVersion: queryConsentSnapshot.version,
+            capturedGen: queryConsentSnapshot.sessionGeneration,
+          });
+        }}
+      />
 
       <ConfirmDialog
         open={confirmDelete}

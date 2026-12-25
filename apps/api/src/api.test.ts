@@ -123,6 +123,7 @@ describe("OpenAPI documentation", () => {
       "/api/resources",
       "/api/resources/bulk",
       "/api/resources/{resourceId}",
+      "/api/resources/{resourceId}/extraction",
       "/api/sessions",
       "/api/sessions/revoke-others",
       "/api/sessions/{sessionId}",

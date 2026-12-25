@@ -1,5 +1,7 @@
 import { registerOrganisationRoutes } from "./organisation-routes.js";
 import {
+  buildRateLimitKey,
+  checkAndIncrementRateLimit,
   computeSearchContextFingerprint,
   createResource,
   decodeResourceCursor,
@@ -7,16 +9,21 @@ import {
   getOrCreateUserPreferences,
   getResourceById,
   listResources,
+  requestManualExtraction,
   updateResource,
   type ResourceRecord,
 } from "@saved-resources/database";
 import {
   createResourceRequestSchema,
+  describeExtractionErrorCode,
   errorResponseSchema,
+  evaluateExtractionUrlEligibility,
+  EXTRACTION_LIMITS,
   listResourcesQuerySchema,
   localDateExclusiveEndToUtc,
   localDateMidnightToUtc,
   normalizeSearchQuery,
+  requestExtractionBodySchema,
   RESOURCE_DESCRIPTION_MAX_LENGTH,
   RESOURCE_TITLE_MAX_LENGTH,
   resourceConflictResponseSchema,
@@ -55,6 +62,19 @@ export interface RegisterResourceRoutesOptions {
  * and `note` (list responses strip `note` via `resourceListResponseSchema`).
  */
 function toResourceResponse(record: ResourceRecord): ResourceResponse {
+  const eligDefault = evaluateExtractionUrlEligibility(record.normalisedUrl, {
+    allowQueryParams: false,
+  });
+  const eligWithConsent = evaluateExtractionUrlEligibility(record.normalisedUrl, {
+    allowQueryParams: true,
+  });
+  const ext = record.extraction;
+  const requiresQueryConsent =
+    !eligDefault.eligible && eligDefault.requiresQueryConsent && eligWithConsent.eligible;
+  const canRequestExtraction =
+    eligWithConsent.eligible && ext.status !== "queued" && ext.status !== "processing";
+  const hasQueryParams = ext.sourceHadQuery || eligDefault.hasQueryParams;
+
   return {
     categoryId: record.categoryId,
     tagIds: record.tagIds,
@@ -72,6 +92,26 @@ function toResourceResponse(record: ResourceRecord): ResourceResponse {
     version: record.version,
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
+    extraction: {
+      status: ext.status,
+      errorCode: ext.errorCode,
+      errorMessage: describeExtractionErrorCode(ext.errorCode),
+      sourceHost: ext.sourceHost ?? eligDefault.hostname ?? null,
+      hasQueryParams,
+      requiresQueryConsent,
+      canRequestExtraction,
+      siteName: ext.siteName,
+      wordCount: ext.wordCount,
+      extractedAt: ext.extractedAt ? ext.extractedAt.toISOString() : null,
+      updatedAt: ext.updatedAt ? ext.updatedAt.toISOString() : null,
+      title: ext.extractedTitle,
+      description: ext.extractedDescription,
+      language: ext.language,
+      readableText: ext.readableText,
+      httpStatus: ext.httpStatus,
+      requestedAt: ext.requestedAt ? ext.requestedAt.toISOString() : null,
+      startedAt: ext.startedAt ? ext.startedAt.toISOString() : null,
+    },
   };
 }
 
@@ -205,6 +245,16 @@ export function registerResourceRoutes(
         });
       }
 
+      let allowAutoEnqueue = true;
+      if (databasePool) {
+        const autoRl = await checkAndIncrementRateLimit(
+          databasePool,
+          buildRateLimitKey("res:extract", ctx.userId),
+          extractRateRule,
+        );
+        allowAutoEnqueue = autoRl.allowed;
+      }
+
       let result: Awaited<ReturnType<typeof createResource>>;
       try {
         result = await createResource(databasePool!, ctx.userId, {
@@ -216,6 +266,7 @@ export function registerResourceRoutes(
           tagIds: request.body.tagIds,
           note: request.body.note,
           quotaPerUser: config.RESOURCE_QUOTA_PER_USER,
+          allowAutoEnqueue,
         });
       } catch (err) {
         const lockCode = isLockContentionError(err);
@@ -336,6 +387,7 @@ export function registerResourceRoutes(
         query.status === undefined &&
         query.isFavourite === undefined &&
         query.processingStatus === undefined &&
+        query.extractionStatus === undefined &&
         query.savedFrom === undefined &&
         query.savedTo === undefined;
 
@@ -347,6 +399,7 @@ export function registerResourceRoutes(
         status: query.status ?? null,
         isFavourite: query.isFavourite ?? null,
         processingStatus: query.processingStatus ?? null,
+        extractionStatus: query.extractionStatus ?? null,
         savedFrom: query.savedFrom ?? null,
         savedTo: query.savedTo ?? null,
         timezone,
@@ -387,6 +440,9 @@ export function registerResourceRoutes(
           ...(query.isFavourite !== undefined ? { isFavourite: query.isFavourite } : {}),
           ...(query.processingStatus !== undefined
             ? { processingStatus: query.processingStatus }
+            : {}),
+          ...(query.extractionStatus !== undefined
+            ? { extractionStatus: query.extractionStatus }
             : {}),
           ...(savedFromUtc !== undefined ? { savedFromUtc } : {}),
           ...(savedToUtc !== undefined ? { savedToUtc } : {}),
@@ -534,6 +590,16 @@ export function registerResourceRoutes(
         userDescription = descCheck.value;
       }
 
+      let allowAutoEnqueue = true;
+      if (originalUrl !== undefined && databasePool) {
+        const autoRl = await checkAndIncrementRateLimit(
+          databasePool,
+          buildRateLimitKey("res:extract", ctx.userId),
+          extractRateRule,
+        );
+        allowAutoEnqueue = autoRl.allowed;
+      }
+
       let result: Awaited<ReturnType<typeof updateResource>>;
       try {
         result = await updateResource(databasePool!, ctx.userId, request.params.resourceId, {
@@ -546,6 +612,7 @@ export function registerResourceRoutes(
           ...(userDescription !== undefined ? { userDescription } : {}),
           ...(body.isFavourite !== undefined ? { isFavourite: body.isFavourite } : {}),
           ...(body.status !== undefined ? { status: body.status } : {}),
+          allowAutoEnqueue,
         });
       } catch (err) {
         const lockCode = isLockContentionError(err);
@@ -634,6 +701,133 @@ export function registerResourceRoutes(
         );
       }
       return reply.status(204).send();
+    },
+  );
+
+  const extractRateRule = {
+    windowSeconds: EXTRACTION_LIMITS.USER_RATE_LIMIT_WINDOW_SECONDS,
+    max: EXTRACTION_LIMITS.USER_RATE_LIMIT_MAX,
+  };
+
+  typed.post(
+    "/api/resources/:resourceId/extraction",
+    {
+      preHandler: [
+        async (request, reply) => {
+          if (!(await enforceOriginCheck(request, reply))) return;
+        },
+        requireVerifiedAuth,
+      ],
+      schema: {
+        tags: ["Resources"],
+        summary: "Request or retry asynchronous webpage extraction for an owned resource",
+        description:
+          "Enqueues a durable `resource.extract` job strictly for eligible public HTTP(S) URLs. Query-bearing URLs require explicit `allowQueryParams: true` owner confirmation. Recognisably sensitive auth/recovery/signed-access URLs are rejected. Never fetches webpages synchronously during the HTTP request.",
+        params: resourceIdParamsSchema,
+        body: requestExtractionBodySchema,
+        response: {
+          200: resourceResponseSchema,
+          202: resourceResponseSchema,
+          400: errorResponseSchema,
+          401: errorResponseSchema,
+          403: errorResponseSchema,
+          404: errorResponseSchema,
+          409: errorResponseSchema,
+          422: errorResponseSchema,
+          429: errorResponseSchema,
+          500: errorResponseSchema,
+          503: errorResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const ctx = request.authContext!;
+      if (!(await enforceRateLimit(request, reply, "res:extract", ctx.userId, extractRateRule))) {
+        return;
+      }
+
+      let outcome: Awaited<ReturnType<typeof requestManualExtraction>>;
+      try {
+        outcome = await requestManualExtraction(databasePool!, {
+          userId: ctx.userId,
+          resourceId: request.params.resourceId,
+          allowQueryParams: request.body.allowQueryParams === true,
+          ...(request.body.expectedUrl !== undefined
+            ? { expectedUrl: request.body.expectedUrl }
+            : {}),
+          ...(request.body.expectedVersion !== undefined
+            ? { expectedVersion: request.body.expectedVersion }
+            : {}),
+        });
+      } catch (err) {
+        const lockCode = isLockContentionError(err);
+        if (lockCode) return sendLockContentionReply(request, reply, lockCode);
+        throw err;
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === "not_found") {
+          return reply.status(404).send({
+            error: { code: "NOT_FOUND", message: "Resource not found" },
+            requestId: request.id,
+          });
+        }
+        if (outcome.reason === "consent_mismatch") {
+          return reply.status(409).send({
+            error: { code: "EXTRACTION_URL_MISMATCH", message: outcome.message },
+            requestId: request.id,
+          });
+        }
+        if (outcome.reason === "ineligible") {
+          return reply.status(422).send({
+            error: { code: outcome.code, message: outcome.message },
+            requestId: request.id,
+          });
+        }
+        if (outcome.reason === "cooldown") {
+          reply.header("retry-after", String(outcome.retryAfterSeconds));
+          return reply.status(429).send({
+            error: {
+              code: "RETRY_COOLDOWN",
+              message: `Please wait ${outcome.retryAfterSeconds} second(s) before retrying extraction for this link.`,
+            },
+            requestId: request.id,
+          });
+        }
+        if (outcome.reason === "queue_full") {
+          return reply.status(429).send({
+            error: {
+              code: "QUEUE_FULL",
+              message: "Automatic extraction is busy right now. Please try again later.",
+            },
+            requestId: request.id,
+          });
+        }
+        return reply.status(429).send({
+          error: {
+            code: "QUOTA_EXCEEDED",
+            message:
+              "You have reached your pending extraction limit. Wait for current links to finish.",
+          },
+          requestId: request.id,
+        });
+      }
+
+      const refreshed = await getResourceById(databasePool!, ctx.userId, request.params.resourceId);
+      if (!refreshed) {
+        return reply.status(404).send({
+          error: { code: "NOT_FOUND", message: "Resource not found" },
+          requestId: request.id,
+        });
+      }
+
+      request.log.info(
+        { requestId: request.id, event: "resource.extraction_requested", outcome: outcome.outcome },
+        "Extraction request processed",
+      );
+      return reply
+        .status(outcome.outcome === "already_active" ? 200 : 202)
+        .send(toResourceResponse(refreshed));
     },
   );
 }

@@ -13,6 +13,7 @@ export interface SearchContextFingerprintInput {
   status: string | null;
   isFavourite: boolean | null;
   processingStatus: string | null;
+  extractionStatus?: string | null;
   savedFrom: string | null;
   savedTo: string | null;
   timezone: string;
@@ -34,6 +35,7 @@ export function computeSearchContextFingerprint(input: SearchContextFingerprintI
     input.status,
     input.isFavourite,
     input.processingStatus,
+    ...(input.extractionStatus ? [input.extractionStatus] : []),
     input.savedFrom,
     input.savedTo,
     input.savedFrom || input.savedTo ? input.timezone : "",

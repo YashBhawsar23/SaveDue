@@ -553,11 +553,11 @@ describe("Stage 07 — PostgreSQL search, filters, sorting, pagination & isolati
     expect(afterDel.statusCode).toBe(400);
     expect(afterDel.json().error.code).toBe("INVALID_CURSOR");
 
-    // Verify readiness requires stage-08 (latest migration 0007).
-    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-08" })).toEqual({
+    // Verify readiness requires stage-09 (latest migration 0009).
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-09" })).toEqual({
       ready: true,
     });
-    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-07" })).toEqual({
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-08" })).toEqual({
       ready: false,
       reason: "migrations_missing",
     });
@@ -594,7 +594,7 @@ describe("Stage 07 — PostgreSQL search, filters, sorting, pagination & isolati
     }
   });
 
-  it("supports disposable down and re-up of migrations 0008, 0007 and 0006 while preserving existing data", async () => {
+  it("supports disposable down and re-up of migrations 0010, 0009, 0008, 0007 and 0006 while preserving existing data", async () => {
     await clearData();
     const user = await registerVerifyAndSignIn("Alice Mig", "s7-mig@example.invalid", PASS_A);
     const saved = await createRes(user.cookie, {
@@ -603,17 +603,17 @@ describe("Stage 07 — PostgreSQL search, filters, sorting, pagination & isolati
       note: "Preserved private note",
     });
 
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 3);
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 5);
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-05" })).toEqual({
       ready: true,
     });
-    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-08" })).toEqual({
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-09" })).toEqual({
       ready: false,
       reason: "migrations_missing",
     });
 
     await runMigrationsUp({ databaseUrl: testMigrationUrl });
-    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-08" })).toEqual({
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-09" })).toEqual({
       ready: true,
     });
 

@@ -12,6 +12,7 @@ import { loadScopedEnvFile } from "@saved-resources/shared/env";
 import { toSafeErrorMeta } from "@saved-resources/shared/logging";
 import type { Pool } from "pg";
 import { loadWorkerConfig } from "./config.js";
+import { createExtractionHandler, EXTRACTION_JOB_TYPE } from "./extraction/handler.js";
 import { createWorkerLogger } from "./logger.js";
 import { createJobHandlerRegistry } from "./registry.js";
 import { superviseWorkerRun } from "./supervisor.js";
@@ -38,7 +39,7 @@ async function openVerifiedWorkerPool(): Promise<Pool> {
     });
     const readiness = await checkDatabaseReadiness(pool, {
       timeoutMs: dbConfig.readinessTimeoutMs,
-      requiredStageVersion: "stage-08",
+      requiredStageVersion: "stage-09",
     });
     if (!readiness.ready) {
       throw new Error(`Worker database is not ready: ${readiness.reason}`);
@@ -113,7 +114,13 @@ async function start(): Promise<void> {
 
     // Batch, continuous, inspect, and cleanup modes strictly require explicit DATABASE_WORKER_URL.
     pool = await openVerifiedWorkerPool();
-    const registry = createJobHandlerRegistry();
+    const registry = createJobHandlerRegistry({
+      [EXTRACTION_JOB_TYPE]: createExtractionHandler({
+        pool,
+        workerId: config.WORKER_ID,
+        logger,
+      }),
+    });
 
     if (config.WORKER_MODE === "inspect") {
       const stats = await inspectQueueStats(pool);

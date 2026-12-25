@@ -449,7 +449,7 @@ if (isMain) {
       const outPath = args[1];
       if (!outPath) {
         throw new Error(
-          "Usage: node scripts/review-archive.mjs build <output-zip-path> [--stage 06|07|07-r|07-r2|08|08-r|08-r2|08-r3]",
+          "Usage: node scripts/review-archive.mjs build <output-zip-path> [--stage 06|07|07-r|07-r2|08|08-r|08-r2|08-r3|09|09-r|09-r2]",
         );
       }
       const stageFlagIdx = args.indexOf("--stage");
@@ -463,72 +463,108 @@ if (isMain) {
         "scripts/review-archive.mjs",
       ];
       const stageRequiredPaths =
-        stageId === "08" || stageId === "08-r" || stageId === "08-r2" || stageId === "08-r3"
+        stageId === "09" || stageId === "09-r" || stageId === "09-r2"
           ? [
-              "packages/database/migrations/0007_background_jobs.sql",
-              "packages/shared/src/jobs.ts",
-              "packages/database/src/jobs-repo.ts",
-              "apps/worker/src/engine.ts",
-              "apps/worker/src/registry.ts",
-              "apps/worker/src/errors.ts",
-              "packages/database/src/jobs.integration.test.ts",
-              "apps/worker/src/worker.integration.test.ts",
-              "scripts/benchmark-queue.mjs",
-              "docs/decisions/0019-postgresql-durable-job-queue.md",
-              "docs/operations/queue-operations.md",
-              "docs/stages/stage-08/01-preflight-assessment.md",
-              "docs/stages/stage-08/08-performance-and-resource-report.md",
-              "docs/stages/stage-08/10-verification-report.md",
-              "docs/stages/stage-08/11-requirements-traceability.md",
-              "docs/stages/stage-08/12-known-issues-and-handover.md",
-              ...(stageId === "08-r" || stageId === "08-r2" || stageId === "08-r3"
+              "packages/database/migrations/0009_webpage_extraction.sql",
+              "packages/shared/src/extraction.ts",
+              "packages/shared/src/extraction-schemas.ts",
+              "packages/shared/src/extraction.test.ts",
+              "packages/database/src/extractions-repo.ts",
+              "apps/worker/src/extraction/ip-policy.ts",
+              "apps/worker/src/extraction/ip-policy.test.ts",
+              "apps/worker/src/extraction/fetcher.ts",
+              "apps/worker/src/extraction/fetcher.test.ts",
+              "apps/worker/src/extraction/parser-worker.ts",
+              "apps/worker/src/extraction/parser.ts",
+              "apps/worker/src/extraction/parser.test.ts",
+              "apps/worker/src/extraction/handler.ts",
+              "apps/api/src/extraction.integration.test.ts",
+              "apps/web/src/stage09.test.tsx",
+              "tests/e2e/stage09.spec.ts",
+              "docs/decisions/0020-stage-09-webpage-extraction-pipeline.md",
+              "docs/stages/stage-09/01-preflight-assessment.md",
+              "docs/stages/stage-09/08-security-verification-report.md",
+              "docs/stages/stage-09/09-performance-and-resource-report.md",
+              "docs/stages/stage-09/10-verification-report.md",
+              "docs/stages/stage-09/11-requirements-traceability.md",
+              "docs/stages/stage-09/12-known-issues-and-handover.md",
+              ...(stageId === "09-r" || stageId === "09-r2"
                 ? [
-                    "packages/database/migrations/0008_background_jobs_idempotency.sql",
-                    "apps/worker/src/engine.test.ts",
-                    "docs/stages/stage-08/13-independent-review-remediation.md",
+                    "packages/database/migrations/0010_stage09r_extraction_remediation.sql",
+                    "apps/api/src/stage09r.integration.test.ts",
+                    "docs/stages/stage-09/13-independent-review-remediation.md",
                   ]
                 : []),
-              ...(stageId === "08-r2" || stageId === "08-r3"
-                ? ["docs/stages/stage-08/14-final-worker-lifecycle-correction.md"]
-                : []),
-              ...(stageId === "08-r3"
-                ? [
-                    "apps/worker/src/supervisor.ts",
-                    "packages/database/src/jobs-deadline.test.ts",
-                    "docs/stages/stage-08/15-final-deadline-and-test-verification.md",
-                  ]
+              ...(stageId === "09-r2"
+                ? ["docs/stages/stage-09/14-final-privacy-corrections.md"]
                 : []),
             ]
-          : stageId === "07" || stageId === "07-r" || stageId === "07-r2"
+          : stageId === "08" || stageId === "08-r" || stageId === "08-r2" || stageId === "08-r3"
             ? [
-                "packages/database/migrations/0006_resource_search.sql",
-                "packages/shared/src/search-validation.ts",
-                "packages/database/src/cursor.ts",
-                "apps/web/src/components/resources/SearchFilterBar.tsx",
-                "docs/decisions/0018-postgresql-search-and-pagination.md",
-                "docs/stages/stage-07/01-preflight-assessment.md",
-                "docs/stages/stage-07/07-performance-and-query-plan-report.md",
-                "docs/stages/stage-07/09-verification-report.md",
-                "docs/stages/stage-07/10-requirements-traceability.md",
-                "docs/stages/stage-07/11-known-issues-and-handover.md",
-                ...(stageId === "07-r" || stageId === "07-r2"
-                  ? ["docs/stages/stage-07/12-independent-review-remediation.md"]
+                "packages/database/migrations/0007_background_jobs.sql",
+                "packages/shared/src/jobs.ts",
+                "packages/database/src/jobs-repo.ts",
+                "apps/worker/src/engine.ts",
+                "apps/worker/src/registry.ts",
+                "apps/worker/src/errors.ts",
+                "packages/database/src/jobs.integration.test.ts",
+                "apps/worker/src/worker.integration.test.ts",
+                "scripts/benchmark-queue.mjs",
+                "docs/decisions/0019-postgresql-durable-job-queue.md",
+                "docs/operations/queue-operations.md",
+                "docs/stages/stage-08/01-preflight-assessment.md",
+                "docs/stages/stage-08/08-performance-and-resource-report.md",
+                "docs/stages/stage-08/10-verification-report.md",
+                "docs/stages/stage-08/11-requirements-traceability.md",
+                "docs/stages/stage-08/12-known-issues-and-handover.md",
+                ...(stageId === "08-r" || stageId === "08-r2" || stageId === "08-r3"
+                  ? [
+                      "packages/database/migrations/0008_background_jobs_idempotency.sql",
+                      "apps/worker/src/engine.test.ts",
+                      "docs/stages/stage-08/13-independent-review-remediation.md",
+                    ]
                   : []),
-                ...(stageId === "07-r2"
-                  ? ["docs/stages/stage-07/13-final-navigation-privacy-correction.md"]
+                ...(stageId === "08-r2" || stageId === "08-r3"
+                  ? ["docs/stages/stage-08/14-final-worker-lifecycle-correction.md"]
+                  : []),
+                ...(stageId === "08-r3"
+                  ? [
+                      "apps/worker/src/supervisor.ts",
+                      "packages/database/src/jobs-deadline.test.ts",
+                      "docs/stages/stage-08/15-final-deadline-and-test-verification.md",
+                    ]
                   : []),
               ]
-            : stageId === "06"
+            : stageId === "07" || stageId === "07-r" || stageId === "07-r2"
               ? [
-                  "docs/stages/stage-06/07-verification-report.md",
-                  "docs/stages/stage-06/08-requirements-traceability.md",
-                  "docs/stages/stage-06/09-known-issues-and-handover.md",
-                  "docs/stages/stage-06/12-final-security-handover-and-verification.md",
+                  "packages/database/migrations/0006_resource_search.sql",
+                  "packages/shared/src/search-validation.ts",
+                  "packages/database/src/cursor.ts",
+                  "apps/web/src/components/resources/SearchFilterBar.tsx",
+                  "docs/decisions/0018-postgresql-search-and-pagination.md",
+                  "docs/stages/stage-07/01-preflight-assessment.md",
+                  "docs/stages/stage-07/07-performance-and-query-plan-report.md",
+                  "docs/stages/stage-07/09-verification-report.md",
+                  "docs/stages/stage-07/10-requirements-traceability.md",
+                  "docs/stages/stage-07/11-known-issues-and-handover.md",
+                  ...(stageId === "07-r" || stageId === "07-r2"
+                    ? ["docs/stages/stage-07/12-independent-review-remediation.md"]
+                    : []),
+                  ...(stageId === "07-r2"
+                    ? ["docs/stages/stage-07/13-final-navigation-privacy-correction.md"]
+                    : []),
                 ]
-              : null;
+              : stageId === "06"
+                ? [
+                    "docs/stages/stage-06/07-verification-report.md",
+                    "docs/stages/stage-06/08-requirements-traceability.md",
+                    "docs/stages/stage-06/09-known-issues-and-handover.md",
+                    "docs/stages/stage-06/12-final-security-handover-and-verification.md",
+                  ]
+                : null;
       if (!stageRequiredPaths) {
         throw new Error(
-          `Unsupported --stage value "${stageId}". Expected: 06 | 07 | 07-r | 07-r2 | 08 | 08-r | 08-r2 | 08-r3`,
+          `Unsupported --stage value "${stageId}". Expected: 06 | 07 | 07-r | 07-r2 | 08 | 08-r | 08-r2 | 08-r3 | 09 | 09-r | 09-r2`,
         );
       }
       const requiredPaths = [...baseRequiredPaths, ...stageRequiredPaths];

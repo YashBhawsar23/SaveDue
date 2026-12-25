@@ -142,7 +142,7 @@ export async function checkDatabaseReadiness(
   }
 
   const timeoutMs = Math.max(50, Math.floor(options.timeoutMs ?? 2000));
-  const requiredStageVersion = options.requiredStageVersion ?? "stage-08";
+  const requiredStageVersion = options.requiredStageVersion ?? "stage-09";
 
   const probeMap = getProbeMap(pool);
   const existing = probeMap.get(requiredStageVersion);

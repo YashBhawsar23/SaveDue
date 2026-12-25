@@ -47,6 +47,8 @@ export interface DeadlineOptions {
   timeoutMs?: number;
   /** Injectable monotonic clock source (defaults to `performance.now`). */
   nowMs?: () => number;
+  /** Optional cancellation signal aborting connect, SQL wait, and pre-commit steps. */
+  signal?: AbortSignal;
 }
 
 export interface BackgroundJobRecord {
@@ -220,11 +222,23 @@ export async function withDeadlineTransaction<T>(
   pool: Pool,
   deadlineMs: number,
   fn: (client: TransactionClient) => Promise<T>,
-  options: { nowMs?: () => number; onRollbackError?: (error: unknown) => void } = {},
+  options: {
+    nowMs?: () => number;
+    signal?: AbortSignal;
+    onRollbackError?: (error: unknown) => void;
+  } = {},
 ): Promise<T> {
   const nowMs = options.nowMs ?? (() => performance.now());
+  const signal = options.signal;
   const remainingMs = () => Math.floor(deadlineMs - nowMs());
 
+  const throwIfAborted = (phase: string) => {
+    if (signal?.aborted) {
+      throw new QueueOperationDeadlineError(`Queue operation cancelled ${phase}.`);
+    }
+  };
+
+  throwIfAborted("before connection acquisition");
   const initialRemaining = remainingMs();
   if (initialRemaining <= 0) {
     throw new QueueOperationDeadlineError(
@@ -254,7 +268,7 @@ export async function withDeadlineTransaction<T>(
     onTimeout: () => Error,
   ): Promise<QueryResult<R>> => {
     const waitMs = Math.floor(timeoutMs);
-    if (waitMs <= 0) {
+    if (waitMs <= 0 || signal?.aborted) {
       queryTimedOut = true;
       destroyClient = true;
       throw onTimeout();
@@ -263,12 +277,28 @@ export async function withDeadlineTransaction<T>(
       values !== undefined ? client!.query<R>(text, [...values]) : client!.query<R>(text);
     let timer: NodeJS.Timeout | undefined;
     let abandoned = false;
+    let onAbort: (() => void) | undefined;
     try {
       return await new Promise<QueryResult<R>>((resolve, reject) => {
-        timer = setTimeout(() => {
+        onAbort = () => {
+          if (abandoned) return;
           abandoned = true;
           queryTimedOut = true;
           destroyClient = true;
+          if (timer) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+          reject(new QueueOperationDeadlineError("Queue operation cancelled during SQL wait."));
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+
+        timer = setTimeout(() => {
+          if (abandoned) return;
+          abandoned = true;
+          queryTimedOut = true;
+          destroyClient = true;
+          if (onAbort) signal?.removeEventListener("abort", onAbort);
           reject(onTimeout());
         }, waitMs);
 
@@ -278,6 +308,7 @@ export async function withDeadlineTransaction<T>(
               clearTimeout(timer);
               timer = undefined;
             }
+            if (onAbort) signal?.removeEventListener("abort", onAbort);
             if (!abandoned) resolve(res);
           },
           (err) => {
@@ -285,6 +316,7 @@ export async function withDeadlineTransaction<T>(
               clearTimeout(timer);
               timer = undefined;
             }
+            if (onAbort) signal?.removeEventListener("abort", onAbort);
             if (!abandoned) reject(err);
           },
         );
@@ -294,16 +326,35 @@ export async function withDeadlineTransaction<T>(
         clearTimeout(timer);
         timer = undefined;
       }
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
     }
   };
 
-  // Bounded connection acquisition — late client is released safely with zero SQL.
+  // Bounded, cancellable connection acquisition — late client is released safely with zero SQL.
   const connectPromise = pool.connect();
   let connectTimer: NodeJS.Timeout | undefined;
+  let onConnectAbort: (() => void) | undefined;
   try {
     client = await new Promise<PoolClient>((resolve, reject) => {
-      connectTimer = setTimeout(() => {
+      onConnectAbort = () => {
+        if (connectAbandoned) return;
         connectAbandoned = true;
+        if (connectTimer) {
+          clearTimeout(connectTimer);
+          connectTimer = undefined;
+        }
+        reject(
+          new QueueOperationDeadlineError(
+            "Queue operation cancelled while acquiring database connection.",
+          ),
+        );
+      };
+      signal?.addEventListener("abort", onConnectAbort, { once: true });
+
+      connectTimer = setTimeout(() => {
+        if (connectAbandoned) return;
+        connectAbandoned = true;
+        if (onConnectAbort) signal?.removeEventListener("abort", onConnectAbort);
         reject(
           new QueueOperationDeadlineError(
             "Queue operation deadline expired while acquiring database connection.",
@@ -317,8 +368,8 @@ export async function withDeadlineTransaction<T>(
             clearTimeout(connectTimer);
             connectTimer = undefined;
           }
+          if (onConnectAbort) signal?.removeEventListener("abort", onConnectAbort);
           if (connectAbandoned) {
-            // Safe exact-once disposal of late-acquired client with ZERO SQL.
             acquired.release();
             return;
           }
@@ -329,6 +380,7 @@ export async function withDeadlineTransaction<T>(
             clearTimeout(connectTimer);
             connectTimer = undefined;
           }
+          if (onConnectAbort) signal?.removeEventListener("abort", onConnectAbort);
           if (!connectAbandoned) {
             reject(err);
           }
@@ -340,13 +392,14 @@ export async function withDeadlineTransaction<T>(
       clearTimeout(connectTimer);
       connectTimer = undefined;
     }
+    if (onConnectAbort) signal?.removeEventListener("abort", onConnectAbort);
   }
 
-  // Re-verify deadline immediately after acquisition before sending ANY SQL.
-  if (remainingMs() <= 0) {
+  // Re-verify deadline & cancellation immediately after acquisition before sending ANY SQL.
+  if (signal?.aborted || remainingMs() <= 0) {
     releaseOnce(false);
     throw new QueueOperationDeadlineError(
-      "Queue operation deadline expired immediately after connection acquisition.",
+      "Queue operation deadline expired or cancelled immediately after connection acquisition.",
     );
   }
 
@@ -420,11 +473,13 @@ export async function withDeadlineTransaction<T>(
 
     const result = await fn(wrappedClient);
 
-    // Check remaining budget before initiating COMMIT (guaranteed rollback if expired here).
+    // Check remaining budget & cancellation before initiating COMMIT (guaranteed rollback if triggered here).
+    throwIfAborted("before COMMIT");
     if (remainingMs() <= 0) {
       throw new QueueOperationDeadlineError("Queue operation deadline expired before COMMIT.");
     }
     await refreshServerTimeouts();
+    throwIfAborted("before COMMIT");
 
     try {
       commitAttempted = true;

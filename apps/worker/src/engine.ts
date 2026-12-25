@@ -642,6 +642,10 @@ async function executeClaimedJob(
       handler({
         job,
         signal: jobController.signal,
+        deadlineMs: handlerDeadlineMs,
+        nowMs,
+        remainingDeadlineMs: () =>
+          Math.max(0, Math.floor(Math.min(handlerDeadlineMs, localLeaseDeadlineMs) - nowMs())),
         isLeaseLost: () => leaseLost || nowMs() >= localLeaseDeadlineMs,
         renewLeaseNow: performRenew,
         assertLeaseHeld: () => {
@@ -855,14 +859,19 @@ async function executeClaimedJob(
       }
     : classifyJobError(handlerError);
 
-  const retryDelayMs = computeRetryDelayMs(
-    job.attemptCount,
-    {
-      baseDelayMs: config.WORKER_RETRY_BASE_DELAY_MS,
-      maxDelayMs: config.WORKER_RETRY_MAX_DELAY_MS,
-      jitterRatio: config.WORKER_RETRY_JITTER_RATIO,
-    },
-    randomUnit,
+  const retryDelayMs = Math.max(
+    computeRetryDelayMs(
+      job.attemptCount,
+      {
+        baseDelayMs: config.WORKER_RETRY_BASE_DELAY_MS,
+        maxDelayMs: config.WORKER_RETRY_MAX_DELAY_MS,
+        jitterRatio: config.WORKER_RETRY_JITTER_RATIO,
+      },
+      randomUnit,
+    ),
+    !expiredByDeadline && "retryAfterMs" in classified && classified.retryAfterMs !== undefined
+      ? classified.retryAfterMs
+      : 0,
   );
 
   const { deadlineMs: failDeadlineMs, timeoutMs: failTimeoutMs } = computeDeadlineMs(

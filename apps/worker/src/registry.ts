@@ -5,6 +5,12 @@ export interface JobHandlerContext {
   readonly job: ClaimedBackgroundJob;
   /** Aborted on handler timeout, lease loss, or graceful shutdown grace expiry. */
   readonly signal: AbortSignal;
+  /** Authoritative monotonic deadline (compared against `nowMs()`) bounding handler + DB calls. */
+  readonly deadlineMs: number;
+  /** Monotonic clock source matching `deadlineMs`. */
+  nowMs(): number;
+  /** Remaining monotonic execution budget (ms) before handler/batch/lease deadline expires. */
+  remainingDeadlineMs(): number;
   /** Returns true if lease ownership has been lost or expired locally/remotely. */
   isLeaseLost(): boolean;
   /** Requests an immediate fenced heartbeat renewal against PostgreSQL. */
