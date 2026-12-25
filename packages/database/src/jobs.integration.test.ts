@@ -426,7 +426,7 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
     expect(dupAfterDone.status).toBe("duplicate");
 
     // Genuine legacy pre-0008 row (request_schedule_kind = NULL after upgrade) fails closed with conflict!
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 5);
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 6);
     let legacyJobId = "";
     try {
       const legacyInsert = await withUserTransaction(appPool, bob.userId, (tx) =>
@@ -624,8 +624,8 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
     expect(stats.queued).toBe(1);
     expect(stats.succeeded).toBe(0);
 
-    // Disposable migration 0013..0008 down & re-up preserves queued row & stage markers.
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 5);
+    // Disposable migration 0014..0009 down & re-up preserves queued row & stage markers.
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 6);
     expect(await checkDatabaseReadiness(appPool, { requiredStageVersion: "stage-08" })).toEqual({
       ready: true,
     });

@@ -1566,7 +1566,7 @@ describe("Stage 04 core resource management (real PostgreSQL 18.6)", () => {
         expect.arrayContaining(["post"]),
       );
 
-      expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-11" })).toEqual({
+      expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
         ready: true,
       });
       expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-09" })).toEqual({

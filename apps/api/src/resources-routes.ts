@@ -1,5 +1,6 @@
 import { registerOrganisationRoutes } from "./organisation-routes.js";
 import { registerEnrichmentRoutes } from "./enrichment-routes.js";
+import { registerNotificationRoutes } from "./notifications-routes.js";
 import { registerReminderRoutes, toReminderResponse } from "./reminders-routes.js";
 import {
   buildRateLimitKey,
@@ -168,6 +169,7 @@ export function registerResourceRoutes(
   registerOrganisationRoutes(app, options);
   registerEnrichmentRoutes(app, options);
   registerReminderRoutes(app, options);
+  registerNotificationRoutes(app, options);
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   const readRateRule = {

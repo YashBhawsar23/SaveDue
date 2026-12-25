@@ -1,13 +1,16 @@
 import { APP_DISPLAY_NAME } from "@saved-resources/shared/constants";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useAuth } from "../../auth-hooks.js";
+import { notificationsApi } from "../../lib/notifications-api.js";
+import { queryKeys } from "../../lib/query-keys.js";
 import { Link } from "../../router.js";
 import { useRouter } from "../../router-hooks.js";
 import { Button } from "../ui/Button.js";
 import { buttonClassName } from "../ui/button-styles.js";
 import {
   BrandMark,
+  IconBell,
   IconBookmark,
   IconClock,
   IconClose,
@@ -42,10 +45,29 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const pathname = location.pathname;
   const drawerOpen = drawerOpenForPath === pathname;
+  const userId = account?.user.id ?? "";
   const isLibraryActive = pathname === "/app" || pathname.startsWith("/app/resources/");
   const isRemindersActive = pathname === "/app/reminders";
+  const isNotificationsActive = pathname === "/app/notifications";
   const isCategoriesActive = pathname === "/app/categories";
   const isTagsActive = pathname === "/app/tags";
+
+  // Bounded unread badge poll (60s while tab is visible; zero WebSockets; cleared on sign-out).
+  const unreadQuery = useQuery({
+    queryKey: queryKeys.notificationUnreadCount(userId),
+    enabled: Boolean(userId),
+    refetchInterval: () =>
+      typeof document !== "undefined" && document.visibilityState === "hidden" ? false : 60_000,
+    staleTime: 15_000,
+    queryFn: async ({ signal }) => {
+      const res = await notificationsApi.unreadCount(signal);
+      if (!res.ok || !res.data) {
+        return { unreadCount: 0, serverTime: new Date().toISOString() };
+      }
+      return res.data;
+    },
+  });
+  const unreadCount = userId ? (unreadQuery.data?.unreadCount ?? 0) : 0;
 
   // Close mobile drawer cleanly when viewport expands to desktop width.
   useEffect(() => {
@@ -160,6 +182,33 @@ export function AppShell({ children }: { children: ReactNode }) {
             <IconClock className="h-4 w-4 shrink-0" />
             <span>Reminders</span>
           </Link>
+          <Link
+            to="/app/notifications"
+            onClick={onNavigate}
+            aria-current={isNotificationsActive ? "page" : undefined}
+            aria-label={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : "Notifications"}
+            className={navItemClass(isNotificationsActive)}
+          >
+            <IconBell className="h-4 w-4 shrink-0" />
+            <span className="flex-1">Notifications</span>
+            {unreadCount > 0 ? (
+              <span
+                aria-hidden="true"
+                className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${
+                  isNotificationsActive
+                    ? "bg-accent-ink/20 text-accent-ink"
+                    : "bg-accent-subtle text-accent"
+                }`}
+              >
+                {unreadCount > 99 ? "99+" : unreadCount}
+              </span>
+            ) : null}
+          </Link>
+          <span className="sr-only" aria-live="polite">
+            {unreadCount > 0
+              ? `${unreadCount} unread notification${unreadCount === 1 ? "" : "s"}`
+              : ""}
+          </span>
           <Link
             to="/app/categories"
             onClick={onNavigate}

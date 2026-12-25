@@ -228,10 +228,10 @@ describe("Stage 10-R2 — Generation-aware scheduling, deadlock-safe reconciliat
       closeResources: async () => {
         if (app) await app.close();
         if (workerPool) await closeDatabasePool(workerPool);
-        if (migPool) await closeDatabasePool(migPool);
       },
       destructiveCleanup: clearData,
     });
+    if (migPool) await closeDatabasePool(migPool);
   });
 
   it("FIX-S10R2-01: generation-aware auto scheduling, manual completion dedup, non-pending protection, and queue_full retention", async () => {

@@ -191,11 +191,11 @@ describe("Stage 11 — Reminders, timezone correctness, lifecycle & AI deadline 
     await dbGuard.cleanup({
       closeResources: async () => {
         if (app) await app.close();
-        if (migPool) await closeDatabasePool(migPool);
         if (workerPool) await closeDatabasePool(workerPool);
       },
       destructiveCleanup: clearData,
     });
+    if (migPool) await closeDatabasePool(migPool);
   });
 
   it("saves resource + reminder atomically and rolls back resource on invalid/DST/past reminder", async () => {
@@ -1101,7 +1101,15 @@ describe("Stage 11 — Reminders, timezone correctness, lifecycle & AI deadline 
     expect(reschedAfter.json().reminder.version).toBe(2);
   });
 
-  it("verifies stage-11 readiness marker and reversible 0013 down/up", async () => {
+  it("verifies stage-12 readiness marker and reversible 0014/0013 down/up", async () => {
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
+      ready: true,
+    });
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
+      ready: false,
+      reason: "migrations_missing",
+    });
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-11" })).toEqual({
       ready: true,
     });
@@ -1114,7 +1122,7 @@ describe("Stage 11 — Reminders, timezone correctness, lifecycle & AI deadline 
       ready: true,
     });
     await runMigrationsUp({ databaseUrl: testMigrationUrl });
-    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-11" })).toEqual({
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: true,
     });
   });
