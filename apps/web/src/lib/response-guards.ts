@@ -1,5 +1,6 @@
 import type { MePayload } from "../api.js";
 import type { DictionaryItem, DictionaryListPage } from "./organisation-api.js";
+import { isReminderRecord } from "./reminders-api.js";
 import type {
   BulkResourceResponse,
   ExtractionDetail,
@@ -111,6 +112,11 @@ export function isResourceSummary(value: unknown): value is ResourceSummary {
     isNullableString(value.description) &&
     typeof value.isFavourite === "boolean" &&
     (value.status === "active" || value.status === "archived") &&
+    (value.progressStatus === "unreviewed" ||
+      value.progressStatus === "reviewed" ||
+      value.progressStatus === "completed") &&
+    isNullableString(value.reviewedAt) &&
+    isNullableString(value.completedAt) &&
     value.processingStatus === "manual" &&
     isNullableString(value.archivedAt) &&
     isNullableString(value.categoryId) &&
@@ -119,7 +125,8 @@ export function isResourceSummary(value: unknown): value is ResourceSummary {
     isPositiveInt(value.version) &&
     isString(value.createdAt) &&
     isString(value.updatedAt) &&
-    isExtractionSummary(value.extraction)
+    isExtractionSummary(value.extraction) &&
+    (value.activeReminder === null || isReminderRecord(value.activeReminder))
   );
 }
 

@@ -22,6 +22,7 @@ import {
 import { CategoriesPage, TagsPage } from "./pages/DictionaryPages.js";
 import { EditResourcePage } from "./pages/EditResourcePage.js";
 import { LibraryPage } from "./pages/LibraryPage.js";
+import { RemindersPage } from "./pages/RemindersPage.js";
 import {
   AccountDeletedPage,
   ForgotPasswordPage,
@@ -112,6 +113,7 @@ function getPageTitle(pathname: string): string {
   }
   if (pathname === "/account-deleted") return `Account deleted · ${APP_DISPLAY_NAME}`;
   if (pathname === "/app") return `Library · ${APP_DISPLAY_NAME}`;
+  if (pathname === "/app/reminders") return `Reminders · ${APP_DISPLAY_NAME}`;
   if (pathname === "/app/resources/new") return `Save link · ${APP_DISPLAY_NAME}`;
   if (/^\/app\/resources\/[^/]+\/edit$/.test(pathname)) return `Edit link · ${APP_DISPLAY_NAME}`;
   if (/^\/app\/resources\/[^/]+$/.test(pathname)) return `Saved link · ${APP_DISPLAY_NAME}`;
@@ -187,6 +189,12 @@ function AppRoutes() {
       return (
         <ProtectedWorkspace>
           <LibraryPage />
+        </ProtectedWorkspace>
+      );
+    case "/app/reminders":
+      return (
+        <ProtectedWorkspace>
+          <RemindersPage />
         </ProtectedWorkspace>
       );
     case "/app/resources/new":

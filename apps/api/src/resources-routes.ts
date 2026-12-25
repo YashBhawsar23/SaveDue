@@ -1,5 +1,6 @@
 import { registerOrganisationRoutes } from "./organisation-routes.js";
 import { registerEnrichmentRoutes } from "./enrichment-routes.js";
+import { registerReminderRoutes, toReminderResponse } from "./reminders-routes.js";
 import {
   buildRateLimitKey,
   checkAndIncrementRateLimit,
@@ -24,6 +25,7 @@ import {
   localDateExclusiveEndToUtc,
   localDateMidnightToUtc,
   normalizeSearchQuery,
+  reminderValidationErrorResponseSchema,
   requestExtractionBodySchema,
   RESOURCE_DESCRIPTION_MAX_LENGTH,
   RESOURCE_TITLE_MAX_LENGTH,
@@ -88,11 +90,15 @@ function toResourceResponse(record: ResourceRecord): ResourceResponse {
     description: record.userDescription,
     isFavourite: record.isFavourite,
     status: record.status,
+    progressStatus: record.progressStatus,
+    reviewedAt: record.reviewedAt ? record.reviewedAt.toISOString() : null,
+    completedAt: record.completedAt ? record.completedAt.toISOString() : null,
     processingStatus: record.processingStatus,
     archivedAt: record.archivedAt ? record.archivedAt.toISOString() : null,
     version: record.version,
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
+    activeReminder: record.activeReminder ? toReminderResponse(record.activeReminder) : null,
     extraction: {
       status: ext.status,
       errorCode: ext.errorCode,
@@ -161,6 +167,7 @@ export function registerResourceRoutes(
     options;
   registerOrganisationRoutes(app, options);
   registerEnrichmentRoutes(app, options);
+  registerReminderRoutes(app, options);
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   const readRateRule = {
@@ -193,8 +200,9 @@ export function registerResourceRoutes(
           400: errorResponseSchema,
           401: errorResponseSchema,
           403: errorResponseSchema,
-          409: resourceConflictResponseSchema,
+          409: z.union([resourceConflictResponseSchema, reminderValidationErrorResponseSchema]),
           413: errorResponseSchema,
+          422: reminderValidationErrorResponseSchema,
           429: errorResponseSchema,
           500: errorResponseSchema,
           503: errorResponseSchema,
@@ -269,6 +277,7 @@ export function registerResourceRoutes(
           note: request.body.note,
           quotaPerUser: config.RESOURCE_QUOTA_PER_USER,
           allowAutoEnqueue,
+          ...(request.body.reminder ? { reminder: request.body.reminder } : {}),
         });
       } catch (err) {
         const lockCode = isLockContentionError(err);
@@ -280,6 +289,26 @@ export function registerResourceRoutes(
         if (result.reason === "account_missing") {
           return reply.status(401).send({
             error: { code: "UNAUTHORIZED", message: "Authentication required" },
+            requestId: request.id,
+          });
+        }
+        if (result.reason === "timezone_changed") {
+          return reply.status(409).send({
+            error: {
+              code: "TIMEZONE_CHANGED",
+              message: `Your account timezone changed to ${result.accountTimezone}. Review the reminder date and time before saving.`,
+              accountTimezone: result.accountTimezone,
+            },
+            requestId: request.id,
+          });
+        }
+        if (result.reason === "invalid_schedule") {
+          return reply.status(422).send({
+            error: {
+              code: result.code,
+              message: result.message,
+              ...(result.candidates ? { candidates: result.candidates } : {}),
+            },
             requestId: request.id,
           });
         }
@@ -534,6 +563,7 @@ export function registerResourceRoutes(
           404: errorResponseSchema,
           409: resourceConflictResponseSchema,
           413: errorResponseSchema,
+          422: reminderValidationErrorResponseSchema,
           429: errorResponseSchema,
           500: errorResponseSchema,
           503: errorResponseSchema,
@@ -614,6 +644,7 @@ export function registerResourceRoutes(
           ...(userDescription !== undefined ? { userDescription } : {}),
           ...(body.isFavourite !== undefined ? { isFavourite: body.isFavourite } : {}),
           ...(body.status !== undefined ? { status: body.status } : {}),
+          ...(body.progressStatus !== undefined ? { progressStatus: body.progressStatus } : {}),
           allowAutoEnqueue,
         });
       } catch (err) {

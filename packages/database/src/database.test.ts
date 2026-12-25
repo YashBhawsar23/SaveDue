@@ -184,7 +184,7 @@ describe("checkDatabaseReadiness true single-flight & bounded work (FIX-03 & FIX
     const mock = createMockClient({
       query: vi.fn(async (sql: string) => {
         if (sql.includes("foundation_metadata")) {
-          return { rows: [{ stage_version: "stage-10" }] };
+          return { rows: [{ stage_version: "stage-11" }] };
         }
         return { rows: [] };
       }),
@@ -243,7 +243,7 @@ describe("checkDatabaseReadiness true single-flight & bounded work (FIX-03 & FIX
     const mock = createMockClient({
       query: vi.fn(async (sql: string) => {
         if (sql.includes("foundation_metadata")) {
-          return { rows: [{ stage_version: "stage-10" }] };
+          return { rows: [{ stage_version: "stage-11" }] };
         }
         return { rows: [] };
       }),
@@ -311,7 +311,7 @@ describe("checkDatabaseReadiness true single-flight & bounded work (FIX-03 & FIX
     const mock = createMockClient({
       query: vi.fn(async (sql: string) => {
         if (sql.includes("foundation_metadata")) {
-          return { rows: [{ stage_version: "stage-10" }] };
+          return { rows: [{ stage_version: "stage-11" }] };
         }
         return { rows: [] };
       }),
@@ -408,7 +408,7 @@ describe("checkDatabaseReadiness true single-flight & bounded work (FIX-03 & FIX
             });
           }
           if (sql.includes("foundation_metadata")) {
-            return { rows: [{ stage_version: "stage-10" }] };
+            return { rows: [{ stage_version: "stage-11" }] };
           }
           return { rows: [] };
         }),
@@ -468,7 +468,7 @@ describe("checkDatabaseReadiness true single-flight & bounded work (FIX-03 & FIX
             });
           }
           if (sql.includes("foundation_metadata")) {
-            return { rows: [{ stage_version: "stage-10" }] };
+            return { rows: [{ stage_version: "stage-11" }] };
           }
           return { rows: [] };
         }),
@@ -519,7 +519,7 @@ describe("checkDatabaseReadiness true single-flight & bounded work (FIX-03 & FIX
                 resolveMeta = resolve;
               });
             }
-            return { rows: [{ stage_version: "stage-10" }] };
+            return { rows: [{ stage_version: "stage-11" }] };
           }
           return { rows: [] };
         }),
@@ -564,7 +564,7 @@ describe("checkDatabaseReadiness true single-flight & bounded work (FIX-03 & FIX
         query: vi.fn(async (sql: string) => {
           executedSql.push(sql);
           if (sql.includes("foundation_metadata")) {
-            return { rows: [{ stage_version: "stage-10" }] };
+            return { rows: [{ stage_version: "stage-11" }] };
           }
           if (sql === "COMMIT") {
             commitStarted();

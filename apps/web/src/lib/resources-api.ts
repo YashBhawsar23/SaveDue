@@ -7,7 +7,10 @@ import { validateAndNormalizeResourceUrl } from "@saved-resources/shared/resourc
 import { requestJson, type ApiResult, type CapturedAuthContext } from "../api.js";
 import { isBulkResourceResponse, isResourceDetail, isResourceListPage } from "./response-guards.js";
 
+import type { ReminderRecordDto, ReminderSchedulePayload } from "./reminders-api.js";
+
 export type ResourceStatus = "active" | "archived";
+export type ResourceProgressStatus = "unreviewed" | "reviewed" | "completed";
 
 export type ExtractionStatus =
   "not_requested" | "queued" | "processing" | "extracted" | "limited" | "failed";
@@ -44,6 +47,9 @@ export interface ResourceSummary {
   description: string | null;
   isFavourite: boolean;
   status: ResourceStatus;
+  progressStatus: ResourceProgressStatus;
+  reviewedAt: string | null;
+  completedAt: string | null;
   processingStatus: "manual";
   archivedAt: string | null;
   categoryId: string | null;
@@ -53,6 +59,7 @@ export interface ResourceSummary {
   createdAt: string;
   updatedAt: string;
   extraction: ExtractionSummary;
+  activeReminder: ReminderRecordDto | null;
 }
 
 export interface ResourceDetail extends ResourceSummary {
@@ -72,6 +79,7 @@ export interface CreateResourceInput {
   categoryId?: string | null;
   tagIds?: string[];
   note?: string | null;
+  reminder?: ReminderSchedulePayload;
 }
 
 export interface UpdateResourceInput {
@@ -81,6 +89,7 @@ export interface UpdateResourceInput {
   description?: string | null;
   isFavourite?: boolean;
   status?: ResourceStatus;
+  progressStatus?: ResourceProgressStatus;
   categoryId?: string | null;
   tagIds?: string[];
   note?: string | null;

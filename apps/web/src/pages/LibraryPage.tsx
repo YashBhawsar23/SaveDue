@@ -746,12 +746,25 @@ export function LibraryPage() {
 
                     {archived ||
                     resource.isFavourite ||
+                    resource.progressStatus !== "unreviewed" ||
+                    resource.activeReminder !== null ||
                     resource.categoryId ||
                     resource.tagIds.length > 0 ||
                     resource.extraction.status !== "not_requested" ? (
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                         {resource.isFavourite ? <Badge tone="star">Favourite</Badge> : null}
                         {archived ? <Badge tone="warning">Archived</Badge> : null}
+                        {resource.progressStatus === "reviewed" ? (
+                          <Badge tone="accent">Reviewed</Badge>
+                        ) : resource.progressStatus === "completed" ? (
+                          <Badge tone="success">Completed</Badge>
+                        ) : null}
+                        {resource.activeReminder ? (
+                          <Badge tone={resource.activeReminder.isOverdue ? "danger" : "accent"}>
+                            {resource.activeReminder.isOverdue ? "Overdue" : "Reminder"}{" "}
+                            {formatShortDate(resource.activeReminder.dueAt, userTimezone)}
+                          </Badge>
+                        ) : null}
                         {resource.extraction.status === "queued" ? (
                           <Badge tone="neutral">Queued</Badge>
                         ) : resource.extraction.status === "processing" ? (

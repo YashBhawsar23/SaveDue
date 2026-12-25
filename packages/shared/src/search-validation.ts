@@ -26,6 +26,7 @@ export const RESOURCE_SORT_VALUES = [
   "updated",
   "title-asc",
   "title-desc",
+  "reminder-asc",
 ] as const;
 
 export type ResourceSort = (typeof RESOURCE_SORT_VALUES)[number];

@@ -65,6 +65,8 @@ export async function getOrCreateUserPreferences(
 
 /**
  * Updates only the authenticated user's timezone inside an RLS-protected transaction.
+ * Acquires the canonical `app.users` owner row lock first so timezone preference
+ * changes strictly serialise with reminder scheduling, rescheduling, and tomorrow snoozes.
  */
 export async function updateUserTimezone(
   pool: Pool,
@@ -72,12 +74,20 @@ export async function updateUserTimezone(
   timezone: string,
 ): Promise<UserPreferencesRow> {
   return withUserTransaction(pool, userId, async (tx) => {
+    await tx.query("SET LOCAL lock_timeout = '5000ms'");
+    const ownerRes = await tx.query<{ id: string }>(
+      `SELECT id FROM app.users WHERE id = $1 FOR UPDATE`,
+      [userId],
+    );
+    if ((ownerRes.rowCount ?? 0) !== 1) {
+      throw new Error("Account does not exist.");
+    }
     await tx.query(
       `INSERT INTO app.user_preferences (user_id, timezone)
        VALUES ($1, $2)
        ON CONFLICT (user_id) DO UPDATE
        SET timezone = EXCLUDED.timezone,
-           updated_at = now()
+           updated_at = clock_timestamp()
        WHERE app.user_preferences.user_id = $1`,
       [userId, timezone],
     );

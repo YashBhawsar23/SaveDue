@@ -1,3 +1,4 @@
+import { getEligibleAiDeadlineDate } from "@saved-resources/shared/reminders";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useAuth } from "../../auth-hooks.js";
@@ -9,14 +10,35 @@ import {
 import { describeQueryError } from "../../lib/data-hooks.js";
 import { queryKeys } from "../../lib/query-keys.js";
 import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../../lib/query-utils.js";
+import { remindersApi } from "../../lib/reminders-api.js";
 import { formatTimestamp } from "../../lib/resources-api.js";
 import { Link } from "../../router.js";
+import { ReminderFormFields } from "../reminders/ReminderFormFields.js";
+import {
+  createEmptyReminderDraft,
+  validateReminderDraftForSubmit,
+  type ReminderDraftState,
+} from "../reminders/reminder-form-utils.js";
 import { Alert } from "../ui/Alert.js";
 import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import { FormField, TextInput } from "../ui/Field.js";
-import { ConfirmDialog } from "../ui/Modal.js";
+import { ConfirmDialog, Modal } from "../ui/Modal.js";
 import { useToast } from "../ui/toast-hooks.js";
+
+interface PendingDeadlineReminderSnapshot {
+  resourceId: string;
+  enrichmentId: string;
+  extractionGeneration: number;
+  deadlineIndex: number;
+  reviewStatus: "accepted" | "corrected";
+  confirmedDateIso: string | null;
+  label: string;
+  rawText: string;
+  timeText: string | null;
+  timezoneMentioned: string | null;
+  sessionGeneration: number;
+}
 
 interface PendingDeadlineEditSnapshot {
   resourceId: string;
@@ -67,14 +89,19 @@ export function EnrichmentPanel({
   resourceVersion,
   extractionGeneration,
   userTimezone,
+  isArchived = false,
+  hasActiveReminder = false,
 }: {
   resourceId: string;
   resourceVersion: number;
   extractionGeneration: number | null;
   userTimezone?: string | undefined;
+  isArchived?: boolean;
+  hasActiveReminder?: boolean;
 }) {
   const { account, sessionGeneration, isCurrentSession } = useAuth();
   const userId = account?.user.id ?? "";
+  const accountTimezone = userTimezone || account?.preferences.timezone || "UTC";
   const queryClient = useQueryClient();
   const handleAuthExpiry = useAuthExpiryRedirect();
   const toast = useToast();
@@ -85,6 +112,12 @@ export function EnrichmentPanel({
   const [correctedDate, setCorrectedDate] = useState("");
   const [clearDeadlineDate, setClearDeadlineDate] = useState(false);
   const [correctedNote, setCorrectedNote] = useState("");
+  const [deadlineReminderSnap, setDeadlineReminderSnap] =
+    useState<PendingDeadlineReminderSnapshot | null>(null);
+  const [deadlineReminderDraft, setDeadlineReminderDraft] = useState<ReminderDraftState>(() =>
+    createEmptyReminderDraft(accountTimezone),
+  );
+  const [deadlineReminderError, setDeadlineReminderError] = useState<string | null>(null);
   const [pollState, setPollState] = useState<{ key: string; count: number; timedOut: boolean }>({
     key: "",
     count: 0,
@@ -150,6 +183,82 @@ export function EnrichmentPanel({
     confirmSnapshot.resourceId === resourceId &&
     confirmSnapshot.sessionGeneration === sessionGeneration &&
     isCurrentSession(confirmSnapshot.sessionGeneration);
+
+  const scheduleFromDeadlineMutation = useMutation({
+    mutationFn: async (input: {
+      snapshot: PendingDeadlineReminderSnapshot;
+      payload: {
+        localDate: string;
+        localTime: string;
+        expectedTimezone: string;
+        disambiguation?: "earlier" | "later";
+        expectedOffsetMinutes?: number;
+      };
+    }) =>
+      unwrapApiResult(
+        await remindersApi.create(input.snapshot.resourceId, {
+          ...input.payload,
+          aiProvenance: {
+            enrichmentId: input.snapshot.enrichmentId,
+            extractionGeneration: input.snapshot.extractionGeneration,
+            deadlineIndex: input.snapshot.deadlineIndex,
+            expectedDecision: input.snapshot.reviewStatus,
+            expectedDateIso: input.snapshot.confirmedDateIso,
+          },
+        }),
+        "Unable to schedule reminder from confirmed deadline.",
+      ),
+    onMutate: () => {
+      setDeadlineReminderError(null);
+      setPanelError(null);
+    },
+    onSuccess: async (_res, vars) => {
+      if (!isCurrentSession(vars.snapshot.sessionGeneration)) return;
+      setDeadlineReminderSnap(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.resourceDetail(userId, resourceId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) }),
+      ]);
+      if (!isCurrentSession(vars.snapshot.sessionGeneration)) return;
+      toast.push("Reminder scheduled from confirmed deadline.", "success");
+    },
+    onError: async (err, vars) => {
+      if (!isCurrentSession(vars.snapshot.sessionGeneration)) return;
+      if (handleAuthExpiry(err, vars.snapshot.sessionGeneration)) return;
+      if (err instanceof ApiRequestError && (err.status === 409 || err.status === 422)) {
+        setDeadlineReminderError(
+          describeQueryError(err, "Deadline changed or cannot be scheduled."),
+        );
+        await enrichmentQuery.refetch();
+        return;
+      }
+      setDeadlineReminderError(
+        describeQueryError(err, "Unable to schedule reminder from confirmed deadline."),
+      );
+    },
+  });
+
+  const isDeadlineReminderSnapValid =
+    deadlineReminderSnap !== null &&
+    data !== undefined &&
+    deadlineReminderSnap.resourceId === resourceId &&
+    deadlineReminderSnap.enrichmentId === data.enrichmentId &&
+    deadlineReminderSnap.extractionGeneration === data.extractionGeneration &&
+    deadlineReminderSnap.sessionGeneration === sessionGeneration &&
+    isCurrentSession(deadlineReminderSnap.sessionGeneration) &&
+    (() => {
+      const cand = data.deadlineCandidates[deadlineReminderSnap.deadlineIndex];
+      if (!cand) return false;
+      const elig = getEligibleAiDeadlineDate(cand);
+      return (
+        elig.eligible &&
+        cand.reviewStatus === deadlineReminderSnap.reviewStatus &&
+        elig.confirmedDateIso === deadlineReminderSnap.confirmedDateIso
+      );
+    })();
+
+  const isDeadlineReminderSnapStale = deadlineReminderSnap !== null && !isDeadlineReminderSnapValid;
 
   const isDeadlineEditValid =
     editingDeadline !== null &&
@@ -847,6 +956,60 @@ export function EnrichmentPanel({
                         </Button>
                       </div>
                     ) : null}
+                    {(() => {
+                      const elig = getEligibleAiDeadlineDate(d);
+                      if (
+                        !elig.eligible ||
+                        !data.enrichmentId ||
+                        data.extractionGeneration === null ||
+                        isArchived ||
+                        hasActiveReminder
+                      ) {
+                        return null;
+                      }
+                      return (
+                        <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              setDeadlineReminderError(null);
+                              setDeadlineReminderDraft({
+                                localDate: elig.confirmedDateIso ?? "",
+                                localTime: "",
+                                disambiguation: null,
+                                expectedOffsetMinutes: null,
+                                expectedTimezone: accountTimezone,
+                              });
+                              setDeadlineReminderSnap({
+                                resourceId,
+                                enrichmentId: data.enrichmentId!,
+                                extractionGeneration: data.extractionGeneration!,
+                                deadlineIndex: idx,
+                                reviewStatus: d.reviewStatus as "accepted" | "corrected",
+                                confirmedDateIso: elig.confirmedDateIso,
+                                label: d.label,
+                                rawText: d.rawText,
+                                timeText: d.timeText,
+                                timezoneMentioned: d.timezoneMentioned,
+                                sessionGeneration,
+                              });
+                            }}
+                          >
+                            Schedule reminder
+                          </Button>
+                          {!elig.confirmedDateIso ? (
+                            <span className="text-xs text-ink-muted">
+                              No confirmed date—choose a date and time manually.
+                            </span>
+                          ) : (
+                            <span className="text-xs text-ink-muted">
+                              Prefills date only; choose your revisit time explicitly.
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </li>
                 ))}
               </ul>
@@ -871,6 +1034,97 @@ export function EnrichmentPanel({
           ) : null}
         </div>
       ) : null}
+
+      <Modal
+        open={deadlineReminderSnap !== null && !isDeadlineReminderSnapStale}
+        onClose={() => {
+          if (!scheduleFromDeadlineMutation.isPending) setDeadlineReminderSnap(null);
+        }}
+        title="Schedule reminder from confirmed deadline"
+        description={
+          deadlineReminderSnap
+            ? `Review the confirmed deadline details and choose an explicit revisit date and time for "${deadlineReminderSnap.label}".`
+            : ""
+        }
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={scheduleFromDeadlineMutation.isPending}
+              onClick={() => setDeadlineReminderSnap(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={scheduleFromDeadlineMutation.isPending}
+              onClick={() => {
+                if (!deadlineReminderSnap || !isDeadlineReminderSnapValid) {
+                  setDeadlineReminderSnap(null);
+                  setPanelError(
+                    "These AI deadline suggestions changed while the scheduler was open. Please review the latest suggestions.",
+                  );
+                  return;
+                }
+                const check = validateReminderDraftForSubmit(
+                  deadlineReminderDraft,
+                  accountTimezone,
+                );
+                if (!check.ok) {
+                  setDeadlineReminderError(check.message);
+                  return;
+                }
+                scheduleFromDeadlineMutation.mutate({
+                  snapshot: deadlineReminderSnap,
+                  payload: check.payload,
+                });
+              }}
+            >
+              Save reminder
+            </Button>
+          </div>
+        }
+      >
+        {deadlineReminderSnap ? (
+          <div className="space-y-4">
+            <div className="rounded-md border border-border bg-surface-subtle/60 p-3 text-xs text-ink-secondary">
+              <p>
+                <strong className="text-ink">Source wording:</strong> {deadlineReminderSnap.rawText}
+              </p>
+              <p className="mt-1">
+                <strong className="text-ink">Confirmed deadline date:</strong>{" "}
+                {deadlineReminderSnap.confirmedDateIso ??
+                  "None (cleared or unspecified — choose manually)"}
+              </p>
+              {deadlineReminderSnap.timeText || deadlineReminderSnap.timezoneMentioned ? (
+                <p className="mt-1">
+                  Source time hint: {deadlineReminderSnap.timeText ?? "unspecified"} · Source
+                  timezone: {deadlineReminderSnap.timezoneMentioned ?? "unspecified"}
+                </p>
+              ) : (
+                <p className="mt-1">
+                  No exact time or timezone was confirmed in the source. Choose the revisit time you
+                  want below.
+                </p>
+              )}
+            </div>
+
+            <ReminderFormFields
+              idPrefix="dl-rem"
+              draft={deadlineReminderDraft}
+              accountTimezone={accountTimezone}
+              onChange={(next) => {
+                setDeadlineReminderDraft(next);
+                setDeadlineReminderError(null);
+              }}
+              disabled={scheduleFromDeadlineMutation.isPending}
+              error={deadlineReminderError}
+            />
+          </div>
+        ) : null}
+      </Modal>
 
       <ConfirmDialog
         open={confirmSnapshot !== null && isSnapshotValid}

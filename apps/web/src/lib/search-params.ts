@@ -195,4 +195,5 @@ export const SORT_LABELS: Record<ResourceSort, string> = {
   updated: "Recently updated",
   "title-asc": "Title A–Z",
   "title-desc": "Title Z–A",
+  "reminder-asc": "Upcoming reminder",
 };

@@ -41,10 +41,12 @@ import {
   isResourceArchived,
   isSafeExternalHttpUrl,
   resourcesApi,
+  type ResourceProgressStatus,
   type ResourceStatus,
 } from "../lib/resources-api.js";
 import { Link } from "../router.js";
 import { EnrichmentPanel } from "../components/resources/EnrichmentPanel.js";
+import { ResourceReminderCard } from "../components/resources/ResourceReminderCard.js";
 import { useRouter } from "../router-hooks.js";
 
 export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
@@ -197,7 +199,11 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
 
   const updateMutation = useMutation({
     mutationFn: async (input: {
-      patch: { isFavourite?: boolean; status?: ResourceStatus };
+      patch: {
+        isFavourite?: boolean;
+        status?: ResourceStatus;
+        progressStatus?: ResourceProgressStatus;
+      };
       capturedGen: number;
     }) => {
       const current = detailQuery.data;
@@ -214,7 +220,10 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
     onSuccess: async (updated, vars) => {
       if (!isCurrentSession(vars.capturedGen)) return;
       queryClient.setQueryData(queryKeys.resourceDetail(userId, updated.id), updated);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) }),
+      ]);
       if (!isCurrentSession(vars.capturedGen)) return;
       if (vars.patch.isFavourite !== undefined) {
         toast.push(
@@ -223,6 +232,15 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
         );
       } else if (vars.patch.status !== undefined) {
         toast.push(isResourceArchived(updated) ? "Link archived." : "Link restored.", "success");
+      } else if (vars.patch.progressStatus !== undefined) {
+        toast.push(
+          updated.progressStatus === "completed"
+            ? "Link marked as completed."
+            : updated.progressStatus === "reviewed"
+              ? "Link marked as reviewed."
+              : "Link returned to unreviewed.",
+          "success",
+        );
       }
     },
     onError: async (error, vars) => {
@@ -365,6 +383,11 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
           <div className="flex flex-wrap items-center gap-2">
             {resource.isFavourite ? <Badge tone="star">Favourite</Badge> : null}
             {archived ? <Badge tone="warning">Archived</Badge> : null}
+            {resource.progressStatus === "reviewed" ? (
+              <Badge tone="accent">Reviewed</Badge>
+            ) : resource.progressStatus === "completed" ? (
+              <Badge tone="success">Completed</Badge>
+            ) : null}
             {resource.categoryId ? (
               <Badge tone="accent">{categoryName ?? "Assigned category"}</Badge>
             ) : null}
@@ -451,6 +474,54 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
               <IconTrash className="h-3.5 w-3.5" />
               <span>Delete</span>
             </Button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {resource.progressStatus !== "reviewed" ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                loading={updateMutation.isPending}
+                onClick={() =>
+                  updateMutation.mutate({
+                    patch: { progressStatus: "reviewed" },
+                    capturedGen: sessionGeneration,
+                  })
+                }
+              >
+                Mark reviewed
+              </Button>
+            ) : null}
+            {resource.progressStatus !== "completed" ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                loading={updateMutation.isPending}
+                onClick={() =>
+                  updateMutation.mutate({
+                    patch: { progressStatus: "completed" },
+                    capturedGen: sessionGeneration,
+                  })
+                }
+              >
+                Mark completed
+              </Button>
+            ) : null}
+            {resource.progressStatus !== "unreviewed" ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                loading={updateMutation.isPending}
+                onClick={() =>
+                  updateMutation.mutate({
+                    patch: { progressStatus: "unreviewed" },
+                    capturedGen: sessionGeneration,
+                  })
+                }
+              >
+                Mark unreviewed
+              </Button>
+            ) : null}
           </div>
         </header>
 
@@ -670,11 +741,21 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
           ) : null}
         </section>
 
+        <ResourceReminderCard
+          resourceId={resource.id}
+          resourceTitle={displayTitle}
+          isArchived={archived}
+          activeReminder={resource.activeReminder}
+          accountTimezone={userTimezone || "UTC"}
+        />
+
         <EnrichmentPanel
           resourceId={resource.id}
           resourceVersion={resource.version}
           extractionGeneration={null}
           userTimezone={userTimezone}
+          isArchived={archived}
+          hasActiveReminder={resource.activeReminder !== null}
         />
 
         <footer className="border-t border-border pt-4">

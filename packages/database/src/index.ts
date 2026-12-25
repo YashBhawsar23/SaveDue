@@ -74,8 +74,10 @@ export {
   computeSearchContextFingerprint,
   createResource,
   decodeDictionaryCursor,
+  decodeReminderCursor,
   decodeResourceCursor,
   deleteResource,
+  encodeReminderCursor,
   encodeResourceCursor,
   getResourceById,
   listResources,
@@ -83,12 +85,14 @@ export {
   type CreateResourceInput,
   type CreateResourceResult,
   type DecodedDictionaryCursor,
+  type DecodedReminderCursor,
   type DecodedResourceCursor,
   type EncodeResourceCursorInput,
   type ListResourcesInput,
   type ListResourcesResult,
   type ResourceLifecycleStatus,
   type ResourceProcessingLifecycleStatus,
+  type ResourceProgressStatus,
   type ResourceRecord,
   type SearchContextFingerprintInput,
   type UpdateResourceInput,
@@ -111,3 +115,4 @@ export * from "./organisation-repo.js";
 export * from "./jobs-repo.js";
 export * from "./extractions-repo.js";
 export * from "./enrichments-repo.js";
+export * from "./reminders-repo.js";

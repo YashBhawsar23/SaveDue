@@ -624,8 +624,8 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
     expect(stats.queued).toBe(1);
     expect(stats.succeeded).toBe(0);
 
-    // Disposable migration 0010/0009/0008 down & re-up preserves queued row & stage markers.
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 4);
+    // Disposable migration 0013..0008 down & re-up preserves queued row & stage markers.
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 5);
     expect(await checkDatabaseReadiness(appPool, { requiredStageVersion: "stage-08" })).toEqual({
       ready: true,
     });

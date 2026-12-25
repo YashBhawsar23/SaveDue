@@ -1496,7 +1496,10 @@ describe("Stage 04 core resource management (real PostgreSQL 18.6)", () => {
                   if (clientProp === "query") {
                     return (...args: unknown[]) => {
                       const sql = typeof args[0] === "string" ? args[0] : "";
-                      if (sql.includes("FROM app.resources") && sql.includes("WHERE id = $1")) {
+                      if (
+                        sql.includes("FROM app.resources") &&
+                        sql.includes("WHERE resources.id = $1")
+                      ) {
                         const err = Object.assign(new Error(`SQL leaked ${dbErrCanary}`), {
                           code: "XX000",
                           detail: `Key (url)=(${urlCanary})`,
@@ -1563,7 +1566,7 @@ describe("Stage 04 core resource management (real PostgreSQL 18.6)", () => {
         expect.arrayContaining(["post"]),
       );
 
-      expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-10" })).toEqual({
+      expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-11" })).toEqual({
         ready: true,
       });
       expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-09" })).toEqual({
