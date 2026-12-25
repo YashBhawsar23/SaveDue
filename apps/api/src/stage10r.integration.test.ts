@@ -264,10 +264,10 @@ describe("Stage 10-R — Remediation regressions (real PostgreSQL 18.6)", () => 
       closeResources: async () => {
         if (app) await app.close();
         if (workerPool) await closeDatabasePool(workerPool);
-        if (migPool) await closeDatabasePool(migPool);
       },
       destructiveCleanup: clearData,
     });
+    if (migPool) await closeDatabasePool(migPool);
   });
 
   it("FIX-S10R-01: automatically schedules enrichment after eligible extraction, skips backfill, and recovers crashes", async () => {

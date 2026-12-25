@@ -1,9 +1,12 @@
 import {
   checkDatabaseReadiness,
   cleanupExpiredAiUsageLedger,
+  cleanupExpiredUnsubscribeTokens,
+  cleanupOldNotificationQuotas,
   cleanupTerminalJobs,
   closeDatabasePool,
   createDatabasePool,
+  discoverDueReminders,
   inspectQueueStats,
   loadWorkerDatabaseConfig,
   parseEffectiveConnectionTarget,
@@ -20,6 +23,14 @@ import { createAiAdapterFromConfig } from "./ai/registry.js";
 import { loadWorkerConfig } from "./config.js";
 import { createExtractionHandler, EXTRACTION_JOB_TYPE } from "./extraction/handler.js";
 import { createWorkerLogger } from "./logger.js";
+import { loadNotificationWorkerConfig } from "./notifications/config.js";
+import { createReminderEmailAdapter } from "./notifications/email-adapter.js";
+import {
+  NOTIFICATION_EMAIL_JOB_TYPE,
+  NOTIFICATION_IN_APP_JOB_TYPE,
+  createEmailNotificationHandler,
+  createInAppNotificationHandler,
+} from "./notifications/handler.js";
 import { createJobHandlerRegistry } from "./registry.js";
 import { superviseWorkerRun } from "./supervisor.js";
 import { runWorkerSmoke } from "./worker.js";
@@ -45,7 +56,7 @@ async function openVerifiedWorkerPool(): Promise<Pool> {
     });
     const readiness = await checkDatabaseReadiness(pool, {
       timeoutMs: dbConfig.readinessTimeoutMs,
-      requiredStageVersion: "stage-11",
+      requiredStageVersion: "stage-12",
     });
     if (!readiness.ready) {
       throw new Error(`Worker database is not ready: ${readiness.reason}`);
@@ -122,6 +133,8 @@ async function start(): Promise<void> {
     pool = await openVerifiedWorkerPool();
     const aiConfig = loadAiWorkerConfig(process.env);
     const aiAdapter = createAiAdapterFromConfig(aiConfig);
+    const notifConfig = loadNotificationWorkerConfig(process.env);
+    const reminderEmailAdapter = createReminderEmailAdapter(notifConfig);
     const registry = createJobHandlerRegistry({
       [EXTRACTION_JOB_TYPE]: createExtractionHandler({
         pool,
@@ -159,6 +172,25 @@ async function start(): Promise<void> {
         perUserDailyLimit: aiConfig.perUserDailyLimit,
         providerTimeoutMs: aiConfig.requestTimeoutMs,
       }),
+      [NOTIFICATION_IN_APP_JOB_TYPE]: createInAppNotificationHandler({
+        pool,
+        workerId: config.WORKER_ID,
+        logger,
+      }),
+      [NOTIFICATION_EMAIL_JOB_TYPE]: createEmailNotificationHandler({
+        pool,
+        workerId: config.WORKER_ID,
+        logger,
+        adapter: reminderEmailAdapter,
+        appPublicOrigin: notifConfig.appPublicOrigin,
+        globalHourlyLimit: notifConfig.globalHourlyEmailLimit,
+        globalDailyLimit: notifConfig.globalDailyEmailLimit,
+        perUserDailyLimit: notifConfig.perUserDailyEmailLimit,
+        unsubscribeTtlDays: notifConfig.unsubscribeTtlDays,
+        retryBaseDelayMs: config.WORKER_RETRY_BASE_DELAY_MS,
+        retryMaxDelayMs: config.WORKER_RETRY_MAX_DELAY_MS,
+        retryJitterRatio: config.WORKER_RETRY_JITTER_RATIO,
+      }),
     });
 
     if (config.WORKER_MODE === "inspect") {
@@ -177,9 +209,19 @@ async function start(): Promise<void> {
         pool,
         config.WORKER_CLEANUP_BATCH_SIZE,
       );
+      const deletedEmailQuotas = await cleanupOldNotificationQuotas(
+        pool,
+        config.WORKER_CLEANUP_BATCH_SIZE,
+      );
+      const deletedUnsubTokens = await cleanupExpiredUnsubscribeTokens(
+        pool,
+        config.WORKER_CLEANUP_BATCH_SIZE,
+      );
       logger.info("worker.cleanup_complete", {
         deleted,
         deletedAiUsageLedger: deletedLedger,
+        deletedEmailQuotas,
+        deletedUnsubTokens,
         olderThanMs: config.WORKER_RETENTION_MAX_AGE_MS,
         batchSize: config.WORKER_CLEANUP_BATCH_SIZE,
       });
@@ -208,14 +250,65 @@ async function start(): Promise<void> {
       logger.warn("worker.auto_enrichment_reconcile_error", { ...toSafeErrorMeta(err) });
     }
 
-    const runResult = await superviseWorkerRun({
-      pool,
-      config,
-      registry,
-      logger,
-      signal: controller.signal,
-      closePool: closePoolBounded,
-    });
+    // Bounded due-reminder discovery before claiming jobs so missed reminders after
+    // restarts or hosting suspension are recovered atomically without per-reminder timers.
+    let discoveryInFlight = false;
+    const runDiscovery = async () => {
+      if (discoveryInFlight) return;
+      discoveryInFlight = true;
+      try {
+        const discovered = await discoverDueReminders(pool!, {
+          batchSize: notifConfig.discoveryBatchSize,
+          emailEnabled: reminderEmailAdapter.isEnabled,
+          timeoutMs: 10_000,
+          signal: controller.signal,
+        });
+        if (
+          discovered.discoveredInApp > 0 ||
+          discovered.discoveredEmail > 0 ||
+          discovered.reopenedSuppressed > 0
+        ) {
+          logger.info("worker.reminders_discovered", { ...discovered });
+        }
+      } catch (err) {
+        logger.warn("worker.reminder_discovery_error", { ...toSafeErrorMeta(err) });
+      } finally {
+        discoveryInFlight = false;
+      }
+    };
+
+    await runDiscovery();
+
+    // `dispatch` runs one bounded discovery + batch cycle (same engine semantics as `batch`).
+    const effectiveConfig =
+      config.WORKER_MODE === "dispatch" ? { ...config, WORKER_MODE: "batch" as const } : config;
+
+    let discoveryTimer: NodeJS.Timeout | undefined;
+    if (effectiveConfig.WORKER_MODE === "continuous") {
+      discoveryTimer = setInterval(
+        () => {
+          if (!controller.signal.aborted && pool) {
+            void runDiscovery();
+          }
+        },
+        Math.max(5_000, effectiveConfig.WORKER_MAX_POLL_INTERVAL_MS),
+      );
+      discoveryTimer.unref();
+    }
+
+    let runResult;
+    try {
+      runResult = await superviseWorkerRun({
+        pool,
+        config: effectiveConfig,
+        registry,
+        logger,
+        signal: controller.signal,
+        closePool: closePoolBounded,
+      });
+    } finally {
+      if (discoveryTimer) clearInterval(discoveryTimer);
+    }
     pool = undefined;
     process.exitCode = runResult.exitCode;
   } finally {

@@ -351,6 +351,133 @@ async function configureDatabasePrivileges(
       }
     }
 
+    // Re-apply idempotent Stage 12 notification table & SECURITY DEFINER RPC privileges.
+    const notifCheck = await dbClient.query("SELECT to_regclass('app.notifications') AS oid");
+    if (notifCheck.rows[0]?.oid) {
+      await dbClient.query("REVOKE ALL ON TABLE app.notifications FROM PUBLIC");
+      await dbClient.query("REVOKE ALL ON TABLE app.notification_deliveries FROM PUBLIC");
+      await dbClient.query("REVOKE ALL ON TABLE app.email_delivery_quotas FROM PUBLIC");
+      await dbClient.query("REVOKE ALL ON TABLE app.email_unsubscribe_tokens FROM PUBLIC");
+      for (const role of blockedRoles) {
+        await dbClient.query(`REVOKE ALL ON TABLE app.notifications FROM "${role}"`);
+        await dbClient.query(`REVOKE ALL ON TABLE app.notification_deliveries FROM "${role}"`);
+        await dbClient.query(`REVOKE ALL ON TABLE app.email_delivery_quotas FROM "${role}"`);
+        await dbClient.query(`REVOKE ALL ON TABLE app.email_unsubscribe_tokens FROM "${role}"`);
+      }
+
+      await dbClient.query(`REVOKE ALL ON TABLE app.notifications FROM "${appRole}"`);
+      await dbClient.query(`GRANT SELECT, DELETE ON TABLE app.notifications TO "${appRole}"`);
+      await dbClient.query(`GRANT UPDATE (read_at) ON TABLE app.notifications TO "${appRole}"`);
+      await dbClient.query(`REVOKE ALL ON TABLE app.notification_deliveries FROM "${appRole}"`);
+      await dbClient.query(`GRANT SELECT ON TABLE app.notification_deliveries TO "${appRole}"`);
+      await dbClient.query(`REVOKE ALL ON TABLE app.email_delivery_quotas FROM "${appRole}"`);
+      await dbClient.query(`REVOKE ALL ON TABLE app.email_unsubscribe_tokens FROM "${appRole}"`);
+
+      await dbClient.query(`REVOKE ALL ON TABLE app.notifications FROM "${workerRole}"`);
+      await dbClient.query(`REVOKE ALL ON TABLE app.notification_deliveries FROM "${workerRole}"`);
+      await dbClient.query(`REVOKE ALL ON TABLE app.email_delivery_quotas FROM "${workerRole}"`);
+      await dbClient.query(`REVOKE ALL ON TABLE app.email_unsubscribe_tokens FROM "${workerRole}"`);
+
+      const workerFns = [
+        "app.discover_due_reminders(integer, boolean, integer, integer)",
+        "app.deliver_in_app_notification(uuid, uuid, text, uuid, uuid, integer, bigint)",
+        "app.reserve_email_delivery(uuid, uuid, text, uuid, uuid, integer, bigint, integer, integer, integer, text, text, integer)",
+        "app.finalize_email_delivery(uuid, uuid, text, uuid, uuid, text, text, text, integer)",
+        "app.cleanup_old_notification_quotas(integer)",
+        "app.cleanup_expired_unsubscribe_tokens(integer)",
+      ];
+      const appFns = [
+        "app.lookup_email_unsubscribe_token(text)",
+        "app.confirm_email_unsubscribe_token(text)",
+        "app.revoke_user_unsubscribe_tokens(text)",
+      ];
+      for (const fn of workerFns) {
+        await dbClient.query(`REVOKE ALL ON FUNCTION ${fn} FROM PUBLIC`);
+        await dbClient.query(`REVOKE EXECUTE ON FUNCTION ${fn} FROM "${appRole}"`);
+        await dbClient.query(`GRANT EXECUTE ON FUNCTION ${fn} TO "${workerRole}"`);
+      }
+      for (const fn of appFns) {
+        await dbClient.query(`REVOKE ALL ON FUNCTION ${fn} FROM PUBLIC`);
+        await dbClient.query(`REVOKE EXECUTE ON FUNCTION ${fn} FROM "${workerRole}"`);
+        await dbClient.query(`GRANT EXECUTE ON FUNCTION ${fn} TO "${appRole}"`);
+      }
+
+      // Preserve explicit migrator-only policies required under FORCE RLS for pinned SECURITY DEFINER RPCs.
+      const definerPolicies = [
+        [
+          "app.email_delivery_quotas",
+          "pol_email_quotas_definer_all",
+          "FOR ALL",
+          "USING (true) WITH CHECK (true)",
+        ],
+        [
+          "app.email_unsubscribe_tokens",
+          "pol_email_unsub_tokens_definer_all",
+          "FOR ALL",
+          "USING (true) WITH CHECK (true)",
+        ],
+        ["app.notifications", "pol_notifications_definer_select", "FOR SELECT", "USING (true)"],
+        [
+          "app.notifications",
+          "pol_notifications_definer_insert",
+          "FOR INSERT",
+          "WITH CHECK (true)",
+        ],
+        [
+          "app.notification_deliveries",
+          "pol_notif_deliveries_definer_all",
+          "FOR ALL",
+          "USING (true) WITH CHECK (true)",
+        ],
+        ["app.reminders", "pol_reminders_s12_definer_select", "FOR SELECT", "USING (true)"],
+        [
+          "app.reminders",
+          "pol_reminders_s12_definer_update",
+          "FOR UPDATE",
+          "USING (true) WITH CHECK (true)",
+        ],
+        ["app.resources", "pol_resources_s12_definer_select", "FOR SELECT", "USING (true)"],
+        [
+          "app.resources",
+          "pol_resources_s12_definer_update",
+          "FOR UPDATE",
+          "USING (true) WITH CHECK (true)",
+        ],
+        ["app.user_preferences", "pol_user_prefs_s12_definer_select", "FOR SELECT", "USING (true)"],
+        [
+          "app.user_preferences",
+          "pol_user_prefs_s12_definer_insert",
+          "FOR INSERT",
+          "WITH CHECK (true)",
+        ],
+        [
+          "app.user_preferences",
+          "pol_user_prefs_s12_definer_update",
+          "FOR UPDATE",
+          "USING (true) WITH CHECK (true)",
+        ],
+        ["app.background_jobs", "pol_bg_jobs_s12_definer_select", "FOR SELECT", "USING (true)"],
+        [
+          "app.background_jobs",
+          "pol_bg_jobs_s12_definer_insert",
+          "FOR INSERT",
+          "WITH CHECK (true)",
+        ],
+        [
+          "app.background_jobs",
+          "pol_bg_jobs_s12_definer_update",
+          "FOR UPDATE",
+          "USING (true) WITH CHECK (true)",
+        ],
+      ];
+      for (const [tbl, pol, cmd, clause] of definerPolicies) {
+        await dbClient.query(`DROP POLICY IF EXISTS ${pol} ON ${tbl}`);
+        await dbClient.query(
+          `CREATE POLICY ${pol} ON ${tbl} ${cmd} TO "${migratorRole}" ${clause}`,
+        );
+      }
+    }
+
     console.log(
       `[db:bootstrap-roles] Configured isolated least-privilege grants for ${dbName} (migrator=${migratorRole}, app=${appRole}, worker=${workerRole})`,
     );

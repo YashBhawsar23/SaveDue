@@ -41,6 +41,10 @@
       "types": "./dist/reminders.d.ts",
       "import": "./dist/reminders.js"
     },
+    "./notifications": {
+      "types": "./dist/notifications.d.ts",
+      "import": "./dist/notifications.js"
+    },
     "./env": {
       "types": "./dist/env.d.ts",
       "import": "./dist/env.js"

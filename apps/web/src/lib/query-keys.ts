@@ -13,4 +13,9 @@ export const queryKeys = {
     [userId, "reminders", view] as const,
   resourceReminder: (userId: string, resourceId: string) =>
     [userId, "reminders", "detail", resourceId] as const,
+  notifications: (userId: string) => [userId, "notifications"] as const,
+  notificationsList: (userId: string, view: "all" | "unread") =>
+    [userId, "notifications", "list", view] as const,
+  notificationUnreadCount: (userId: string) => [userId, "notifications", "unread-count"] as const,
+  notificationPreferences: (userId: string) => [userId, "notifications", "preferences"] as const,
 };

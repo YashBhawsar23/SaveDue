@@ -553,8 +553,8 @@ describe("Stage 07 — PostgreSQL search, filters, sorting, pagination & isolati
     expect(afterDel.statusCode).toBe(400);
     expect(afterDel.json().error.code).toBe("INVALID_CURSOR");
 
-    // Verify readiness requires stage-10 (latest migration 0011).
-    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-11" })).toEqual({
+    // Verify readiness requires stage-12 (latest migration 0014).
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: true,
     });
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-09" })).toEqual({
@@ -603,17 +603,17 @@ describe("Stage 07 — PostgreSQL search, filters, sorting, pagination & isolati
       note: "Preserved private note",
     });
 
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 8);
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 9);
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-05" })).toEqual({
       ready: true,
     });
-    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-11" })).toEqual({
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: false,
       reason: "migrations_missing",
     });
 
     await runMigrationsUp({ databaseUrl: testMigrationUrl });
-    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-11" })).toEqual({
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: true,
     });
 

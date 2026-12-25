@@ -18,6 +18,7 @@ import { buttonClassName } from "../components/ui/button-styles.js";
 import { FormField, Select, TextInput } from "../components/ui/Field.js";
 import { Link } from "../router.js";
 import { AiPreferencesCard } from "../components/account/AiPreferencesCard.js";
+import { NotificationPreferencesCard } from "../components/account/NotificationPreferencesCard.js";
 import { useRouter } from "../router-hooks.js";
 
 const CARD_CLASS = "rounded-xl border border-border bg-surface p-5 sm:p-6";
@@ -124,6 +125,7 @@ export function AccountOverviewPage() {
         </div>
       </section>
 
+      <NotificationPreferencesCard />
       <AiPreferencesCard />
     </div>
   );

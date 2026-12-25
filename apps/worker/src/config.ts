@@ -9,7 +9,14 @@ import {
 } from "@saved-resources/shared";
 import { z } from "zod";
 
-export const WORKER_MODES = ["smoke", "batch", "continuous", "inspect", "cleanup"] as const;
+export const WORKER_MODES = [
+  "smoke",
+  "batch",
+  "dispatch",
+  "continuous",
+  "inspect",
+  "cleanup",
+] as const;
 export type WorkerMode = (typeof WORKER_MODES)[number];
 
 function defaultWorkerId(): string {

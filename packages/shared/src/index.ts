@@ -90,3 +90,5 @@ export * from "./enrichment.js";
 export * from "./enrichment-schemas.js";
 export * from "./reminders.js";
 export * from "./reminders-schemas.js";
+export * from "./notifications.js";
+export * from "./notifications-schemas.js";
