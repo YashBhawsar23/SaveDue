@@ -109,6 +109,7 @@ jobs:
         env:
           DATABASE_TEST_URL: postgresql://saved_resources_test_app:ci_ephemeral_test_app_password@127.0.0.1:5432/saved_resources_test
           DATABASE_TEST_MIGRATION_URL: postgresql://saved_resources_test_migrator:ci_ephemeral_test_migrator_password@127.0.0.1:5432/saved_resources_test
+          DATABASE_TEST_WORKER_URL: postgresql://saved_resources_test_worker:ci_ephemeral_test_worker_password@127.0.0.1:5432/saved_resources_test
         run: |
           export BETTER_AUTH_SECRET="$(node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))")"
           npx playwright test
