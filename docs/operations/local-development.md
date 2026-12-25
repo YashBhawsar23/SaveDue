@@ -50,4 +50,4 @@ node apps/api/dist/index.js
 node apps/worker/dist/index.js
 ```
 
-Note that `apps/api` listens on `http://127.0.0.1:3001` by default, and `apps/worker` runs its bounded `smoke` lifecycle and exits with code `0` because no job queue exists in Stage 01.
+Note that `apps/api` listens on `http://127.0.0.1:3001` by default, and `apps/worker` defaults to bounded `smoke` mode for `npm run dev`. For durable PostgreSQL queue execution (`batch`, `continuous`, `inspect`), configure `.env.worker` from `.env.worker.example` and see [queue-operations.md](queue-operations.md).

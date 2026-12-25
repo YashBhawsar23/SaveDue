@@ -4,7 +4,7 @@ import type { WorkerLogger } from "./logger.js";
 export interface WorkerSmokeResult {
   status: "completed" | "aborted";
   mode: "smoke";
-  queueConfigured: false;
+  queueConfigured: boolean;
   processedJobs: 0;
 }
 
@@ -12,21 +12,23 @@ export interface RunWorkerOptions {
   config: WorkerConfig;
   logger: WorkerLogger;
   signal?: AbortSignal;
+  queueConfigured?: boolean;
 }
 
 /**
- * Executes the Stage 01 bounded worker smoke lifecycle.
- * No durable job queue or background processing is configured yet (planned for Stage 08).
+ * Executes the bounded worker smoke lifecycle (preserved for `npm run dev`
+ * and startup health verification compatibility).
  */
 export async function runWorkerSmoke({
   config,
   logger,
   signal,
+  queueConfigured = false,
 }: RunWorkerOptions): Promise<WorkerSmokeResult> {
   logger.info("worker.starting", {
     mode: config.WORKER_MODE,
     nodeEnv: config.NODE_ENV,
-    queueConfigured: false,
+    queueConfigured,
   });
 
   if (signal?.aborted) {
@@ -35,15 +37,17 @@ export async function runWorkerSmoke({
     return {
       status: "aborted",
       mode: "smoke",
-      queueConfigured: false,
+      queueConfigured,
       processedJobs: 0,
     };
   }
 
   logger.info("worker.smoke_complete", {
-    queueConfigured: false,
+    queueConfigured,
     processedJobs: 0,
-    note: "No job queue is configured in Stage 01. Durable queue processing starts in Stage 08.",
+    note: queueConfigured
+      ? "Durable PostgreSQL worker queue verified in smoke mode; no jobs claimed."
+      : "No DATABASE_WORKER_URL provided; smoke completed without queue access.",
   });
 
   logger.info("worker.stopped", { status: "completed" });
@@ -51,7 +55,7 @@ export async function runWorkerSmoke({
   return {
     status: "completed",
     mode: "smoke",
-    queueConfigured: false,
+    queueConfigured,
     processedJobs: 0,
   };
 }

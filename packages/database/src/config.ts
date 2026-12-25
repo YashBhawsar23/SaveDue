@@ -13,7 +13,58 @@ const AMBIGUOUS_CONNECTION_QUERY_PARAMS = new Set([
   "options",
   "service",
   "passfile",
+  "sslcert",
+  "sslkey",
+  "sslrootcert",
+  "sslcrl",
+  "uselibpqcompat",
 ]);
+
+export interface PgTlsOptions {
+  rejectUnauthorized: true;
+  minVersion: "TLSv1.2";
+}
+
+/**
+ * Validates that a production PostgreSQL connection URL enforces verified TLS
+ * (`sslmode=verify-full`), has no ambiguous or insecure override parameters,
+ * and targets a non-loopback managed PostgreSQL host.
+ *
+ * Never allows `rejectUnauthorized: false`, `sslmode=no-verify`, `sslmode=disable`,
+ * `sslmode=require` (libpq weaker semantics in future `pg` majors), or `uselibpqcompat`.
+ */
+export function validateProductionDatabaseUrl(connectionString: string): PgTlsOptions {
+  let parsed: URL;
+  try {
+    parsed = new URL(connectionString);
+  } catch {
+    throw new Error("Invalid production DATABASE_URL: malformed URL.");
+  }
+  if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
+    throw new Error("Invalid production DATABASE_URL: must use postgres:// or postgresql://.");
+  }
+  if (!parsed.hostname || parsed.pathname.length <= 1) {
+    throw new Error("Invalid production DATABASE_URL: hostname and database name are required.");
+  }
+  const target = parseEffectiveConnectionTarget(connectionString);
+  if (target.ambiguousParams.length > 0) {
+    throw new Error(
+      `Invalid production DATABASE_URL: disallowed query parameters (${target.ambiguousParams.join(", ")}).`,
+    );
+  }
+  const sslModes = parsed.searchParams.getAll("sslmode");
+  if (sslModes.length !== 1 || sslModes[0] !== "verify-full") {
+    throw new Error(
+      "Invalid production DATABASE_URL: must explicitly specify sslmode=verify-full (certificate and hostname verification required).",
+    );
+  }
+  if (parsed.searchParams.has("ssl")) {
+    throw new Error(
+      "Invalid production DATABASE_URL: ambiguous 'ssl' query parameter is forbidden; use sslmode=verify-full only.",
+    );
+  }
+  return { rejectUnauthorized: true, minVersion: "TLSv1.2" };
+}
 
 const postgresUrlSchema = z
   .string()
@@ -214,6 +265,10 @@ export function loadDatabaseRuntimeConfig(
     throw new Error(`Invalid DATABASE_URL configuration: ${formatZodIssues(result.error.issues)}`);
   }
 
+  if (env.NODE_ENV === "production") {
+    validateProductionDatabaseUrl(result.data.connectionString);
+  }
+
   return result.data;
 }
 
@@ -312,6 +367,151 @@ export function assertSafeTestDatabaseUrl(
       // Ignore malformed unrelated env variable when comparing targets.
     }
   }
+}
+
+const workerUrlConfigSchema = z.object({
+  DATABASE_WORKER_URL: postgresUrlSchema,
+  poolMax: z.coerce.number().int().min(1).max(10).default(3),
+  connectTimeoutMs: z.coerce.number().int().min(500).max(30000).default(5000),
+  queryTimeoutMs: z.coerce.number().int().min(500).max(60000).default(10000),
+  idleTimeoutMs: z.coerce.number().int().min(1000).max(300000).default(30000),
+  readinessTimeoutMs: z.coerce.number().int().min(200).max(10000).default(2000),
+});
+
+const testWorkerUrlConfigSchema = z.object({
+  DATABASE_TEST_WORKER_URL: postgresUrlSchema,
+  poolMax: z.coerce.number().int().min(1).max(10).default(3),
+  connectTimeoutMs: z.coerce.number().int().min(500).max(30000).default(5000),
+  queryTimeoutMs: z.coerce.number().int().min(500).max(60000).default(10000),
+  idleTimeoutMs: z.coerce.number().int().min(1000).max(300000).default(30000),
+  readinessTimeoutMs: z.coerce.number().int().min(200).max(10000).default(2000),
+});
+
+/**
+ * Validates explicit worker runtime database configuration (`DATABASE_WORKER_URL`).
+ * Never falls back to `DATABASE_URL`, `DATABASE_MIGRATION_URL`, or `ADMIN_DATABASE_URL`.
+ * Enforces verified TLS (`sslmode=verify-full`) when `NODE_ENV=production`.
+ */
+export function loadWorkerDatabaseConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): DatabaseRuntimeConfig {
+  const result = workerUrlConfigSchema.safeParse({
+    DATABASE_WORKER_URL: env.DATABASE_WORKER_URL,
+    poolMax: env.WORKER_DB_POOL_MAX || env.DATABASE_POOL_MAX || undefined,
+    connectTimeoutMs: env.DATABASE_CONNECT_TIMEOUT_MS || undefined,
+    queryTimeoutMs: env.DATABASE_QUERY_TIMEOUT_MS || undefined,
+    idleTimeoutMs: env.DATABASE_IDLE_TIMEOUT_MS || undefined,
+    readinessTimeoutMs: env.DATABASE_READINESS_TIMEOUT_MS || undefined,
+  });
+
+  if (!result.success) {
+    throw new Error(
+      `Invalid DATABASE_WORKER_URL configuration: ${formatZodIssues(result.error.issues)}`,
+    );
+  }
+
+  const target = parseEffectiveConnectionTarget(result.data.DATABASE_WORKER_URL);
+  if (target.ambiguousParams.length > 0 && env.NODE_ENV !== "production") {
+    throw new Error(
+      `Invalid DATABASE_WORKER_URL configuration: disallowed query parameters (${target.ambiguousParams.join(", ")}).`,
+    );
+  }
+
+  let ssl: PgTlsOptions | undefined;
+  if (env.NODE_ENV === "production") {
+    ssl = validateProductionDatabaseUrl(result.data.DATABASE_WORKER_URL);
+  }
+
+  return {
+    connectionString: result.data.DATABASE_WORKER_URL,
+    poolMax: result.data.poolMax,
+    connectTimeoutMs: result.data.connectTimeoutMs,
+    queryTimeoutMs: result.data.queryTimeoutMs,
+    idleTimeoutMs: result.data.idleTimeoutMs,
+    readinessTimeoutMs: result.data.readinessTimeoutMs,
+    ...(ssl ? { ssl } : {}),
+  };
+}
+
+/**
+ * Validates explicit integration-test worker database configuration (`DATABASE_TEST_WORKER_URL`).
+ * Never falls back to runtime, migration, or dev credentials.
+ */
+export function loadTestWorkerDatabaseConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  disallowedEnv: NodeJS.ProcessEnv = env,
+): DatabaseRuntimeConfig {
+  const result = testWorkerUrlConfigSchema.safeParse({
+    DATABASE_TEST_WORKER_URL: env.DATABASE_TEST_WORKER_URL,
+    poolMax: env.WORKER_DB_POOL_MAX || env.DATABASE_POOL_MAX || undefined,
+    connectTimeoutMs: env.DATABASE_CONNECT_TIMEOUT_MS || undefined,
+    queryTimeoutMs: env.DATABASE_QUERY_TIMEOUT_MS || undefined,
+    idleTimeoutMs: env.DATABASE_IDLE_TIMEOUT_MS || undefined,
+    readinessTimeoutMs: env.DATABASE_READINESS_TIMEOUT_MS || undefined,
+  });
+
+  if (!result.success) {
+    throw new Error(
+      `Invalid DATABASE_TEST_WORKER_URL configuration: ${formatZodIssues(result.error.issues)}`,
+    );
+  }
+
+  assertSafeTestDatabaseUrl(result.data.DATABASE_TEST_WORKER_URL, disallowedEnv, {
+    label: "DATABASE_TEST_WORKER_URL",
+  });
+
+  const workerTarget = parseEffectiveConnectionTarget(result.data.DATABASE_TEST_WORKER_URL);
+  if (disallowedEnv.DATABASE_WORKER_URL?.trim()) {
+    try {
+      const devWorkerTarget = parseEffectiveConnectionTarget(disallowedEnv.DATABASE_WORKER_URL);
+      if (isSameDatabaseTarget(workerTarget, devWorkerTarget)) {
+        throw new Error(
+          "Refusing to run tests: DATABASE_TEST_WORKER_URL resolves to the same effective database as DATABASE_WORKER_URL.",
+        );
+      }
+      if (
+        workerTarget.username &&
+        devWorkerTarget.username &&
+        workerTarget.username === devWorkerTarget.username
+      ) {
+        throw new Error(
+          "Refusing to run tests: DATABASE_TEST_WORKER_URL must use a dedicated test role distinct from DATABASE_WORKER_URL.",
+        );
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("Refusing to run tests:")) {
+        throw error;
+      }
+    }
+  }
+  for (const key of ["DATABASE_TEST_URL", "DATABASE_TEST_MIGRATION_URL"] as const) {
+    const other = env[key];
+    if (!other || other.trim() === "") continue;
+    const otherTarget = parseEffectiveConnectionTarget(other);
+    if (!isSameDatabaseTarget(workerTarget, otherTarget)) {
+      throw new Error(
+        `Refusing to run tests: DATABASE_TEST_WORKER_URL and ${key} must target the same effective database.`,
+      );
+    }
+    if (
+      workerTarget.username &&
+      otherTarget.username &&
+      workerTarget.username === otherTarget.username
+    ) {
+      throw new Error(
+        `Refusing to run tests: DATABASE_TEST_WORKER_URL and ${key} must use distinct database roles.`,
+      );
+    }
+  }
+
+  return {
+    connectionString: result.data.DATABASE_TEST_WORKER_URL,
+    poolMax: result.data.poolMax,
+    connectTimeoutMs: result.data.connectTimeoutMs,
+    queryTimeoutMs: result.data.queryTimeoutMs,
+    idleTimeoutMs: result.data.idleTimeoutMs,
+    readinessTimeoutMs: result.data.readinessTimeoutMs,
+  };
 }
 
 /**

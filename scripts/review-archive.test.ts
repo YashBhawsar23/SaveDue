@@ -34,6 +34,7 @@ describe("FIX-S6R3-01 — review archive exclusion & validation guard", () => {
       ".env.backup",
       ".env.migrate",
       ".env.test",
+      ".env.worker",
       ".env.example.local",
       ".env.admin.example.bak",
       "packages/database/.ENV",

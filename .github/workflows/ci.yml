@@ -67,8 +67,10 @@ jobs:
           ADMIN_DATABASE_URL: postgresql://postgres:ci_ephemeral_admin_password@127.0.0.1:5432/postgres
           MIGRATOR_DB_PASSWORD: ci_ephemeral_dev_migrator_password
           APP_DB_PASSWORD: ci_ephemeral_dev_app_password
+          WORKER_DB_PASSWORD: ci_ephemeral_dev_worker_password
           TEST_MIGRATOR_DB_PASSWORD: ci_ephemeral_test_migrator_password
           TEST_APP_DB_PASSWORD: ci_ephemeral_test_app_password
+          TEST_WORKER_DB_PASSWORD: ci_ephemeral_test_worker_password
         run: npm run db:bootstrap-roles
 
       - name: Run dev migrations and verify status
@@ -82,6 +84,7 @@ jobs:
         env:
           DATABASE_TEST_URL: postgresql://saved_resources_test_app:ci_ephemeral_test_app_password@127.0.0.1:5432/saved_resources_test
           DATABASE_TEST_MIGRATION_URL: postgresql://saved_resources_test_migrator:ci_ephemeral_test_migrator_password@127.0.0.1:5432/saved_resources_test
+          DATABASE_TEST_WORKER_URL: postgresql://saved_resources_test_worker:ci_ephemeral_test_worker_password@127.0.0.1:5432/saved_resources_test
           EMAIL_TRANSPORT: memory
         run: |
           export BETTER_AUTH_SECRET="$(node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))")"
@@ -90,6 +93,14 @@ jobs:
 
       - name: Build production assets
         run: npm run build
+
+      - name: Verify worker smoke, inspect, and empty batch modes against disposable dev DB
+        env:
+          DATABASE_WORKER_URL: postgresql://saved_resources_worker:ci_ephemeral_dev_worker_password@127.0.0.1:5432/saved_resources_dev
+        run: |
+          node apps/worker/dist/index.js --mode=smoke
+          node apps/worker/dist/index.js --mode=inspect
+          node apps/worker/dist/index.js --mode=batch
 
       - name: Install Playwright Chromium for E2E verification
         run: npx playwright install --with-deps chromium

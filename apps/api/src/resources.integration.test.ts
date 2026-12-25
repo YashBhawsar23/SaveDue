@@ -1549,7 +1549,7 @@ describe("Stage 04 core resource management (real PostgreSQL 18.6)", () => {
         expect(rawLogs).not.toContain(cookieVal);
       }
 
-      // OpenAPI documents all 5 /api/resources routes & readiness requires stage-07.
+      // OpenAPI documents all 5 /api/resources routes & readiness requires stage-08.
       const openapi = (await logApp.inject({ method: "GET", url: "/openapi.json" })).json<{
         paths: Record<string, Record<string, unknown>>;
       }>();
@@ -1560,10 +1560,10 @@ describe("Stage 04 core resource management (real PostgreSQL 18.6)", () => {
         expect.arrayContaining(["get", "patch", "delete"]),
       );
 
-      expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-07" })).toEqual({
+      expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-08" })).toEqual({
         ready: true,
       });
-      expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-05" })).toEqual({
+      expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-07" })).toEqual({
         ready: false,
         reason: "migrations_missing",
       });

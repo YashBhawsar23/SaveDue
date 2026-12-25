@@ -64,3 +64,10 @@
 ## Stage 05 organisation
 
 Forged links face owner-context RLS plus composite foreign keys. Foreign references look absent. Never expose dictionary metadata in logs, analytics, shared caches or future AI calls. Lists omit note bodies. Bulk writes share ordinary budgets, add a per-user budget and lock one owner. Same-owner contention and high-fan-out deletion remain operational risks. Deleting the account cascades private state. Future search requires isolated indexes and a note-specific privacy review.
+
+## Stage 08 background job queue threats
+
+- **Lease forgery / stale worker writes:** Blocked by PostgreSQL column grants (`app` cannot update lease/attempt columns), RLS (`worker` cannot delete active jobs or read unrelated tables), and fenced `UPDATE ... WHERE status = 'running' AND lease_token = $2 AND lease_owner = $3 AND lease_expires_at > now()`.
+- **Cross-account job/resource association:** Blocked by composite FK `(user_id, resource_id) REFERENCES app.resources(user_id, id) ON DELETE CASCADE` and owner-scoped RLS.
+- **Worker credential blast radius:** Dedicated `saved_resources_worker` role has zero access to `users`, `sessions`, `accounts`, `verifications`, `resources`, `personal_notes`, `categories`, `tags`, `user_preferences`, or `pgmigrations`.
+- **Sensitive payload / log leakage:** Payloads are capped at `4096` bytes; structured logs record only bounded event names, job metadata, and sanitised uppercase `errorCode`.

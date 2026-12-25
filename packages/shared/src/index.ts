@@ -83,3 +83,4 @@ export function formatZodIssues(issues: readonly z.core.$ZodIssue[]): string {
 }
 
 export * from "./organisation.js";
+export * from "./jobs.js";

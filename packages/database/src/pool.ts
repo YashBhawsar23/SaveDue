@@ -1,6 +1,6 @@
 import { toSafeErrorMeta } from "@saved-resources/shared/logging";
 import pg, { type Pool } from "pg";
-import type { DatabaseRuntimeConfig } from "./config.js";
+import { validateProductionDatabaseUrl, type DatabaseRuntimeConfig } from "./config.js";
 import { awaitPendingReadinessChecks } from "./health.js";
 
 export type SafePoolErrorHandler = (meta: ReturnType<typeof toSafeErrorMeta>) => void;
@@ -8,6 +8,8 @@ export type SafePoolErrorHandler = (meta: ReturnType<typeof toSafeErrorMeta>) =>
 export interface CreatePoolOptions {
   applicationName?: string;
   onIdleError?: SafePoolErrorHandler;
+  /** Enforces explicit TLS certificate & hostname verification (auto-enabled when NODE_ENV=production). */
+  requireVerifiedTls?: boolean;
 }
 
 /**
@@ -19,6 +21,9 @@ export function createDatabasePool(
   config: DatabaseRuntimeConfig,
   options: CreatePoolOptions = {},
 ): Pool {
+  const enforceTls = options.requireVerifiedTls ?? process.env.NODE_ENV === "production";
+  const sslConfig = enforceTls ? validateProductionDatabaseUrl(config.connectionString) : undefined;
+
   const pool = new pg.Pool({
     connectionString: config.connectionString,
     max: config.poolMax,
@@ -28,6 +33,7 @@ export function createDatabasePool(
     statement_timeout: config.queryTimeoutMs,
     application_name: options.applicationName ?? "saved-resources",
     allowExitOnIdle: false,
+    ...(sslConfig ? { ssl: sslConfig } : {}),
   });
 
   pool.on("error", (error) => {

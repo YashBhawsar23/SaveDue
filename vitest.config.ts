@@ -53,6 +53,7 @@ export default defineConfig({
           name: "worker",
           environment: "node",
           include: ["apps/worker/src/**/*.test.ts"],
+          exclude: ["apps/worker/src/**/*.integration.test.ts"],
         },
       },
       {

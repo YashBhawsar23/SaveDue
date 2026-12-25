@@ -71,3 +71,7 @@ Before public deployment:
 ## Stage 05 organisation
 
 CATEGORY_QUOTA_PER_USER defaults to 100 (1–1000), TAG_QUOTA_PER_USER to 500 (1–5000), BULK_WRITE_MAX to 10 per minute (1–60). Use identical settings across API instances. Shared fixed caps are 20 tags and 50 bulk items. No new secrets.
+
+## Stage 08 worker configuration (`.env.worker`)
+
+Worker database credentials live exclusively in `.env.worker` (`DATABASE_WORKER_URL`; tests use `DATABASE_TEST_WORKER_URL` in `.env.test`; role bootstrap uses `WORKER_DB_PASSWORD` / `TEST_WORKER_DB_PASSWORD` in `.env.admin`). Never fall back to `DATABASE_URL`, `DATABASE_MIGRATION_URL`, or `ADMIN_DATABASE_URL`. See `.env.worker.example` and [queue-operations.md](queue-operations.md).

@@ -96,3 +96,7 @@ These are **two independent state machines**:
 ## Stage 05 organisation
 
 A resource has zero or one category, up to 20 tags and zero or one note. Owner keys are mandatory on all relationships. The diagram also contains future entities. See [organisation API](organisation-api.md).
+
+## Stage 08 durable background jobs
+
+`app.background_jobs` tracks `queued`, `running`, `succeeded`, `dead_letter`, and `cancelled` jobs owned by `user_id` with optional same-owner `resource_id` (`ON DELETE CASCADE`), bounded `jsonb` payloads (`<= 4096` bytes), owner-scoped `idempotency_key`, lease fencing (`lease_token`, `lease_owner`, `lease_expires_at`), and sanitised `last_error_code`. No business-job handlers are registered in Stage 08.
