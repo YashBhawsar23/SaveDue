@@ -92,3 +92,4 @@ export * from "./reminders.js";
 export * from "./reminders-schemas.js";
 export * from "./notifications.js";
 export * from "./notifications-schemas.js";
+export * from "./dashboard.js";

@@ -203,7 +203,7 @@ test("Stage 09 end-to-end save-first queueing, query-consent privacy modal, manu
   await page.getByLabel(/Email address/).fill(email);
   await page.getByLabel(/^Password/).fill(TEST_PASS);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 
   // 1. Save a clean public URL — returns immediately with Queued badge (zero sync external fetch).
   await page.goto(`${APP_URL}/app/resources/new`);

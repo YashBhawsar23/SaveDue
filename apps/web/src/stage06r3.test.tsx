@@ -187,6 +187,10 @@ async function setupAlicePendingSaveThenSignInBob() {
   });
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
+  await screen.findByRole("heading", { level: 1, name: "Dashboard" });
+  expect(window.location.pathname).toBe("/app/dashboard");
+  fireEvent.click(screen.getByRole("link", { name: "Library" }));
+
   await screen.findByText("Bob Private Item");
   expect(signInCalled).toBe(true);
   expect(screen.getByRole("heading", { level: 1, name: "Library" })).toBeInTheDocument();

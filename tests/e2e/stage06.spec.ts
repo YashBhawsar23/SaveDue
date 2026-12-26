@@ -172,6 +172,8 @@ async function registerVerifyAndSignIn(page: Page, name: string, email: string, 
   await page.getByLabel(/Email address/).fill(email);
   await page.getByLabel(/^Password/).fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+  await page.getByRole("link", { name: "Library", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
 }
 
@@ -683,7 +685,7 @@ test("Stage 06-R2: real-browser sign-in broadcast without prior sign-out and dir
   await tab2.getByLabel(/Email address/).fill(emailB);
   await tab2.getByLabel(/^Password/).fill(PASS_B);
   await tab2.getByRole("button", { name: "Sign in" }).click();
-  await expect(tab2.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
+  await expect(tab2.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 
   // Tab1 must clear pending dirty dialog and switch to Bob's session (zero Alice content!).
   await expect(tab1.getByRole("dialog")).toHaveCount(0);

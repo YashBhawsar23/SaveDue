@@ -6,28 +6,28 @@
 
 ## Stage Summary
 
-| Stage | Title                                                     | Status                                      |
-| ----- | --------------------------------------------------------- | ------------------------------------------- |
-| 01    | Product Planning, Architecture and Engineering Foundation | **Approved (`95c2ac6`)**                    |
-| 02    | Backend Foundation and Database Infrastructure            | **Approved (`2e70f24`)**                    |
-| 03    | Authentication, Accounts and Data Isolation               | **Approved (`2804644`, feature `907c302`)** |
-| 04    | Core Link and Resource Management                         | **Approved (`88478c6`)**                    |
-| 05    | Categories, Tags, Notes and Resource Organisation         | **Approved (`50108da`, feature `0c180a7`)** |
-| 06    | Core Application UI and Design System                     | **Approved (`65cb8c0`, feature `79d9d78`)** |
-| 07    | Search, Filters, Sorting and Pagination                   | **Approved (`9000965`, feature `3e7cdbe`)** |
-| 08    | Durable Background Job Infrastructure                     | Implemented pending independent review      |
-| 09    | Secure Webpage Extraction                                 | Not started                                 |
-| 10    | AI Enrichment and Intelligent Categorisation              | Not started                                 |
-| 11    | Reminders and Resource Lifecycle                          | Not started                                 |
-| 12    | Notification and Email Delivery                           | Not started                                 |
-| 13    | Dashboard and Integrated User Experience                  | Not started                                 |
-| 14    | Import, Export and Data Portability                       | Not started                                 |
-| 15    | Browser Extension                                         | Not started                                 |
-| 16    | Advanced Intelligence and Semantic Search                 | Not started                                 |
-| 17    | Privacy, Security and Abuse Prevention Audit              | Not started                                 |
-| 18    | Performance, Accessibility and Quality Audit              | Not started                                 |
-| 19    | Production Infrastructure, CI/CD and Observability        | Not started                                 |
-| 20    | Final Acceptance, Deployment and Launch                   | Not started                                 |
+| Stage | Title                                                     | Status                                             |
+| ----- | --------------------------------------------------------- | -------------------------------------------------- |
+| 01    | Product Planning, Architecture and Engineering Foundation | **Approved (`95c2ac6`)**                           |
+| 02    | Backend Foundation and Database Infrastructure            | **Approved (`2e70f24`)**                           |
+| 03    | Authentication, Accounts and Data Isolation               | **Approved (`2804644`, feature `907c302`)**        |
+| 04    | Core Link and Resource Management                         | **Approved (`88478c6`)**                           |
+| 05    | Categories, Tags, Notes and Resource Organisation         | **Approved (`50108da`, feature `0c180a7`)**        |
+| 06    | Core Application UI and Design System                     | **Approved (`65cb8c0`, feature `79d9d78`)**        |
+| 07    | Search, Filters, Sorting and Pagination                   | **Approved (`9000965`, feature `3e7cdbe`)**        |
+| 08    | Durable Background Job Infrastructure                     | Implemented pending independent review             |
+| 09    | Secure Webpage Extraction                                 | Not started                                        |
+| 10    | AI Enrichment and Intelligent Categorisation              | Not started                                        |
+| 11    | Reminders and Resource Lifecycle                          | Not started                                        |
+| 12    | Notification and Email Delivery                           | Not started                                        |
+| 13    | Dashboard and Integrated User Experience                  | Implemented; Stage 13-R pending independent review |
+| 14    | Import, Export and Data Portability                       | Export in scope; bookmark imports deferred         |
+| 15    | Browser Extension                                         | Deferred (future release)                          |
+| 16    | Advanced Intelligence and Semantic Search                 | Not started                                        |
+| 17    | Privacy, Security and Abuse Prevention Audit              | Not started                                        |
+| 18    | Performance, Accessibility and Quality Audit              | Not started                                        |
+| 19    | Production Infrastructure, CI/CD and Observability        | Not started                                        |
+| 20    | Final Acceptance, Deployment and Launch                   | Not started                                        |
 
 ---
 
@@ -174,18 +174,18 @@
 - **Quality gates:** E2E pass across desktop and mobile, query count/latency checks.
 - **Acceptance criteria:** Smooth end-to-end experience from capture to enrichment to reminder completion.
 - **Exclusions:** Billing, extension, semantic search.
-- **Completion status:** Not started.
+- **Completion status:** Implemented; Stage 13-R remediation pending independent review (see `docs/stages/stage-13/` and `docs/decisions/0023-dashboard-aggregation-and-routing.md`).
 
 ### Stage 14 — Import, Export and Data Portability
 
-- **Objective:** Support browser bookmark HTML import, CSV/JSON import/export, and full user account data export.
-- **Scope:** Safe parsing with size/item limits, duplicate detection during import, background import jobs, streaming/safe export escaping (CSV formula injection protection).
+- **Objective:** Support CSV/JSON export and full user account data export (keeping export and account-data export within the future release scope), plus browser bookmark HTML/CSV/JSON import (**bookmark imports deferred** beyond the initial release).
+- **Scope:** Export streaming/safe escaping (CSV formula injection protection) and full account data export remain planned. Bookmark imports (HTML/CSV/JSON parsing with size/item limits, duplicate detection, and background import jobs) are **deferred** while preserving their future implementation plan.
 - **Dependencies:** Stage 08 & Stage 13 approval.
-- **Deliverables:** Import/export endpoints, UI workflows, adversarial file tests.
+- **Deliverables:** Export and account-data export endpoints/UI (plus deferred import endpoints/jobs in a later release), adversarial tests.
 - **Quality gates:** Oversized/malformed file rejection, CSV formula neutralisation, user isolation.
-- **Acceptance criteria:** Reliable round-trip export and safe import without data corruption.
+- **Acceptance criteria:** Reliable round-trip account-data export (and safe import once un-deferred) without data corruption.
 - **Exclusions:** Third-party SaaS live sync integrations.
-- **Completion status:** Not started.
+- **Completion status:** Not started (export & account-data export retained in future release scope; bookmark imports deferred).
 
 ### Stage 15 — Browser Extension
 
@@ -196,7 +196,7 @@
 - **Quality gates:** Least-privilege host permissions, no passive browsing history collection, XSS-safe popup.
 - **Acceptance criteria:** Users can save URLs and explicitly opt into extracting active tab content.
 - **Exclusions:** Automatic background scraping of visited sites.
-- **Completion status:** Not started.
+- **Completion status:** **Deferred** (retained in roadmap for future implementation).
 
 ### Stage 16 — Advanced Intelligence and Semantic Search
 

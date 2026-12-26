@@ -409,6 +409,8 @@ describe("Stage 07 Library search, filters, sorting, isolation & selection safet
       target: { value: "valid-passphrase-123" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByRole("heading", { level: 1, name: "Dashboard" });
+    fireEvent.click(screen.getByRole("link", { name: "Library" }));
     await screen.findByText("Bob Private Link");
 
     // 3. Resolve Alice's stale pending search — must NOT leak into Bob's UI

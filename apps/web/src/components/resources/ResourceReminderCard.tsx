@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useAuth } from "../../auth-hooks.js";
 import { describeQueryError } from "../../lib/data-hooks.js";
+import { invalidateDashboard } from "../../lib/dashboard-invalidation.js";
 import { queryKeys } from "../../lib/query-keys.js";
 import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../../lib/query-utils.js";
 import {
@@ -110,6 +111,7 @@ export function ResourceReminderCard({
       }),
       queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
       queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) }),
+      invalidateDashboard(queryClient, userId),
     ]);
   };
 

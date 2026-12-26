@@ -266,7 +266,7 @@ export function SignInPage() {
   const { refresh, signOut, signOutWarning, clearSignOutWarning, error: authError } = useAuth();
   const { location, navigate } = useRouter();
   const params = new URLSearchParams(location.search);
-  const returnTo = sanitizeReturnPath(params.get("returnTo"), "/app");
+  const returnTo = sanitizeReturnPath(params.get("returnTo"), "/app/dashboard");
   const resetSuccess = params.get("reset") === "success";
 
   const [email, setEmail] = useState("");

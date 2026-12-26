@@ -19,6 +19,8 @@ import { FormField, Select, TextInput } from "../components/ui/Field.js";
 import { Link } from "../router.js";
 import { AiPreferencesCard } from "../components/account/AiPreferencesCard.js";
 import { NotificationPreferencesCard } from "../components/account/NotificationPreferencesCard.js";
+import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
+import { queryKeys } from "../lib/query-keys.js";
 import { useRouter } from "../router-hooks.js";
 
 const CARD_CLASS = "rounded-xl border border-border bg-surface p-5 sm:p-6";
@@ -191,7 +193,16 @@ export function ProfileSettingsPage() {
       return;
     }
 
+    const previousTimezone = account?.preferences.timezone;
     setAccount(res.data);
+    if (previousTimezone !== res.data.preferences.timezone) {
+      const uid = res.data.user.id;
+      await Promise.all([
+        invalidateDashboard(queryClient, uid),
+        queryClient.invalidateQueries({ queryKey: queryKeys.reminders(uid) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(uid) }),
+      ]);
+    }
     setNotice("Your profile and timezone preferences have been saved.");
   };
 

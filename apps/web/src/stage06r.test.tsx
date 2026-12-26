@@ -319,6 +319,8 @@ describe("FIX-S6R-01 — session generations, context headers, sign-out honesty,
       ),
     );
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByRole("heading", { level: 1, name: "Dashboard" });
+    fireEvent.click(screen.getByRole("link", { name: "Library" }));
     await screen.findByText("Bob Item");
     expect(screen.queryByText(/alice\.example\.com/i)).not.toBeInTheDocument();
   });

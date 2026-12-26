@@ -14,7 +14,7 @@ import {
   verifyConnectedDatabaseIdentity,
 } from "./config.js";
 import { awaitPendingReadinessChecks, checkDatabaseReadiness } from "./health.js";
-import { withTransaction } from "./transactions.js";
+import { withTransaction, withUserTransaction } from "./transactions.js";
 
 function createMockClient(overrides: {
   query?: (sql: string, values?: unknown[]) => Promise<unknown>;
@@ -683,5 +683,128 @@ describe("withTransaction unsafe client disposal (FIX-04)", () => {
     await expect(withTransaction(beginPool, async () => "value")).rejects.toThrow("begin failed");
     expect(beginMock.release).toHaveBeenCalledTimes(1);
     expect(beginMock.release).toHaveBeenCalledWith(true);
+  });
+
+  it("FIX-S13R-06: supports REPEATABLE READ READ ONLY user transactions with exact-once disposal and error preservation", async () => {
+    const executed: Array<{ sql: string; values?: unknown[] }> = [];
+    const okMock = createMockClient({
+      query: vi.fn(async (sql: string, values?: unknown[]) => {
+        executed.push(values ? { sql, values } : { sql });
+        return { rows: [{ ok: true }] };
+      }),
+    });
+    const okPool = { connect: vi.fn(async () => okMock.client) } as unknown as Pool;
+    const out = await withUserTransaction(
+      okPool,
+      "user-123",
+      async (tx) => {
+        await tx.query("SELECT 1");
+        return "snap";
+      },
+      { isolationLevel: "REPEATABLE READ", readOnly: true },
+    );
+    expect(out).toBe("snap");
+    expect(executed.map((e) => e.sql)).toEqual([
+      "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+      "SELECT set_config('app.current_user_id', $1, true)",
+      "SELECT 1",
+      "COMMIT",
+    ]);
+    expect(executed[1]?.values).toEqual(["user-123"]);
+    expect(okMock.release).toHaveBeenCalledTimes(1);
+    expect(okMock.release).toHaveBeenCalledWith(undefined);
+
+    // Rejects empty userId before acquiring any client
+    const emptyPool = { connect: vi.fn() } as unknown as Pool;
+    await expect(
+      withUserTransaction(emptyPool, "   ", async () => "nope", {
+        isolationLevel: "REPEATABLE READ",
+        readOnly: true,
+      }),
+    ).rejects.toThrow(/Authenticated userId/);
+    expect(emptyPool.connect).not.toHaveBeenCalled();
+
+    // Callback failure triggers ROLLBACK and healthy release once
+    const cbSql: string[] = [];
+    const cbMock = createMockClient({
+      query: vi.fn(async (sql: string) => {
+        cbSql.push(sql);
+        return { rows: [] };
+      }),
+    });
+    const cbPool = { connect: vi.fn(async () => cbMock.client) } as unknown as Pool;
+    await expect(
+      withUserTransaction(
+        cbPool,
+        "user-123",
+        async () => {
+          throw new Error("dashboard query boom");
+        },
+        { isolationLevel: "REPEATABLE READ", readOnly: true },
+      ),
+    ).rejects.toThrow("dashboard query boom");
+    expect(cbSql).toContain("ROLLBACK");
+    expect(cbMock.release).toHaveBeenCalledTimes(1);
+    expect(cbMock.release).toHaveBeenCalledWith(undefined);
+
+    // BEGIN failure destroys client without issuing ROLLBACK
+    const bSql: string[] = [];
+    const bMock = createMockClient({
+      query: vi.fn(async (sql: string) => {
+        bSql.push(sql);
+        throw new Error("begin rr boom");
+      }),
+    });
+    const bPool = { connect: vi.fn(async () => bMock.client) } as unknown as Pool;
+    await expect(
+      withUserTransaction(bPool, "user-123", async () => "x", {
+        isolationLevel: "REPEATABLE READ",
+        readOnly: true,
+      }),
+    ).rejects.toThrow("begin rr boom");
+    expect(bSql).toEqual(["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"]);
+    expect(bMock.release).toHaveBeenCalledTimes(1);
+    expect(bMock.release).toHaveBeenCalledWith(true);
+
+    // COMMIT failure destroys client without issuing ROLLBACK and preserves error
+    const cSql: string[] = [];
+    const cMock = createMockClient({
+      query: vi.fn(async (sql: string) => {
+        cSql.push(sql);
+        if (sql === "COMMIT") throw new Error("commit rr boom");
+        return { rows: [] };
+      }),
+    });
+    const cPool = { connect: vi.fn(async () => cMock.client) } as unknown as Pool;
+    await expect(
+      withUserTransaction(cPool, "user-123", async () => "x", {
+        isolationLevel: "REPEATABLE READ",
+        readOnly: true,
+      }),
+    ).rejects.toThrow("commit rr boom");
+    expect(cSql).not.toContain("ROLLBACK");
+    expect(cMock.release).toHaveBeenCalledTimes(1);
+    expect(cMock.release).toHaveBeenCalledWith(true);
+
+    // ROLLBACK failure destroys client and preserves original error
+    const rMock = createMockClient({
+      query: vi.fn(async (sql: string) => {
+        if (sql === "ROLLBACK") throw new Error("rollback rr boom");
+        return { rows: [] };
+      }),
+    });
+    const rPool = { connect: vi.fn(async () => rMock.client) } as unknown as Pool;
+    await expect(
+      withUserTransaction(
+        rPool,
+        "user-123",
+        async () => {
+          throw new Error("orig rr error");
+        },
+        { isolationLevel: "REPEATABLE READ", readOnly: true },
+      ),
+    ).rejects.toThrow("orig rr error");
+    expect(rMock.release).toHaveBeenCalledTimes(1);
+    expect(rMock.release).toHaveBeenCalledWith(true);
   });
 });

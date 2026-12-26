@@ -216,7 +216,7 @@ test("Stage 10 E2E: AI consent toggle, deterministic enrichment, XSS plain text,
   await page.getByLabel(/Email address/).fill(email);
   await page.getByLabel(/^Password/).fill(TEST_PASS);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 
   // 1. Account settings opt-in toggle + axe scan.
   await page.goto(`${APP_URL}/settings`);

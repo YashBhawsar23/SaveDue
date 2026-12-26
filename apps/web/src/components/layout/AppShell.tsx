@@ -16,6 +16,7 @@ import {
   IconClose,
   IconDevices,
   IconFolder,
+  IconLayoutGrid,
   IconLogOut,
   IconMenu,
   IconPlus,
@@ -46,23 +47,31 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pathname = location.pathname;
   const drawerOpen = drawerOpenForPath === pathname;
   const userId = account?.user.id ?? "";
+  const isDashboardActive = pathname === "/app/dashboard";
   const isLibraryActive = pathname === "/app" || pathname.startsWith("/app/resources/");
   const isRemindersActive = pathname === "/app/reminders";
   const isNotificationsActive = pathname === "/app/notifications";
   const isCategoriesActive = pathname === "/app/categories";
   const isTagsActive = pathname === "/app/tags";
 
-  // Bounded unread badge poll (60s while tab is visible; zero WebSockets; cleared on sign-out).
+  // Bounded unread badge poll (60s while tab is visible; paused while on /app/dashboard
+  // because DashboardPage fetches unreadNotifications in the same snapshot and updates
+  // this shared query key; preserves prior valid count on transient refresh failures).
   const unreadQuery = useQuery({
     queryKey: queryKeys.notificationUnreadCount(userId),
     enabled: Boolean(userId),
-    refetchInterval: () =>
-      typeof document !== "undefined" && document.visibilityState === "hidden" ? false : 60_000,
+    refetchInterval: () => {
+      if (isDashboardActive) return false;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return false;
+      return 60_000;
+    },
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: () => !isDashboardActive,
     staleTime: 15_000,
     queryFn: async ({ signal }) => {
       const res = await notificationsApi.unreadCount(signal);
       if (!res.ok || !res.data) {
-        return { unreadCount: 0, serverTime: new Date().toISOString() };
+        throw new Error(res.message ?? "Unable to load unread notification count.");
       }
       return res.data;
     },
@@ -165,6 +174,15 @@ export function AppShell({ children }: { children: ReactNode }) {
             Workspace
           </p>
           <Link
+            to="/app/dashboard"
+            onClick={onNavigate}
+            aria-current={isDashboardActive ? "page" : undefined}
+            className={navItemClass(isDashboardActive)}
+          >
+            <IconLayoutGrid className="h-4 w-4 shrink-0" />
+            <span>Dashboard</span>
+          </Link>
+          <Link
             to="/app"
             onClick={onNavigate}
             aria-current={isLibraryActive ? "page" : undefined}
@@ -186,14 +204,12 @@ export function AppShell({ children }: { children: ReactNode }) {
             to="/app/notifications"
             onClick={onNavigate}
             aria-current={isNotificationsActive ? "page" : undefined}
-            aria-label={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : "Notifications"}
             className={navItemClass(isNotificationsActive)}
           >
             <IconBell className="h-4 w-4 shrink-0" />
             <span className="flex-1">Notifications</span>
             {unreadCount > 0 ? (
               <span
-                aria-hidden="true"
                 className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${
                   isNotificationsActive
                     ? "bg-accent-ink/20 text-accent-ink"
@@ -201,6 +217,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 }`}
               >
                 {unreadCount > 99 ? "99+" : unreadCount}
+                <span className="sr-only"> unread</span>
               </span>
             ) : null}
           </Link>

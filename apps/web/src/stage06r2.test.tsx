@@ -210,7 +210,7 @@ describe("FIX-S6R2-01 — session lifecycle consistency", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-    await screen.findByRole("heading", { level: 1, name: "Library" });
+    await screen.findByRole("heading", { level: 1, name: "Dashboard" });
     expect(
       FakeBroadcastChannel.posted.filter((p) => (p.data as { type?: string }).type === "signed-in"),
     ).toHaveLength(1);

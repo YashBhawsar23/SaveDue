@@ -50,8 +50,8 @@ export default defineConfig(({ command, mode }) => {
       host: "127.0.0.1",
       port: 5173,
       proxy: {
-        // Keep `/api` prefix intact for auth, account, resource, category, tag, AI, reminder, and notification routes.
-        "^/api/(auth|me|sessions|account|resources|categories|tags|ai|reminders|notifications)(/|$|\\?)":
+        // Keep `/api` prefix intact for auth, account, dashboard, resource, category, tag, AI, reminder, and notification routes.
+        "^/api/(auth|me|sessions|account|dashboard|resources|categories|tags|ai|reminders|notifications)(/|$|\\?)":
           {
             target: proxyTarget,
             changeOrigin: true,
