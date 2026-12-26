@@ -113,6 +113,7 @@ describe("OpenAPI documentation", () => {
       "Sessions",
       "Resources",
       "Organisation",
+      "Owner",
     ]);
     expect(Object.keys(spec.paths).sort()).toEqual([
       "/api/account/delete",
@@ -129,6 +130,8 @@ describe("OpenAPI documentation", () => {
       "/api/notifications/unsubscribe",
       "/api/notifications/{notificationId}",
       "/api/notifications/{notificationId}/read",
+      "/api/owner/overview",
+      "/api/owner/users",
       "/api/reminders",
       "/api/resources",
       "/api/resources/bulk",
@@ -150,6 +153,9 @@ describe("OpenAPI documentation", () => {
       "/ready",
     ]);
     expect(res.body).not.toContain("DATABASE_URL");
+    expect(res.body).not.toContain("DATABASE_OWNER_URL");
+    expect(res.body).not.toContain("OWNER_USER_ID");
+    expect(res.body).not.toContain("OWNER_EXPECTED_EMAIL");
     expect(res.body).not.toContain("postgres://");
     expect(res.body).not.toContain("postgresql://");
   });

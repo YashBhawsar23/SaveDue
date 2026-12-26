@@ -30,6 +30,7 @@ export interface MePayload {
   user: AccountProfile;
   preferences: AccountPreferences;
   session: CurrentSessionSummary;
+  isOwner?: boolean;
 }
 
 export interface SessionListItem {
@@ -84,6 +85,7 @@ const PROTECTED_API_PREFIXES = [
   "/api/resources",
   "/api/categories",
   "/api/tags",
+  "/api/owner",
 ];
 
 let activeExpectedContext: ExpectedAuthContext | null = null;
@@ -143,7 +145,8 @@ function isMePayloadBasic(value: unknown): value is MePayload {
     preferences &&
     typeof preferences.timezone === "string" &&
     session &&
-    typeof session.id === "string",
+    typeof session.id === "string" &&
+    (obj.isOwner === undefined || typeof obj.isOwner === "boolean"),
   );
 }
 

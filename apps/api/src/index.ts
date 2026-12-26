@@ -2,7 +2,11 @@ import {
   closeDatabasePool,
   createDatabasePool,
   loadDatabaseRuntimeConfig,
+  loadOwnerDatabaseConfig,
+  parseEffectiveConnectionTarget,
+  verifyOwnerDatabaseConnection,
   type DatabaseRuntimeConfig,
+  type ExpectedOwnerDatabaseIdentity,
 } from "@saved-resources/database";
 import { loadRootEnv } from "@saved-resources/shared/env";
 import { toSafeErrorMeta } from "@saved-resources/shared/logging";
@@ -21,6 +25,8 @@ async function start(): Promise<void> {
 
   let dbConfig: DatabaseRuntimeConfig | undefined;
   let databasePool: Pool | undefined;
+  let ownerPool: Pool | undefined;
+  let expectedOwnerIdentity: ExpectedOwnerDatabaseIdentity | undefined;
   let app: FastifyInstance | undefined;
 
   try {
@@ -40,8 +46,37 @@ async function start(): Promise<void> {
       );
     }
 
+    if (config.OWNER_ADMIN_ENABLED) {
+      if (!databasePool || !dbConfig) {
+        throw new Error(
+          "Invalid DATABASE_OWNER_URL configuration: DATABASE_URL is required when OWNER_ADMIN_ENABLED=true.",
+        );
+      }
+      const ownerDbConfig = loadOwnerDatabaseConfig();
+      const ownerTarget = parseEffectiveConnectionTarget(ownerDbConfig.connectionString);
+      expectedOwnerIdentity = {
+        expectedDatabase: ownerTarget.database,
+        expectedRole: ownerTarget.username,
+      };
+      ownerPool = createDatabasePool(ownerDbConfig, {
+        applicationName: "saved-resources-owner",
+        onIdleError: (meta) => {
+          app?.log.error(meta, "Unexpected idle owner PostgreSQL client error");
+        },
+      });
+      // Fail closed at startup if the connected owner role fails identity or least-privilege checks.
+      const startupClient = await ownerPool.connect();
+      try {
+        await verifyOwnerDatabaseConnection(startupClient, expectedOwnerIdentity);
+      } finally {
+        startupClient.release();
+      }
+    }
+
     app = await buildApp(config, {
       ...(databasePool ? { databasePool } : {}),
+      ...(ownerPool ? { ownerPool } : {}),
+      ...(expectedOwnerIdentity ? { expectedOwnerIdentity } : {}),
       ...(dbConfig ? { readinessTimeoutMs: dbConfig.readinessTimeoutMs } : {}),
     });
 
@@ -71,6 +106,14 @@ async function start(): Promise<void> {
         app?.log.error(toSafeErrorMeta(error), "Error during API server shutdown");
         exitCode = 1;
       }
+      if (ownerPool) {
+        try {
+          await closeDatabasePool(ownerPool);
+        } catch (error) {
+          app?.log.error(toSafeErrorMeta(error), "Error closing owner PostgreSQL connection pool");
+          exitCode = 1;
+        }
+      }
       if (databasePool) {
         try {
           await closeDatabasePool(databasePool);
@@ -90,10 +133,17 @@ async function start(): Promise<void> {
       port: config.API_PORT,
     });
   } catch (error) {
-    // Ensure partial startup cleans up both HTTP server and database pool.
+    // Ensure partial startup cleans up HTTP server and both database pools.
     if (app) {
       try {
         await app.close();
+      } catch {
+        // Original error takes precedence.
+      }
+    }
+    if (ownerPool) {
+      try {
+        await closeDatabasePool(ownerPool);
       } catch {
         // Original error takes precedence.
       }
@@ -114,7 +164,9 @@ start().catch((error: unknown) => {
     error instanceof Error &&
     (error.message.startsWith("Invalid API configuration:") ||
       error.message.startsWith("Invalid DATABASE_URL configuration:") ||
-      error.message.startsWith("Invalid database pool configuration:"));
+      error.message.startsWith("Invalid DATABASE_OWNER_URL configuration:") ||
+      error.message.startsWith("Invalid database pool configuration:") ||
+      error.name === "OwnerDatabaseIdentityError");
   console.error(
     JSON.stringify({
       level: "fatal",

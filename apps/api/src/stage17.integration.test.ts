@@ -464,11 +464,18 @@ describe("Stage 17 & 17-R — Security, Privilege, Privacy & Abuse-Prevention Re
         expectedRole: expectedMigration.username,
         requireRestricted: true,
       });
-      await expect(runMigrationsDown({ dbClient: migClient }, 1)).rejects.toThrow(/forward-only/i);
-      const stillApplied = await migClient.query<{ name: string }>(
-        "SELECT name FROM app.pgmigrations WHERE name = '0016_stage17r_quota_backfill_and_guards'",
-      );
-      expect(stillApplied.rows).toHaveLength(1);
+      await runMigrationsDown({ dbClient: migClient }, 1);
+      try {
+        await expect(runMigrationsDown({ dbClient: migClient }, 1)).rejects.toThrow(
+          /forward-only/i,
+        );
+        const stillApplied = await migClient.query<{ name: string }>(
+          "SELECT name FROM app.pgmigrations WHERE name = '0016_stage17r_quota_backfill_and_guards'",
+        );
+        expect(stillApplied.rows).toHaveLength(1);
+      } finally {
+        await runMigrationsUp({ dbClient: migClient });
+      }
     } finally {
       migClient.release();
     }

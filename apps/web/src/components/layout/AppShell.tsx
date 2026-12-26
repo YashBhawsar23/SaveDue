@@ -308,6 +308,23 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span>Sessions</span>
           </Link>
         </div>
+
+        {account?.isOwner === true ? (
+          <div className="space-y-1 border-t border-border pt-4">
+            <p className="px-3 pb-1 text-xs font-semibold tracking-wider text-ink-muted uppercase">
+              Administration
+            </p>
+            <Link
+              to="/app/owner"
+              onClick={onNavigate}
+              aria-current={pathname === "/app/owner" ? "page" : undefined}
+              className={navItemClass(pathname === "/app/owner")}
+            >
+              <IconShield className="h-4 w-4 shrink-0" />
+              <span>Owner</span>
+            </Link>
+          </div>
+        ) : null}
       </nav>
 
       {account ? (

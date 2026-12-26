@@ -16,9 +16,11 @@ const TEST_DB = "saved_resources_test";
 const DEV_MIGRATOR_ROLE = "saved_resources_migrator";
 const DEV_APP_ROLE = "saved_resources_app";
 const DEV_WORKER_ROLE = "saved_resources_worker";
+const DEV_OWNER_ROLE = "saved_resources_owner";
 const TEST_MIGRATOR_ROLE = "saved_resources_test_migrator";
 const TEST_APP_ROLE = "saved_resources_test_app";
 const TEST_WORKER_ROLE = "saved_resources_test_worker";
+const TEST_OWNER_ROLE = "saved_resources_test_owner";
 
 function requireEnv(name, env = process.env) {
   const value = env[name]?.trim();
@@ -215,7 +217,16 @@ async function revokeCrossDatabaseAccess(client, dbName, blockedRoles) {
 
 async function configureDatabasePrivileges(
   adminUrl,
-  { dbName, migratorRole, appRole, workerRole, blockedRoles, verifyOptions, createClient },
+  {
+    dbName,
+    migratorRole,
+    appRole,
+    workerRole,
+    ownerRole,
+    blockedRoles,
+    verifyOptions,
+    createClient,
+  },
 ) {
   const parsed = new URL(adminUrl);
   parsed.pathname = `/${dbName}`;
@@ -237,6 +248,7 @@ async function configureDatabasePrivileges(
     );
     await dbClient.query(`GRANT CONNECT ON DATABASE "${dbName}" TO "${appRole}"`);
     await dbClient.query(`GRANT CONNECT ON DATABASE "${dbName}" TO "${workerRole}"`);
+    await dbClient.query(`GRANT CONNECT ON DATABASE "${dbName}" TO "${ownerRole}"`);
 
     await dbClient.query("REVOKE ALL ON SCHEMA public FROM PUBLIC");
 
@@ -249,6 +261,7 @@ async function configureDatabasePrivileges(
     await dbClient.query(`GRANT USAGE, CREATE ON SCHEMA app TO "${migratorRole}"`);
     await dbClient.query(`GRANT USAGE ON SCHEMA app TO "${appRole}"`);
     await dbClient.query(`GRANT USAGE ON SCHEMA app TO "${workerRole}"`);
+    await dbClient.query(`GRANT USAGE ON SCHEMA app TO "${ownerRole}"`);
 
     // Column-owned sequences follow their parent table automatically when ALTER TABLE OWNER runs.
     const objectsRes = await dbClient.query(
@@ -280,7 +293,14 @@ async function configureDatabasePrivileges(
     }
 
     for (const oldRole of [DEV_MIGRATOR_ROLE, TEST_MIGRATOR_ROLE]) {
-      for (const targetRole of [DEV_APP_ROLE, TEST_APP_ROLE, DEV_WORKER_ROLE, TEST_WORKER_ROLE]) {
+      for (const targetRole of [
+        DEV_APP_ROLE,
+        TEST_APP_ROLE,
+        DEV_WORKER_ROLE,
+        TEST_WORKER_ROLE,
+        DEV_OWNER_ROLE,
+        TEST_OWNER_ROLE,
+      ]) {
         await dbClient.query(
           `ALTER DEFAULT PRIVILEGES FOR ROLE "${oldRole}" IN SCHEMA app REVOKE ALL ON TABLES FROM "${targetRole}"`,
         );
@@ -296,6 +316,18 @@ async function configureDatabasePrivileges(
       await dbClient.query(`REVOKE ALL ON ALL TABLES IN SCHEMA app FROM "${role}"`);
       await dbClient.query(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA app FROM "${role}"`);
       await dbClient.query(`REVOKE ALL ON ALL FUNCTIONS IN SCHEMA app FROM "${role}"`);
+    }
+
+    // Stage 17.1: Strictly revoke everything from the dedicated owner role before granting
+    // ONLY column-level SELECT (id, email, email_verified, created_at) on app.users.
+    await dbClient.query(`REVOKE ALL ON ALL TABLES IN SCHEMA app FROM "${ownerRole}"`);
+    await dbClient.query(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA app FROM "${ownerRole}"`);
+    await dbClient.query(`REVOKE ALL ON ALL FUNCTIONS IN SCHEMA app FROM "${ownerRole}"`);
+    const usersCheck = await dbClient.query("SELECT to_regclass('app.users') AS oid");
+    if (usersCheck.rows[0]?.oid) {
+      await dbClient.query(
+        `GRANT SELECT (id, email, email_verified, created_at) ON TABLE app.users TO "${ownerRole}"`,
+      );
     }
 
     // Keep superseded v1 app.reserve_ai_budget revoked from non-owner roles if present.
@@ -500,7 +532,7 @@ async function configureDatabasePrivileges(
     }
 
     console.log(
-      `[db:bootstrap-roles] Configured isolated least-privilege grants for ${dbName} (migrator=${migratorRole}, app=${appRole}, worker=${workerRole})`,
+      `[db:bootstrap-roles] Configured isolated least-privilege grants for ${dbName} (migrator=${migratorRole}, app=${appRole}, worker=${workerRole}, owner=${ownerRole})`,
     );
   } finally {
     await dbClient.end();
@@ -529,21 +561,25 @@ export async function runBootstrap({
   const devMigratorPw = requireEnv("MIGRATOR_DB_PASSWORD", env);
   const devAppPw = requireEnv("APP_DB_PASSWORD", env);
   const devWorkerPw = requireEnv("WORKER_DB_PASSWORD", env);
+  const devOwnerPw = requireEnv("OWNER_DB_PASSWORD", env);
   const testMigratorPw = requireEnv("TEST_MIGRATOR_DB_PASSWORD", env);
   const testAppPw = requireEnv("TEST_APP_DB_PASSWORD", env);
   const testWorkerPw = requireEnv("TEST_WORKER_DB_PASSWORD", env);
+  const testOwnerPw = requireEnv("TEST_OWNER_DB_PASSWORD", env);
 
   const uniquePasswords = new Set([
     devMigratorPw,
     devAppPw,
     devWorkerPw,
+    devOwnerPw,
     testMigratorPw,
     testAppPw,
     testWorkerPw,
+    testOwnerPw,
   ]);
-  if (uniquePasswords.size !== 6) {
+  if (uniquePasswords.size !== 8) {
     throw new Error(
-      "MIGRATOR_DB_PASSWORD, APP_DB_PASSWORD, WORKER_DB_PASSWORD, TEST_MIGRATOR_DB_PASSWORD, TEST_APP_DB_PASSWORD, and TEST_WORKER_DB_PASSWORD must all be distinct.",
+      "MIGRATOR_DB_PASSWORD, APP_DB_PASSWORD, WORKER_DB_PASSWORD, OWNER_DB_PASSWORD, TEST_MIGRATOR_DB_PASSWORD, TEST_APP_DB_PASSWORD, TEST_WORKER_DB_PASSWORD, and TEST_OWNER_DB_PASSWORD must all be distinct.",
     );
   }
 
@@ -572,9 +608,11 @@ export async function runBootstrap({
     await ensureRole(adminClient, DEV_MIGRATOR_ROLE, devMigratorPw);
     await ensureRole(adminClient, DEV_APP_ROLE, devAppPw);
     await ensureRole(adminClient, DEV_WORKER_ROLE, devWorkerPw);
+    await ensureRole(adminClient, DEV_OWNER_ROLE, devOwnerPw);
     await ensureRole(adminClient, TEST_MIGRATOR_ROLE, testMigratorPw);
     await ensureRole(adminClient, TEST_APP_ROLE, testAppPw);
     await ensureRole(adminClient, TEST_WORKER_ROLE, testWorkerPw);
+    await ensureRole(adminClient, TEST_OWNER_ROLE, testOwnerPw);
 
     await ensureDatabase(adminClient, DEV_DB);
     await ensureDatabase(adminClient, TEST_DB);
@@ -583,9 +621,11 @@ export async function runBootstrap({
       DEV_MIGRATOR_ROLE,
       DEV_APP_ROLE,
       DEV_WORKER_ROLE,
+      DEV_OWNER_ROLE,
       TEST_MIGRATOR_ROLE,
       TEST_APP_ROLE,
       TEST_WORKER_ROLE,
+      TEST_OWNER_ROLE,
     ]);
   } finally {
     await adminClient.end();
@@ -596,7 +636,8 @@ export async function runBootstrap({
     migratorRole: DEV_MIGRATOR_ROLE,
     appRole: DEV_APP_ROLE,
     workerRole: DEV_WORKER_ROLE,
-    blockedRoles: [TEST_MIGRATOR_ROLE, TEST_APP_ROLE, TEST_WORKER_ROLE],
+    ownerRole: DEV_OWNER_ROLE,
+    blockedRoles: [TEST_MIGRATOR_ROLE, TEST_APP_ROLE, TEST_WORKER_ROLE, TEST_OWNER_ROLE],
     verifyOptions,
     createClient,
   });
@@ -606,7 +647,8 @@ export async function runBootstrap({
     migratorRole: TEST_MIGRATOR_ROLE,
     appRole: TEST_APP_ROLE,
     workerRole: TEST_WORKER_ROLE,
-    blockedRoles: [DEV_MIGRATOR_ROLE, DEV_APP_ROLE, DEV_WORKER_ROLE],
+    ownerRole: TEST_OWNER_ROLE,
+    blockedRoles: [DEV_MIGRATOR_ROLE, DEV_APP_ROLE, DEV_WORKER_ROLE, DEV_OWNER_ROLE],
     verifyOptions,
     createClient,
   });

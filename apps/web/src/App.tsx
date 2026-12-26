@@ -26,6 +26,7 @@ import { EditResourcePage } from "./pages/EditResourcePage.js";
 import { HomePage } from "./pages/HomePage.js";
 import { LibraryPage } from "./pages/LibraryPage.js";
 import { NotificationsPage } from "./pages/NotificationsPage.js";
+import { OwnerDashboardPage } from "./pages/OwnerDashboardPage.js";
 import { RemindersPage } from "./pages/RemindersPage.js";
 import { UnsubscribePage } from "./pages/UnsubscribePage.js";
 import {
@@ -100,7 +101,11 @@ function ProtectedWorkspace({ children }: { children: ReactNode }) {
   const sessionKey = `${account.user.id}:${account.session.id}:${sessionGeneration}`;
 
   return (
-    <UserQueryProvider sessionKey={sessionKey}>
+    <UserQueryProvider
+      sessionKey={sessionKey}
+      userId={account.user.id}
+      isOwner={account.isOwner === true}
+    >
       <AppShell>{children}</AppShell>
     </UserQueryProvider>
   );
@@ -117,6 +122,7 @@ function getPageTitle(pathname: string): string {
   }
   if (pathname === "/account-deleted") return `Account deleted · ${APP_DISPLAY_NAME}`;
   if (pathname === "/app/dashboard") return `Dashboard · ${APP_DISPLAY_NAME}`;
+  if (pathname === "/app/owner") return `Owner overview · ${APP_DISPLAY_NAME}`;
   if (pathname === "/app") return `Library · ${APP_DISPLAY_NAME}`;
   if (pathname === "/app/reminders") return `Reminders · ${APP_DISPLAY_NAME}`;
   if (pathname === "/app/notifications") return `Notifications · ${APP_DISPLAY_NAME}`;
@@ -192,6 +198,12 @@ function AppRoutes() {
       return (
         <ProtectedWorkspace>
           <DashboardPage />
+        </ProtectedWorkspace>
+      );
+    case "/app/owner":
+      return (
+        <ProtectedWorkspace>
+          <OwnerDashboardPage />
         </ProtectedWorkspace>
       );
     case "/app":

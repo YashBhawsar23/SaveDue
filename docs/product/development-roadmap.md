@@ -25,7 +25,8 @@
 | 14    | Import, Export and Data Portability                       | **DEFERRED** (future release)                                                             |
 | 15    | Browser Extension                                         | **DEFERRED** (future release)                                                             |
 | 16    | Advanced Intelligence and Semantic Search                 | Local related-resources implemented (Stage 16-R pending review); semantic search deferred |
-| 17    | Privacy, Security and Abuse Prevention Audit              | Not started                                                                               |
+| 17    | Privacy, Security and Abuse Prevention Audit              | **Approved (`66703bf`, PR #16, feature `d780d81`)**                                       |
+| 17.1  | Owner Administration and Privacy-Preserving Accounts      | Implemented (pending independent review)                                                  |
 | 18    | Performance, Accessibility and Quality Audit              | Not started                                                                               |
 | 19    | Production Infrastructure, CI/CD and Observability        | Not started                                                                               |
 | 20    | Final Acceptance, Deployment and Launch                   | Not started                                                                               |
@@ -224,6 +225,17 @@
 - **Acceptance criteria:** All planned security controls verified with evidence.
 - **Exclusions:** Production deployment.
 - **Completion status:** Not started.
+
+### Stage 17 — Privacy, Security and Abuse Prevention Audit
+
+- **Completion status:** Approved and merged into `main` (`66703bf`, PR #16, feature `d780d81`; migrations `0015`–`0016`).
+
+### Stage 17.1 — Owner Administration and Privacy-Preserving Account Management
+
+- **Objective:** Provide a disabled-by-default, strictly read-only owner overview (`/app/owner`) displaying aggregate account counts (total, verified, unverified, trailing 7d & 30d UTC) and a bounded keyset-paginated directory showing only registered email, verification status, and registration date.
+- **Scope:** Migration `0017_owner_admin_readonly.sql`, dedicated restricted `saved_resources_owner` / `saved_resources_test_owner` role with column-level `SELECT (id, email, email_verified, created_at) ON app.users` ONLY, fail-closed server-side config (`OWNER_ADMIN_ENABLED`, immutable `OWNER_USER_ID`, optional `OWNER_EXPECTED_EMAIL`), `GET /api/owner/overview` and `GET /api/owner/users`, responsive accessible `/app/owner` UI, ADR-0025, integration/E2E/scale verification.
+- **Explicit exclusions:** Account mutation/suspension/deletion, impersonation, CSV export, user content visibility, shadow deleted-account table, Stage 18.
+- **Completion status:** Implemented (pending independent review).
 
 ### Stage 18 — Performance, Accessibility and Quality Audit
 

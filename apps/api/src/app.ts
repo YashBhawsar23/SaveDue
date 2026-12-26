@@ -21,6 +21,7 @@ import {
   updateUserDisplayName,
   updateUserTimezone,
   type DatabaseReadinessResult,
+  type ExpectedOwnerDatabaseIdentity,
 } from "@saved-resources/database";
 import {
   APP_WORKING_NAME,
@@ -92,6 +93,7 @@ import {
 } from "./auth.js";
 import type { ApiConfig } from "./config.js";
 import { createEmailAdapter, type AuthEmailAdapter } from "./email.js";
+import { isOwnerIdentity, registerOwnerRoutes } from "./owner-routes.js";
 import { registerResourceRoutes } from "./resources-routes.js";
 
 export interface AuthenticatedContext {
@@ -114,6 +116,8 @@ export interface BuildAppOptions {
   logger?: FastifyServerOptions["logger"];
   disableRequestLogging?: boolean;
   databasePool?: Pool;
+  ownerPool?: Pool;
+  expectedOwnerIdentity?: ExpectedOwnerDatabaseIdentity;
   readinessTimeoutMs?: number;
   readinessCheck?: () => Promise<DatabaseReadinessResult>;
   enableDocs?: boolean;
@@ -255,6 +259,11 @@ export async function buildApp(
             name: "Organisation",
             description:
               "Owner-scoped categories, tags, and atomic bulk resource organisation operations",
+          },
+          {
+            name: "Owner",
+            description:
+              "Disabled-by-default, strictly read-only owner account metrics and bounded directory",
           },
         ],
       },
@@ -1081,6 +1090,11 @@ export async function buildApp(
       }
 
       return reply.status(200).send({
+        isOwner: isOwnerIdentity(config, {
+          userId: profile.id,
+          email: profile.email,
+          emailVerified: profile.emailVerified,
+        }),
         user: {
           id: profile.id,
           name: profile.name,
@@ -1154,6 +1168,11 @@ export async function buildApp(
       }
 
       return reply.status(200).send({
+        isOwner: isOwnerIdentity(config, {
+          userId: updatedProfile.id,
+          email: updatedProfile.email,
+          emailVerified: updatedProfile.emailVerified,
+        }),
         user: {
           id: updatedProfile.id,
           name: updatedProfile.name,
@@ -1606,6 +1625,15 @@ export async function buildApp(
     databasePool,
     requireVerifiedAuth,
     enforceOriginCheck,
+    enforceRateLimit,
+  });
+
+  // --- Stage 17.1 read-only owner administration endpoints (`/api/owner/*`) ---
+  registerOwnerRoutes(app, {
+    config,
+    ownerPool: options.ownerPool,
+    expectedOwnerIdentity: options.expectedOwnerIdentity,
+    requireVerifiedAuth,
     enforceRateLimit,
   });
 

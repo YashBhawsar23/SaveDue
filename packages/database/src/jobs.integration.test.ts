@@ -619,9 +619,14 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
     expect(stats.succeeded).toBe(0);
 
     // Migration 0016 is intentionally forward-only; queued row & stage markers remain intact.
-    await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
-      /forward-only/i,
-    );
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
+    try {
+      await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
+        /forward-only/i,
+      );
+    } finally {
+      await runMigrationsUp({ databaseUrl: testMigrationUrl });
+    }
     expect(await checkDatabaseReadiness(appPool, { requiredStageVersion: "stage-08" })).toEqual({
       ready: false,
       reason: "migrations_missing",

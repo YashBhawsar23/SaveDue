@@ -603,9 +603,14 @@ describe("Stage 07 — PostgreSQL search, filters, sorting, pagination & isolati
       note: "Preserved private note",
     });
 
-    await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
-      /forward-only/i,
-    );
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
+    try {
+      await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
+        /forward-only/i,
+      );
+    } finally {
+      await runMigrationsUp({ databaseUrl: testMigrationUrl });
+    }
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-05" })).toEqual({
       ready: false,
       reason: "migrations_missing",

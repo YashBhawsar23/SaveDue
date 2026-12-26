@@ -1105,9 +1105,14 @@ describe("Stage 11 — Reminders, timezone correctness, lifecycle & AI deadline 
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: true,
     });
-    await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
-      /forward-only/i,
-    );
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
+    try {
+      await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
+        /forward-only/i,
+      );
+    } finally {
+      await runMigrationsUp({ databaseUrl: testMigrationUrl });
+    }
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: true,
     });

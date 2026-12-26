@@ -1,4 +1,10 @@
-import { formatZodIssues, logLevelSchema, nodeEnvSchema } from "@saved-resources/shared";
+import {
+  formatZodIssues,
+  isValidEmailFormat,
+  logLevelSchema,
+  nodeEnvSchema,
+  normalizeEmail,
+} from "@saved-resources/shared";
 import { z } from "zod";
 import { parseTrustedProxyCidr, type ParsedCidr } from "./proxy-ip.js";
 
@@ -40,6 +46,14 @@ function isLoopbackOrigin(origin: string): boolean {
   }
 }
 
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 const apiConfigSchema = z
   .object({
     NODE_ENV: nodeEnvSchema.default("development"),
@@ -62,6 +76,11 @@ const apiConfigSchema = z
     AUTH_HASH_QUEUE_MAX: z.coerce.number().int().min(0).max(64).default(4),
     EMAIL_TRANSPORT: emailTransportSchema.optional(),
     EMAIL_OUTBOX_DIR: z.string().trim().min(1).max(260).optional(),
+    OWNER_ADMIN_ENABLED: booleanStringSchema.default(false),
+    OWNER_USER_ID: z.string().trim().min(1).max(128).optional(),
+    OWNER_EXPECTED_EMAIL: z.string().trim().max(254).optional(),
+    OWNER_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(10).max(86400).default(60),
+    OWNER_RATE_LIMIT_READ_MAX: z.coerce.number().int().min(1).max(1000).default(60),
     SESSION_EXPIRES_IN_SECONDS: z.coerce
       .number()
       .int()
@@ -190,6 +209,35 @@ const apiConfigSchema = z
       }
     }
 
+    if (data.OWNER_ADMIN_ENABLED) {
+      if (!data.OWNER_USER_ID || hasControlChars(data.OWNER_USER_ID)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["OWNER_USER_ID"],
+          message: "Required valid user ID when OWNER_ADMIN_ENABLED=true",
+        });
+      }
+      if (data.OWNER_EXPECTED_EMAIL) {
+        const normalized = normalizeEmail(data.OWNER_EXPECTED_EMAIL);
+        if (!normalized || !isValidEmailFormat(normalized)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["OWNER_EXPECTED_EMAIL"],
+            message: "Must be a valid email address when provided",
+          });
+        }
+      }
+    } else if (data.OWNER_EXPECTED_EMAIL) {
+      const normalized = normalizeEmail(data.OWNER_EXPECTED_EMAIL);
+      if (!normalized || !isValidEmailFormat(normalized)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["OWNER_EXPECTED_EMAIL"],
+          message: "Must be a valid email address when provided",
+        });
+      }
+    }
+
     if (data.AUTH_TRUST_PROXY && parsedTrustedProxyCidrs.length === 0) {
       ctx.addIssue({
         code: "custom",
@@ -299,6 +347,14 @@ const apiConfigSchema = z
       AUTH_HASH_QUEUE_MAX: data.AUTH_HASH_QUEUE_MAX,
       EMAIL_TRANSPORT: emailTransport,
       EMAIL_OUTBOX_DIR: data.EMAIL_OUTBOX_DIR,
+      OWNER_ADMIN_ENABLED: data.OWNER_ADMIN_ENABLED,
+      OWNER_USER_ID: data.OWNER_ADMIN_ENABLED ? data.OWNER_USER_ID : undefined,
+      OWNER_EXPECTED_EMAIL:
+        data.OWNER_ADMIN_ENABLED && data.OWNER_EXPECTED_EMAIL
+          ? normalizeEmail(data.OWNER_EXPECTED_EMAIL)
+          : undefined,
+      OWNER_RATE_LIMIT_WINDOW_SECONDS: data.OWNER_RATE_LIMIT_WINDOW_SECONDS,
+      OWNER_RATE_LIMIT_READ_MAX: data.OWNER_RATE_LIMIT_READ_MAX,
       SESSION_EXPIRES_IN_SECONDS: data.SESSION_EXPIRES_IN_SECONDS,
       SESSION_UPDATE_AGE_SECONDS: data.SESSION_UPDATE_AGE_SECONDS,
       SESSION_ABSOLUTE_MAX_SECONDS: data.SESSION_ABSOLUTE_MAX_SECONDS,
@@ -343,6 +399,11 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     AUTH_HASH_QUEUE_MAX: env.AUTH_HASH_QUEUE_MAX || undefined,
     EMAIL_TRANSPORT: env.EMAIL_TRANSPORT || undefined,
     EMAIL_OUTBOX_DIR: env.EMAIL_OUTBOX_DIR || undefined,
+    OWNER_ADMIN_ENABLED: env.OWNER_ADMIN_ENABLED || undefined,
+    OWNER_USER_ID: env.OWNER_USER_ID || undefined,
+    OWNER_EXPECTED_EMAIL: env.OWNER_EXPECTED_EMAIL || undefined,
+    OWNER_RATE_LIMIT_WINDOW_SECONDS: env.OWNER_RATE_LIMIT_WINDOW_SECONDS || undefined,
+    OWNER_RATE_LIMIT_READ_MAX: env.OWNER_RATE_LIMIT_READ_MAX || undefined,
     SESSION_EXPIRES_IN_SECONDS: env.SESSION_EXPIRES_IN_SECONDS || undefined,
     SESSION_UPDATE_AGE_SECONDS: env.SESSION_UPDATE_AGE_SECONDS || undefined,
     SESSION_ABSOLUTE_MAX_SECONDS: env.SESSION_ABSOLUTE_MAX_SECONDS || undefined,
