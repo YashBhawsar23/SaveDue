@@ -7,6 +7,9 @@ export const queryKeys = {
     [userId, "resources", "list", canonicalKey] as const,
   resourceDetail: (userId: string, resourceId: string) =>
     [userId, "resources", "detail", resourceId] as const,
+  relatedResourcesPrefix: (userId: string) => [userId, "resources", "related"] as const,
+  relatedResources: (userId: string, resourceId: string) =>
+    [userId, "resources", "related", resourceId] as const,
   categories: (userId: string) => [userId, "categories"] as const,
   tags: (userId: string) => [userId, "tags"] as const,
   reminders: (userId: string) => [userId, "reminders"] as const,

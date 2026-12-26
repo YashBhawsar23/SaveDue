@@ -136,6 +136,7 @@ describe("OpenAPI documentation", () => {
       "/api/resources/{resourceId}/enrichment",
       "/api/resources/{resourceId}/enrichment/suggestions",
       "/api/resources/{resourceId}/extraction",
+      "/api/resources/{resourceId}/related",
       "/api/resources/{resourceId}/reminder",
       "/api/resources/{resourceId}/reminder/cancel",
       "/api/resources/{resourceId}/reminder/complete",

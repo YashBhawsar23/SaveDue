@@ -118,3 +118,4 @@ export * from "./enrichments-repo.js";
 export * from "./reminders-repo.js";
 export * from "./notifications-repo.js";
 export * from "./dashboard-repo.js";
+export * from "./related-resources-repo.js";

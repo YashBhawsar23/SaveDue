@@ -34,6 +34,7 @@ import {
   type DashboardResponseDto,
 } from "../lib/dashboard-api.js";
 import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
+import { invalidateRelatedResources } from "../lib/related-invalidation.js";
 import { notificationsApi } from "../lib/notifications-api.js";
 import { queryKeys } from "../lib/query-keys.js";
 import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../lib/query-utils.js";
@@ -450,6 +451,9 @@ export function DashboardPage() {
     },
     onSuccess: async (updated, vars) => {
       if (!isCurrentSession(vars.capturedGen)) return;
+      if (vars.patch.status !== undefined) {
+        void invalidateRelatedResources(queryClient, userId);
+      }
       queryClient.setQueryData(queryKeys.resourceDetail(userId, updated.id), updated);
       setArchiveTarget(null);
       await Promise.all([
@@ -617,7 +621,13 @@ export function DashboardPage() {
         </div>
       </header>
 
-      <QuickSaveCard userId={userId} onSaved={() => invalidateDashboard(queryClient, userId)} />
+      <QuickSaveCard
+        userId={userId}
+        onSaved={() => {
+          void invalidateRelatedResources(queryClient, userId);
+          return invalidateDashboard(queryClient, userId);
+        }}
+      />
 
       {actionError ? (
         <Alert tone="error" title="Action could not be completed">

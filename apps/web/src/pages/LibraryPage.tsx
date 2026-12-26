@@ -30,6 +30,7 @@ import {
   useTagsInfinite,
 } from "../lib/data-hooks.js";
 import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
+import { invalidateRelatedResources } from "../lib/related-invalidation.js";
 import { queryKeys } from "../lib/query-keys.js";
 import {
   ApiRequestError,
@@ -188,6 +189,9 @@ export function LibraryPage() {
     },
     onSuccess: async (updated, vars) => {
       if (!isCurrentSession(vars.capturedGen)) return;
+      if (vars.patch.status !== undefined) {
+        void invalidateRelatedResources(queryClient, userId);
+      }
       queryClient.setQueryData(queryKeys.resourceDetail(userId, updated.id), updated);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
@@ -240,6 +244,7 @@ export function LibraryPage() {
       ),
     onSuccess: async (_data, vars) => {
       if (!isCurrentSession(vars.capturedGen)) return;
+      void invalidateRelatedResources(queryClient, userId);
       queryClient.removeQueries({ queryKey: queryKeys.resourceDetail(userId, vars.resourceId) });
       setSelectedIds((prev) => prev.filter((id) => id !== vars.resourceId));
       setDeleteTarget(null);
@@ -286,6 +291,7 @@ export function LibraryPage() {
       setBulkSnapshotItems([]);
       setBulkTagIds([]);
       setBulkCategoryId("");
+      void invalidateRelatedResources(queryClient, userId);
       setSelectedIds([]);
       if (vars.payload.action === "archive" || vars.payload.action === "restore") {
         // Fire-and-forget so unrelated notification/unread-count retries never block bulk actions.

@@ -1,3 +1,15 @@
+import {
+  RELATED_RESOURCES_MAX_LIMIT,
+  type RelatedMatchReason,
+  type RelatedResourceItem,
+  type RelatedResourcesResponse,
+} from "@saved-resources/shared/intelligence";
+import { countCodePoints, isUuid } from "@saved-resources/shared/organisation-validation";
+import {
+  RESOURCE_TITLE_MAX_LENGTH,
+  RESOURCE_URL_MAX_BYTES,
+  utf8ByteLength,
+} from "@saved-resources/shared/resource-url";
 import type { MePayload } from "../api.js";
 import type { DictionaryItem, DictionaryListPage } from "./organisation-api.js";
 import { isReminderRecord } from "./reminders-api.js";
@@ -184,3 +196,94 @@ export function isBulkResourceResponse(value: unknown): value is BulkResourceRes
     isNonNegativeInt(value.unchangedCount)
   );
 }
+
+const RELATED_MATCH_REASONS = new Set<string>([
+  "shared_tags",
+  "same_category",
+  "same_domain",
+  "shared_keywords",
+]);
+const ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+
+function isValidIsoTimestamp(value: unknown): value is string {
+  return (
+    typeof value === "string" && ISO_DATETIME_RE.test(value) && Number.isFinite(Date.parse(value))
+  );
+}
+
+function isValidBoundedUrl(value: unknown): value is string {
+  return (
+    typeof value === "string" && value.length > 0 && utf8ByteLength(value) <= RESOURCE_URL_MAX_BYTES
+  );
+}
+
+function isRelatedResourceItem(
+  value: unknown,
+  sourceResourceId: string,
+): value is RelatedResourceItem {
+  if (!isObject(value)) return false;
+  if (!isString(value.id) || !isUuid(value.id) || value.id === sourceResourceId) return false;
+  if (!isValidBoundedUrl(value.originalUrl) || !isValidBoundedUrl(value.normalisedUrl)) {
+    return false;
+  }
+  if (
+    value.title !== null &&
+    (!isString(value.title) ||
+      value.title.length > RESOURCE_TITLE_MAX_LENGTH * 2 ||
+      countCodePoints(value.title) > RESOURCE_TITLE_MAX_LENGTH)
+  ) {
+    return false;
+  }
+  if (value.categoryId !== null && (!isString(value.categoryId) || !isUuid(value.categoryId))) {
+    return false;
+  }
+  if (!Array.isArray(value.tagIds) || !value.tagIds.every((id) => isString(id) && isUuid(id))) {
+    return false;
+  }
+  if (typeof value.isFavourite !== "boolean") return false;
+  if (value.status !== "active" && value.status !== "archived") return false;
+  if (
+    value.progressStatus !== "unreviewed" &&
+    value.progressStatus !== "reviewed" &&
+    value.progressStatus !== "completed"
+  ) {
+    return false;
+  }
+  if (!isValidIsoTimestamp(value.updatedAt)) return false;
+  if (typeof value.score !== "number" || !Number.isFinite(value.score) || value.score <= 0) {
+    return false;
+  }
+  if (!isNonNegativeInt(value.sharedTagCount)) return false;
+  if (!Array.isArray(value.matchReasons) || value.matchReasons.length === 0) return false;
+  const seenReasons = new Set<string>();
+  for (const reason of value.matchReasons) {
+    if (!isString(reason) || !RELATED_MATCH_REASONS.has(reason) || seenReasons.has(reason)) {
+      return false;
+    }
+    seenReasons.add(reason);
+  }
+  return true;
+}
+
+/**
+ * Pure, Zod-free, browser-safe runtime guard for `GET /api/resources/:resourceId/related`.
+ * Rejects malformed envelopes, mismatched source IDs, unsupported match methods/reasons,
+ * non-finite or non-positive scores, oversized arrays, and Unicode-overflowing titles.
+ */
+export function isRelatedResourcesResponse(
+  value: unknown,
+  expectedSourceId?: string,
+): value is RelatedResourcesResponse {
+  if (!isObject(value)) return false;
+  if (!isString(value.sourceResourceId) || !isUuid(value.sourceResourceId)) return false;
+  if (expectedSourceId !== undefined && value.sourceResourceId !== expectedSourceId) {
+    return false;
+  }
+  if (value.method !== "deterministic_metadata_and_lexical") return false;
+  if (!Array.isArray(value.items) || value.items.length > RELATED_RESOURCES_MAX_LIMIT) {
+    return false;
+  }
+  return value.items.every((item) => isRelatedResourceItem(item, value.sourceResourceId as string));
+}
+
+export type { RelatedMatchReason };

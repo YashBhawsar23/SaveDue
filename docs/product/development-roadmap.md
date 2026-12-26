@@ -1,33 +1,34 @@
 # Development Roadmap
 
-> **Governance Rule:** This project follows a strict **stage-gated development lifecycle** and a mandatory **₹0 (\$0) per month** zero-cost infrastructure constraint (`NFR-COST-001`; see [`docs/architecture/free-tier-deployment-strategy.md`](../architecture/free-tier-deployment-strategy.md)). Stages 01 (`95c2ac6`), 02 (`2e70f24`, feature `d0707e6`), 03 (`2804644`, feature `907c302`), 04 (`88478c6`, with `5b4432b`), 05 (`50108da`, feature `0c180a7`, PR #5), 06 (`65cb8c0`, feature `79d9d78`, PR #6), and 07 (`9000965`, feature `3e7cdbe`, PR #7) are approved and merged into `main`. Stage 08 (including Stage 08-R and Stage 08-R2) is implemented and undergoing final independent review.
+> **Governance Rule:** This project follows a strict **stage-gated development lifecycle** and a mandatory **₹0 (\$0) per month** zero-cost infrastructure constraint (`NFR-COST-001`; see [`docs/architecture/free-tier-deployment-strategy.md`](../architecture/free-tier-deployment-strategy.md)). Stages 01 (`95c2ac6`), 02 (`2e70f24`, PR #1), 03 (`2804644`, PR #2), 04 (`88478c6`, PR #4), 05 (`50108da`, PR #5), 06 (`65cb8c0`, PR #6), 07 (`9000965`, PR #7), 08 (`bc0246a`, PR #8), 09 (`6540d51`, PR #9), 10 (`720b6f5`, PR #10), 11 (`6a1b538`, PR #11), 12 (`0f17b8b`, PR #12), 13 (`d8dc78e`, PR #13), and 13.1 (`d04bae7`, PR #14) are approved and merged into `main`. Stages 14 and 15 are **DEFERRED** by the project owner. Stage 16 (including Stage 16-R remediation) is implemented and pending independent review.
 >
 > **Permanent Stage-Gate Requirement (Stages 03–20):** Every subsequent stage must evaluate zero-cost / free-tier feasibility, avoid mandatory paid dependencies, prevent unapproved recurring costs or automatic overages, and keep runtime design compatible with resource-constrained free hosting (~512 MB RAM backend target) without weakening security or isolation.
 
 ## Stage Summary
 
-| Stage | Title                                                     | Status                                             |
-| ----- | --------------------------------------------------------- | -------------------------------------------------- |
-| 01    | Product Planning, Architecture and Engineering Foundation | **Approved (`95c2ac6`)**                           |
-| 02    | Backend Foundation and Database Infrastructure            | **Approved (`2e70f24`)**                           |
-| 03    | Authentication, Accounts and Data Isolation               | **Approved (`2804644`, feature `907c302`)**        |
-| 04    | Core Link and Resource Management                         | **Approved (`88478c6`)**                           |
-| 05    | Categories, Tags, Notes and Resource Organisation         | **Approved (`50108da`, feature `0c180a7`)**        |
-| 06    | Core Application UI and Design System                     | **Approved (`65cb8c0`, feature `79d9d78`)**        |
-| 07    | Search, Filters, Sorting and Pagination                   | **Approved (`9000965`, feature `3e7cdbe`)**        |
-| 08    | Durable Background Job Infrastructure                     | Implemented pending independent review             |
-| 09    | Secure Webpage Extraction                                 | Not started                                        |
-| 10    | AI Enrichment and Intelligent Categorisation              | Not started                                        |
-| 11    | Reminders and Resource Lifecycle                          | Not started                                        |
-| 12    | Notification and Email Delivery                           | Not started                                        |
-| 13    | Dashboard and Integrated User Experience                  | Implemented; Stage 13-R pending independent review |
-| 14    | Import, Export and Data Portability                       | Export in scope; bookmark imports deferred         |
-| 15    | Browser Extension                                         | Deferred (future release)                          |
-| 16    | Advanced Intelligence and Semantic Search                 | Not started                                        |
-| 17    | Privacy, Security and Abuse Prevention Audit              | Not started                                        |
-| 18    | Performance, Accessibility and Quality Audit              | Not started                                        |
-| 19    | Production Infrastructure, CI/CD and Observability        | Not started                                        |
-| 20    | Final Acceptance, Deployment and Launch                   | Not started                                        |
+| Stage | Title                                                     | Status                                                                                    |
+| ----- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| 01    | Product Planning, Architecture and Engineering Foundation | **Approved (`95c2ac6`)**                                                                  |
+| 02    | Backend Foundation and Database Infrastructure            | **Approved (`2e70f24`)**                                                                  |
+| 03    | Authentication, Accounts and Data Isolation               | **Approved (`2804644`, feature `907c302`)**                                               |
+| 04    | Core Link and Resource Management                         | **Approved (`88478c6`)**                                                                  |
+| 05    | Categories, Tags, Notes and Resource Organisation         | **Approved (`50108da`, feature `0c180a7`)**                                               |
+| 06    | Core Application UI and Design System                     | **Approved (`65cb8c0`, feature `79d9d78`)**                                               |
+| 07    | Search, Filters, Sorting and Pagination                   | **Approved (`9000965`, feature `3e7cdbe`)**                                               |
+| 08    | Durable Background Job Infrastructure                     | **Approved (`bc0246a`, PR #8)**                                                           |
+| 09    | Secure Webpage Extraction                                 | **Approved (`6540d51`, PR #9)**                                                           |
+| 10    | AI Enrichment and Intelligent Categorisation              | **Approved (`720b6f5`, PR #10)**                                                          |
+| 11    | Reminders and Resource Lifecycle                          | **Approved (`6a1b538`, PR #11)**                                                          |
+| 12    | Notification and Email Delivery                           | **Approved (`0f17b8b`, PR #12)**                                                          |
+| 13    | Dashboard and Integrated User Experience                  | **Approved (`d8dc78e`, PR #13)**                                                          |
+| 13.1  | Official Interactive Homepage                             | **Approved (`d04bae7`, PR #14)**                                                          |
+| 14    | Import, Export and Data Portability                       | **DEFERRED** (future release)                                                             |
+| 15    | Browser Extension                                         | **DEFERRED** (future release)                                                             |
+| 16    | Advanced Intelligence and Semantic Search                 | Local related-resources implemented (Stage 16-R pending review); semantic search deferred |
+| 17    | Privacy, Security and Abuse Prevention Audit              | Not started                                                                               |
+| 18    | Performance, Accessibility and Quality Audit              | Not started                                                                               |
+| 19    | Production Infrastructure, CI/CD and Observability        | Not started                                                                               |
+| 20    | Final Acceptance, Deployment and Launch                   | Not started                                                                               |
 
 ---
 
@@ -119,7 +120,7 @@
 - **Quality gates:** Idempotency, bounded retries, stale-lease reclamation, clean SIGTERM shutdown.
 - **Acceptance criteria:** Jobs survive worker crashes and execute reliably without duplicates.
 - **Exclusions:** Webpage extraction logic, AI API calls, email sending.
-- **Completion status:** Implemented and undergoing final independent review (Stage 08 + Stage 08-R + Stage 08-R2; see `docs/stages/stage-08/` and `docs/decisions/0019-postgresql-durable-job-queue.md`).
+- **Completion status:** Approved and merged into `main` (`bc0246a`, PR #8; see `docs/stages/stage-08/` and `docs/decisions/0019-postgresql-durable-job-queue.md`).
 
 ### Stage 09 — Secure Webpage Extraction
 
@@ -130,7 +131,7 @@
 - **Quality gates:** SSRF/DNS-rebinding/redirect/zip-bomb/oversized-body negative tests.
 - **Acceptance criteria:** Malicious or unreachable URLs fail safely without leaking internal network access or breaking saved resources.
 - **Exclusions:** Server-side headless browser automation, paywall/CAPTCHA bypassing, AI prompts.
-- **Completion status:** Not started.
+- **Completion status:** Approved and merged into `main` (`6540d51`, PR #9; see `docs/stages/stage-09/` and `docs/decisions/0020-stage-09-webpage-extraction-pipeline.md`).
 
 ### Stage 10 — AI Enrichment and Intelligent Categorisation
 
@@ -141,7 +142,7 @@
 - **Quality gates:** Schema rejection of invalid AI output, zero silent overwrites of user edits, private-note exclusion verified.
 - **Acceptance criteria:** App functions fully when AI is disabled; AI enrichments remain clearly distinguishable and editable.
 - **Exclusions:** Unconfirmed auto-reminders, semantic embeddings.
-- **Completion status:** Not started.
+- **Completion status:** Approved and merged into `main` (`720b6f5`, PR #10; see `docs/stages/stage-10/`).
 
 ### Stage 11 — Reminders and Resource Lifecycle
 
@@ -152,7 +153,7 @@
 - **Quality gates:** Timezone conversion accuracy across DST transitions, cancellation consistency on delete.
 - **Acceptance criteria:** Reminders behave accurately across timezones and lifecycle transitions.
 - **Exclusions:** External email delivery (Stage 12).
-- **Completion status:** Not started.
+- **Completion status:** Approved and merged into `main` (`6a1b538`, PR #11; see `docs/stages/stage-11/` and `docs/decisions/0021-reminders-and-resource-lifecycle.md`).
 
 ### Stage 12 — Notification and Email Delivery
 
@@ -163,7 +164,7 @@
 - **Quality gates:** Zero duplicate sends under concurrent worker claims, preference enforcement verified.
 - **Acceptance criteria:** Users receive timely, deduplicated notifications matching their preferences.
 - **Exclusions:** Push notifications or SMS unless separately approved.
-- **Completion status:** Not started.
+- **Completion status:** Approved and merged into `main` (`0f17b8b`, PR #12; see `docs/stages/stage-12/` and `docs/decisions/0022-notifications-and-email-delivery.md`).
 
 ### Stage 13 — Dashboard and Integrated User Experience
 
@@ -174,7 +175,11 @@
 - **Quality gates:** E2E pass across desktop and mobile, query count/latency checks.
 - **Acceptance criteria:** Smooth end-to-end experience from capture to enrichment to reminder completion.
 - **Exclusions:** Billing, extension, semantic search.
-- **Completion status:** Implemented; Stage 13-R remediation pending independent review (see `docs/stages/stage-13/` and `docs/decisions/0023-dashboard-aggregation-and-routing.md`).
+- **Completion status:** Approved and merged into `main` (`d8dc78e`, PR #13; see `docs/stages/stage-13/` and `docs/decisions/0023-dashboard-aggregation-and-routing.md`).
+
+### Stage 13.1 — Official Interactive Homepage
+
+- **Completion status:** Approved and merged into `main` (`d04bae7`, PR #14; see `docs/stages/stage-13-1/`).
 
 ### Stage 14 — Import, Export and Data Portability
 
@@ -185,7 +190,7 @@
 - **Quality gates:** Oversized/malformed file rejection, CSV formula neutralisation, user isolation.
 - **Acceptance criteria:** Reliable round-trip account-data export (and safe import once un-deferred) without data corruption.
 - **Exclusions:** Third-party SaaS live sync integrations.
-- **Completion status:** Not started (export & account-data export retained in future release scope; bookmark imports deferred).
+- **Completion status:** **Deferred** (retained in roadmap for future release; explicitly deferred by project owner during Stage 16 planning).
 
 ### Stage 15 — Browser Extension
 
@@ -207,7 +212,7 @@
 - **Quality gates:** Cost/latency benchmarks, strict user-scoped vector queries, privacy opt-out.
 - **Acceptance criteria:** Measurable retrieval improvement without degrading privacy or isolation.
 - **Exclusions:** Billing checkout or payment processing.
-- **Completion status:** Not started.
+- **Completion status:** Evaluated and implemented targeted zero-cost intelligence (deterministic related-resource discovery + reproducible retrieval evaluation; `pgvector`/semantic embeddings explicitly deferred pending compliant ₹0, non-training, commercially permitted provider; see `docs/stages/stage-16/` and `docs/decisions/0024-deterministic-related-resources-and-deferred-embeddings.md`).
 
 ### Stage 17 — Privacy, Security and Abuse Prevention Audit
 

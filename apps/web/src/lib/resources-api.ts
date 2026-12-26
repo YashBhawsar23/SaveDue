@@ -1,3 +1,4 @@
+import type { RelatedResourcesResponse } from "@saved-resources/shared/intelligence";
 import { SESSION_CONTEXT_MISMATCH_CODE } from "@saved-resources/shared/constants";
 import {
   DEFAULT_RESOURCE_SORT,
@@ -5,7 +6,12 @@ import {
 } from "@saved-resources/shared/search-validation";
 import { validateAndNormalizeResourceUrl } from "@saved-resources/shared/resource-url";
 import { requestJson, type ApiResult, type CapturedAuthContext } from "../api.js";
-import { isBulkResourceResponse, isResourceDetail, isResourceListPage } from "./response-guards.js";
+import {
+  isBulkResourceResponse,
+  isRelatedResourcesResponse,
+  isResourceDetail,
+  isResourceListPage,
+} from "./response-guards.js";
 
 import type { ReminderRecordDto, ReminderSchedulePayload } from "./reminders-api.js";
 
@@ -311,6 +317,23 @@ export const resourcesApi = {
         validate: isResourceDetail,
         ...contextOpts(authContext),
         body: JSON.stringify(input),
+      },
+    );
+  },
+  getRelatedResources(
+    resourceId: string,
+    limit = 5,
+    signal?: AbortSignal,
+    authContext?: CapturedAuthContext | null,
+  ) {
+    const safeLimit = Math.max(1, Math.min(10, Math.trunc(limit)));
+    return requestJson<RelatedResourcesResponse>(
+      `/api/resources/${encodeURIComponent(resourceId)}/related?limit=${safeLimit}`,
+      {
+        method: "GET",
+        validate: (value) => isRelatedResourcesResponse(value, resourceId),
+        ...contextOpts(authContext),
+        ...(signal ? { signal } : {}),
       },
     );
   },

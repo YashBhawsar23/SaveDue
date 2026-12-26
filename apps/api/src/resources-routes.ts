@@ -12,6 +12,7 @@ import {
   deleteResource,
   getOrCreateUserPreferences,
   getResourceById,
+  listRelatedResources,
   listResources,
   requestManualExtraction,
   updateResource,
@@ -24,6 +25,8 @@ import {
   evaluateExtractionUrlEligibility,
   EXTRACTION_LIMITS,
   listResourcesQuerySchema,
+  relatedResourcesQuerySchema,
+  relatedResourcesResponseSchema,
   localDateExclusiveEndToUtc,
   localDateMidnightToUtc,
   normalizeSearchQuery,
@@ -540,6 +543,52 @@ export function registerResourceRoutes(
         });
       }
       return reply.status(200).send(toResourceResponse(record));
+    },
+  );
+
+  typed.get(
+    "/api/resources/:resourceId/related",
+    {
+      preHandler: [requireVerifiedAuth],
+      schema: {
+        tags: ["Resources"],
+        summary: "Retrieve deterministic related saved resources owned by the current user",
+        description:
+          "Scores active, non-source resources owned by the authenticated user using shared tags, category, site domain, and public keyword overlap (private notes and external AI are excluded).",
+        params: resourceIdParamsSchema,
+        querystring: relatedResourcesQuerySchema,
+        response: {
+          200: relatedResourcesResponseSchema,
+          400: errorResponseSchema,
+          401: errorResponseSchema,
+          403: errorResponseSchema,
+          404: errorResponseSchema,
+          429: errorResponseSchema,
+          500: errorResponseSchema,
+          503: errorResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const ctx = request.authContext!;
+      if (!(await enforceRateLimit(request, reply, "res:read", ctx.userId, readRateRule))) {
+        return;
+      }
+
+      const result = await listRelatedResources(
+        databasePool!,
+        ctx.userId,
+        request.params.resourceId,
+        request.query.limit,
+      );
+      if (!result) {
+        return reply.status(404).send({
+          error: { code: "NOT_FOUND", message: "Resource not found" },
+          requestId: request.id,
+        });
+      }
+      return reply.status(200).send(result);
     },
   );
 
