@@ -19,6 +19,7 @@ import {
   ProfileSettingsPage,
   SessionsPage,
 } from "./pages/AccountPages.js";
+import { DashboardPage } from "./pages/DashboardPage.js";
 import { CategoriesPage, TagsPage } from "./pages/DictionaryPages.js";
 import { EditResourcePage } from "./pages/EditResourcePage.js";
 import { LibraryPage } from "./pages/LibraryPage.js";
@@ -114,6 +115,7 @@ function getPageTitle(pathname: string): string {
     return `Verify email · ${APP_DISPLAY_NAME}`;
   }
   if (pathname === "/account-deleted") return `Account deleted · ${APP_DISPLAY_NAME}`;
+  if (pathname === "/app/dashboard") return `Dashboard · ${APP_DISPLAY_NAME}`;
   if (pathname === "/app") return `Library · ${APP_DISPLAY_NAME}`;
   if (pathname === "/app/reminders") return `Reminders · ${APP_DISPLAY_NAME}`;
   if (pathname === "/app/notifications") return `Notifications · ${APP_DISPLAY_NAME}`;
@@ -188,6 +190,12 @@ function AppRoutes() {
         <Layout>
           <AccountDeletedPage />
         </Layout>
+      );
+    case "/app/dashboard":
+      return (
+        <ProtectedWorkspace>
+          <DashboardPage />
+        </ProtectedWorkspace>
       );
     case "/app":
       return (
@@ -292,10 +300,10 @@ function AppRoutes() {
         description="The page you requested does not exist."
         action={
           <Link
-            to={status === "authenticated" ? "/app" : "/"}
+            to={status === "authenticated" ? "/app/dashboard" : "/"}
             className={buttonClassName({ variant: "primary" })}
           >
-            {status === "authenticated" ? "Go to Library" : "Return home"}
+            {status === "authenticated" ? "Go to Dashboard" : "Return home"}
           </Link>
         }
       />

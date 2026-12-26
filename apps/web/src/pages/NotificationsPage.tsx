@@ -14,6 +14,7 @@ import {
   type NotificationListResponse,
   type NotificationView,
 } from "../lib/notifications-api.js";
+import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
 import { queryKeys } from "../lib/query-keys.js";
 import { unwrapApiResult, useAuthExpiryRedirect } from "../lib/query-utils.js";
 import { formatTimestamp } from "../lib/resources-api.js";
@@ -60,7 +61,10 @@ export function NotificationsPage() {
         unreadCount: res.unreadCount,
         serverTime: new Date().toISOString(),
       });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.notifications(userId) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.notifications(userId) }),
+        invalidateDashboard(queryClient, userId),
+      ]);
     },
     onError: (err, vars) => {
       if (!isCurrentSession(vars.capturedGen)) return;
@@ -82,7 +86,10 @@ export function NotificationsPage() {
         unreadCount: res.unreadCount,
         serverTime: new Date().toISOString(),
       });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.notifications(userId) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.notifications(userId) }),
+        invalidateDashboard(queryClient, userId),
+      ]);
       toast.push(
         res.updatedCount === 0
           ? "No unread notifications to clear."

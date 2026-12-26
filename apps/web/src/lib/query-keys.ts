@@ -1,4 +1,5 @@
 export const queryKeys = {
+  dashboard: (userId: string) => [userId, "dashboard"] as const,
   resources: (userId: string) => [userId, "resources"] as const,
   /** Common prefix covering all search/filter/sort list variants for invalidation. */
   resourceList: (userId: string) => [userId, "resources", "list"] as const,

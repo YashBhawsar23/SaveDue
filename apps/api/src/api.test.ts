@@ -120,6 +120,7 @@ describe("OpenAPI documentation", () => {
       "/api/ai/preferences",
       "/api/categories",
       "/api/categories/{categoryId}",
+      "/api/dashboard",
       "/api/me",
       "/api/notifications",
       "/api/notifications/preferences",

@@ -29,6 +29,7 @@ import {
   useResourcesInfinite,
   useTagsInfinite,
 } from "../lib/data-hooks.js";
+import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
 import { queryKeys } from "../lib/query-keys.js";
 import {
   ApiRequestError,
@@ -188,7 +189,16 @@ export function LibraryPage() {
     onSuccess: async (updated, vars) => {
       if (!isCurrentSession(vars.capturedGen)) return;
       queryClient.setQueryData(queryKeys.resourceDetail(userId, updated.id), updated);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
+        invalidateDashboard(queryClient, userId),
+        ...(vars.patch.status !== undefined
+          ? [
+              queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) }),
+              queryClient.invalidateQueries({ queryKey: queryKeys.notifications(userId) }),
+            ]
+          : []),
+      ]);
       if (!isCurrentSession(vars.capturedGen)) return;
       if (vars.patch.isFavourite !== undefined) {
         toast.push(
@@ -233,7 +243,12 @@ export function LibraryPage() {
       queryClient.removeQueries({ queryKey: queryKeys.resourceDetail(userId, vars.resourceId) });
       setSelectedIds((prev) => prev.filter((id) => id !== vars.resourceId));
       setDeleteTarget(null);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.notifications(userId) }),
+        invalidateDashboard(queryClient, userId),
+      ]);
       if (!isCurrentSession(vars.capturedGen)) return;
       toast.push("Link deleted.", "success");
     },
@@ -272,7 +287,20 @@ export function LibraryPage() {
       setBulkTagIds([]);
       setBulkCategoryId("");
       setSelectedIds([]);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.resources(userId) });
+      if (vars.payload.action === "archive" || vars.payload.action === "restore") {
+        // Fire-and-forget so unrelated notification/unread-count retries never block bulk actions.
+        void queryClient.invalidateQueries({ queryKey: queryKeys.notifications(userId) });
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.resources(userId) }),
+        invalidateDashboard(queryClient, userId),
+        ...(vars.payload.action === "archive" || vars.payload.action === "delete"
+          ? [queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) })]
+          : []),
+        ...(vars.payload.action === "delete"
+          ? [queryClient.invalidateQueries({ queryKey: queryKeys.notifications(userId) })]
+          : []),
+      ]);
       if (!isCurrentSession(vars.capturedGen)) return;
       const labelMap: Record<BulkResourceRequest["action"], string> = {
         "set-category": "Updated category",

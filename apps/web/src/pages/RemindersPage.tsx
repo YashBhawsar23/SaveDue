@@ -18,6 +18,7 @@ import { ConfirmDialog, Modal } from "../components/ui/Modal.js";
 import { ResourceListSkeleton } from "../components/ui/Skeleton.js";
 import { useToast } from "../components/ui/toast-hooks.js";
 import { describeQueryError } from "../lib/data-hooks.js";
+import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
 import { queryKeys } from "../lib/query-keys.js";
 import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../lib/query-utils.js";
 import {
@@ -76,6 +77,7 @@ export function RemindersPage() {
       queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) }),
       queryClient.invalidateQueries({ queryKey: queryKeys.resourceDetail(userId, resourceId) }),
       queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
+      invalidateDashboard(queryClient, userId),
     ]);
   };
 

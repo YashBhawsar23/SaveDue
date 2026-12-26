@@ -8,6 +8,7 @@ import {
   type ReviewSuggestionPayload,
 } from "../../lib/enrichment-api.js";
 import { describeQueryError } from "../../lib/data-hooks.js";
+import { invalidateDashboard } from "../../lib/dashboard-invalidation.js";
 import { queryKeys } from "../../lib/query-keys.js";
 import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../../lib/query-utils.js";
 import { remindersApi } from "../../lib/reminders-api.js";
@@ -219,6 +220,7 @@ export function EnrichmentPanel({
         queryClient.invalidateQueries({ queryKey: queryKeys.resourceDetail(userId, resourceId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) }),
+        invalidateDashboard(queryClient, userId),
       ]);
       if (!isCurrentSession(vars.snapshot.sessionGeneration)) return;
       toast.push("Reminder scheduled from confirmed deadline.", "success");
@@ -306,6 +308,7 @@ export function EnrichmentPanel({
       if (!isCurrentSession(vars.capturedGen)) return;
       setPollState({ key: pollKey, count: 0, timedOut: false });
       queryClient.setQueryData(["resource-enrichment", userId, resourceId], updated);
+      void invalidateDashboard(queryClient, userId);
       toast.push("AI enrichment queued.", "success");
     },
     onError: async (err, vars) => {
@@ -344,6 +347,7 @@ export function EnrichmentPanel({
         await queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) });
         await queryClient.invalidateQueries({ queryKey: ["categories", userId] });
         await queryClient.invalidateQueries({ queryKey: ["tags", userId] });
+        await invalidateDashboard(queryClient, userId);
         toast.push("Suggestion applied to your link.", "success");
       }
     },

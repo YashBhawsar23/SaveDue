@@ -32,6 +32,7 @@ import {
   unwrapVoidResult,
   useAuthExpiryRedirect,
 } from "../lib/query-utils.js";
+import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
 import { queryKeys } from "../lib/query-keys.js";
 import {
   formatTimestamp,
@@ -179,7 +180,12 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
       if (!isCurrentSession(vars.capturedGen)) return;
       setPollState({ key: pollKey, count: 0, timedOut: false });
       queryClient.setQueryData(queryKeys.resourceDetail(userId, updated.id), updated);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.notifications(userId) }),
+        invalidateDashboard(queryClient, userId),
+      ]);
       if (!isCurrentSession(vars.capturedGen)) return;
       toast.push("Webpage extraction queued.", "success");
     },
@@ -223,6 +229,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) }),
+        invalidateDashboard(queryClient, userId),
       ]);
       if (!isCurrentSession(vars.capturedGen)) return;
       if (vars.patch.isFavourite !== undefined) {
@@ -263,7 +270,12 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
     onSuccess: async (_data, capturedGen) => {
       if (!isCurrentSession(capturedGen)) return;
       queryClient.removeQueries({ queryKey: queryKeys.resourceDetail(userId, resourceId) });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.notifications(userId) }),
+        invalidateDashboard(queryClient, userId),
+      ]);
       if (!isCurrentSession(capturedGen)) return;
       toast.push("Link deleted.", "success");
       navigate("/app", { replace: true });

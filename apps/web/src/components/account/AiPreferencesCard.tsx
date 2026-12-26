@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useAuth } from "../../auth-hooks.js";
+import { invalidateDashboard } from "../../lib/dashboard-invalidation.js";
 import { enrichmentApi } from "../../lib/enrichment-api.js";
 import { describeQueryError } from "../../lib/data-hooks.js";
 import { unwrapApiResult, useAuthExpiryRedirect } from "../../lib/query-utils.js";
@@ -45,6 +46,7 @@ export function AiPreferencesCard() {
       if (!isCurrentSession(vars.capturedGen)) return;
       queryClient.setQueryData(["ai-preferences", userId], updated);
       void queryClient.invalidateQueries({ queryKey: ["resource-enrichment", userId] });
+      void invalidateDashboard(queryClient, userId);
       if (updated.aiEnrichmentEnabled) {
         setNotice("Optional AI enrichment enabled for your account.");
       } else {

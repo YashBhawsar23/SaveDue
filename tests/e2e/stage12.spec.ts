@@ -121,7 +121,7 @@ async function registerVerifyAndSignIn(page: Page, name: string, email: string) 
   await page.getByLabel(/Email address/).fill(email);
   await page.getByLabel(/^Password/).fill(TEST_PASS);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 }
 
 test.describe("Stage 12 — Notification centre, preferences & isolation E2E + axe", () => {
@@ -270,7 +270,7 @@ test.describe("Stage 12 — Notification centre, preferences & isolation E2E + a
     await page.goto(`${APP_URL}/app/notifications`);
     await expect(page.getByRole("heading", { level: 1, name: "Notifications" })).toBeVisible();
     await expect(page.getByText("S12 Notification Article")).toBeVisible();
-    await expect(page.getByRole("link", { name: "Notifications (1 unread)" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Notifications 1 unread" })).toBeVisible();
     await expectNoSeriousAxeViolations(page, "notifications-desktop");
 
     await page.getByRole("button", { name: "Mark read" }).first().click();

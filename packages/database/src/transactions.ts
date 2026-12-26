@@ -7,8 +7,31 @@ export interface TransactionClient {
   ): Promise<QueryResult<R>>;
 }
 
+export type TransactionIsolationLevel = "READ COMMITTED" | "REPEATABLE READ" | "SERIALIZABLE";
+
 export interface WithTransactionOptions {
   onRollbackError?: (error: unknown) => void;
+  /** Optional PostgreSQL transaction isolation level (allow-listed). */
+  isolationLevel?: TransactionIsolationLevel;
+  /** Optional PostgreSQL READ ONLY transaction mode. */
+  readOnly?: boolean;
+}
+
+function buildBeginSql(options: WithTransactionOptions): string {
+  const parts = ["BEGIN"];
+  if (options.isolationLevel === "READ COMMITTED") {
+    parts.push("ISOLATION LEVEL READ COMMITTED");
+  } else if (options.isolationLevel === "REPEATABLE READ") {
+    parts.push("ISOLATION LEVEL REPEATABLE READ");
+  } else if (options.isolationLevel === "SERIALIZABLE") {
+    parts.push("ISOLATION LEVEL SERIALIZABLE");
+  } else if (options.isolationLevel !== undefined) {
+    throw new Error("Unsupported transaction isolation level.");
+  }
+  if (options.readOnly === true) {
+    parts.push("READ ONLY");
+  }
+  return parts.join(" ");
 }
 
 /**
@@ -51,7 +74,7 @@ export async function withTransaction<T>(
 
   try {
     try {
-      await client.query("BEGIN");
+      await client.query(buildBeginSql(options));
       transactionStarted = true;
     } catch (beginError) {
       destroyClient = true;

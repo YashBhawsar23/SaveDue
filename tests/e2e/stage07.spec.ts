@@ -156,6 +156,8 @@ async function registerVerifyAndSignIn(page: Page, name: string, email: string, 
   await page.getByLabel(/Email address/).fill(email);
   await page.getByLabel(/^Password/).fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+  await page.getByRole("link", { name: "Library", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
 }
 
@@ -434,8 +436,8 @@ test("Stage 07 end-to-end search, filters, sorting, URL state, isolation, mobile
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
 
   await registerVerifyAndSignIn(page, "Bob Search", emailB, PASS_B);
-  // Real browser Back/history check: navigate back across Bob's sign-in history to Alice's old `/app?q=NeedleInAliceNote`
-  await page.evaluate(() => window.history.go(-4));
+  // Real browser Back/history check: navigate back across Bob's sign-in history (incl. Dashboard -> Library) to Alice's old `/app?q=NeedleInAliceNote`
+  await page.evaluate(() => window.history.go(-5));
   // Wait for any client history-scope guard redirect: Alice's query must NOT remain in Bob's Library
   await expect(page).not.toHaveURL(/NeedleInAliceNote/);
   await page.getByRole("link", { name: "Library", exact: true }).click();

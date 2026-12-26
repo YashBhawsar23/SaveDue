@@ -1,3 +1,4 @@
+import { registerDashboardRoutes } from "./dashboard-routes.js";
 import { registerOrganisationRoutes } from "./organisation-routes.js";
 import { registerEnrichmentRoutes } from "./enrichment-routes.js";
 import { registerNotificationRoutes } from "./notifications-routes.js";
@@ -170,6 +171,7 @@ export function registerResourceRoutes(
   registerEnrichmentRoutes(app, options);
   registerReminderRoutes(app, options);
   registerNotificationRoutes(app, options);
+  registerDashboardRoutes(app, options);
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   const readRateRule = {

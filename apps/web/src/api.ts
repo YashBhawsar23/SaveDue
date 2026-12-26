@@ -77,6 +77,7 @@ const PROTECTED_API_PREFIXES = [
   "/api/me",
   "/api/sessions",
   "/api/account",
+  "/api/dashboard",
   "/api/ai",
   "/api/reminders",
   "/api/notifications",
