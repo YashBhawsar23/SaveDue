@@ -215,9 +215,11 @@ describe("FIX-05 & FIX-R2-03 administrative bootstrap target & identity verifica
           MIGRATOR_DB_PASSWORD: "pw1_unique_value",
           APP_DB_PASSWORD: "pw2_unique_value",
           WORKER_DB_PASSWORD: "pw5_unique_value",
+          OWNER_DB_PASSWORD: "pw7_unique_value",
           TEST_MIGRATOR_DB_PASSWORD: "pw3_unique_value",
           TEST_APP_DB_PASSWORD: "pw4_unique_value",
           TEST_WORKER_DB_PASSWORD: "pw6_unique_value",
+          TEST_OWNER_DB_PASSWORD: "pw8_unique_value",
         },
         expectedDataDir: dataDir,
         createClient: () => fakeClient,
@@ -721,7 +723,7 @@ describe("FIX-S17R3-02 disposable migration history verification safety", () => 
       },
       runMigrationsDownFn: async (opts: Record<string, unknown>) => {
         downCallsOk.push(opts);
-        if (downCallsOk.length === 1 || downCallsOk.length === 3) {
+        if (downCallsOk.length === 2 || downCallsOk.length === 5) {
           throw new Error("Migration 0016 is forward-only and cannot be rolled back.");
         }
         return [];
@@ -729,9 +731,19 @@ describe("FIX-S17R3-02 disposable migration history verification safety", () => 
       getMigrationStatusFn: async (opts: Record<string, unknown>) => {
         statusCallsOk.push(opts);
         statusStep += 1;
-        const counts = [16, 14, 5, 16];
-        const n = counts[statusStep - 1] ?? 16;
-        return { applied: Array.from({ length: n }, (_, i) => `m${i + 1}`), pending: [] };
+        const statusMocks: Array<{ applied: number; pending: number }> = [
+          { applied: 17, pending: 0 },
+          { applied: 16, pending: 1 },
+          { applied: 17, pending: 0 },
+          { applied: 14, pending: 0 },
+          { applied: 5, pending: 0 },
+          { applied: 17, pending: 0 },
+        ];
+        const m = statusMocks[statusStep - 1] ?? { applied: 17, pending: 0 };
+        return {
+          applied: Array.from({ length: m.applied }, (_, i) => `m${i + 1}`),
+          pending: Array.from({ length: m.pending }, (_, i) => `p${i + 1}`),
+        };
       },
       logger: () => {},
       errorLogger: () => {},
@@ -747,10 +759,12 @@ describe("FIX-S17R3-02 disposable migration history verification safety", () => 
     }
     expect(upCallsOk[0]!.dbClient).toBe(freshClient);
     expect(downCallsOk[0]!.dbClient).toBe(freshClient);
+    expect(downCallsOk[1]!.dbClient).toBe(freshClient);
     expect(statusCallsOk[0]!.dbClient).toBe(freshClient);
-    expect(upCallsOk[1]!.dbClient).toBe(histClient);
-    expect(downCallsOk[1]!.dbClient).toBe(histClient);
+    expect(upCallsOk[2]!.dbClient).toBe(histClient);
     expect(downCallsOk[2]!.dbClient).toBe(histClient);
+    expect(downCallsOk[3]!.dbClient).toBe(histClient);
+    expect(downCallsOk[4]!.dbClient).toBe(histClient);
   });
 
   let capturedQuotaRows: Array<{ bucket_key: string; sent_count: number }> = [];
@@ -901,15 +915,32 @@ describe("FIX-S17R3-02 disposable migration history verification safety", () => 
           };
         },
         runMigrationsUpFn: async () => [],
-        runMigrationsDownFn: async (_opts: unknown, count?: number) => {
-          if (count === 1) throw new Error("forward-only");
-          return [];
-        },
+        runMigrationsDownFn: (() => {
+          let downCount = 0;
+          return async (_opts: unknown, count?: number) => {
+            downCount += 1;
+            if (count === 1 && (downCount === 2 || downCount === 5)) {
+              throw new Error("forward-only");
+            }
+            return [];
+          };
+        })(),
         getMigrationStatusFn: (() => {
           let i = 0;
+          const statusMocks: Array<{ applied: number; pending: number }> = [
+            { applied: 17, pending: 0 },
+            { applied: 16, pending: 1 },
+            { applied: 17, pending: 0 },
+            { applied: 14, pending: 0 },
+            { applied: 5, pending: 0 },
+            { applied: 17, pending: 0 },
+          ];
           return async () => {
-            const n = [16, 14, 5, 16][i++] ?? 16;
-            return { applied: Array.from({ length: n }, (_, k) => `m${k + 1}`), pending: [] };
+            const m = statusMocks[i++] ?? { applied: 17, pending: 0 };
+            return {
+              applied: Array.from({ length: m.applied }, (_, k) => `m${k + 1}`),
+              pending: Array.from({ length: m.pending }, (_, k) => `p${k + 1}`),
+            };
           };
         })(),
         logger: () => {},

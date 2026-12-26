@@ -68,9 +68,11 @@ jobs:
           MIGRATOR_DB_PASSWORD: ci_ephemeral_dev_migrator_password
           APP_DB_PASSWORD: ci_ephemeral_dev_app_password
           WORKER_DB_PASSWORD: ci_ephemeral_dev_worker_password
+          OWNER_DB_PASSWORD: ci_ephemeral_dev_owner_password
           TEST_MIGRATOR_DB_PASSWORD: ci_ephemeral_test_migrator_password
           TEST_APP_DB_PASSWORD: ci_ephemeral_test_app_password
           TEST_WORKER_DB_PASSWORD: ci_ephemeral_test_worker_password
+          TEST_OWNER_DB_PASSWORD: ci_ephemeral_test_owner_password
         run: npm run db:bootstrap-roles
 
       - name: Run dev migrations and verify status
@@ -85,6 +87,7 @@ jobs:
           DATABASE_TEST_URL: postgresql://saved_resources_test_app:ci_ephemeral_test_app_password@127.0.0.1:5432/saved_resources_test
           DATABASE_TEST_MIGRATION_URL: postgresql://saved_resources_test_migrator:ci_ephemeral_test_migrator_password@127.0.0.1:5432/saved_resources_test
           DATABASE_TEST_WORKER_URL: postgresql://saved_resources_test_worker:ci_ephemeral_test_worker_password@127.0.0.1:5432/saved_resources_test
+          DATABASE_TEST_OWNER_URL: postgresql://saved_resources_test_owner:ci_ephemeral_test_owner_password@127.0.0.1:5432/saved_resources_test
           EMAIL_TRANSPORT: memory
         run: |
           export BETTER_AUTH_SECRET="$(node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))")"
@@ -110,6 +113,7 @@ jobs:
           DATABASE_TEST_URL: postgresql://saved_resources_test_app:ci_ephemeral_test_app_password@127.0.0.1:5432/saved_resources_test
           DATABASE_TEST_MIGRATION_URL: postgresql://saved_resources_test_migrator:ci_ephemeral_test_migrator_password@127.0.0.1:5432/saved_resources_test
           DATABASE_TEST_WORKER_URL: postgresql://saved_resources_test_worker:ci_ephemeral_test_worker_password@127.0.0.1:5432/saved_resources_test
+          DATABASE_TEST_OWNER_URL: postgresql://saved_resources_test_owner:ci_ephemeral_test_owner_password@127.0.0.1:5432/saved_resources_test
         run: |
           export BETTER_AUTH_SECRET="$(node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))")"
           npx playwright test

@@ -13,6 +13,7 @@ import {
   type AuthStatus,
   type SignOutOutcome,
 } from "./auth-hooks.js";
+import { setOwnerCapabilityActive } from "./lib/owner-api.js";
 
 const AUTH_CHANNEL_NAME = "savedue-auth-events";
 const REVALIDATE_MIN_INTERVAL_MS = 5_000;
@@ -155,6 +156,7 @@ export function AuthProvider({
     (nextError: string | null) => {
       clearExpiryTimer();
       clearRetryCooldown();
+      setOwnerCapabilityActive(false);
       const hadAccount = accountRef.current !== null;
       accountRef.current = null;
       setAccountState(null);
@@ -252,6 +254,7 @@ export function AuthProvider({
       signOutUnconfirmedRef.current = false;
       lastUnconfirmedSignOutContextRef.current = null;
       clearRetryCooldown();
+      setOwnerCapabilityActive(payload.isOwner === true);
       setAccountState(payload);
       setStatus("authenticated");
       setError(null);
@@ -291,6 +294,15 @@ export function AuthProvider({
       // Never retain protected data past the active session's known expiry boundary.
       if (enforceCurrentExpiry()) {
         return;
+      }
+
+      // Fail closed on owner capability whenever server-confirmed status is temporarily unavailable,
+      // without demoting the user's ordinary verified session.
+      setOwnerCapabilityActive(false);
+      if (current.isOwner === true) {
+        const downgraded: MePayload = { ...current, isOwner: false };
+        accountRef.current = downgraded;
+        setAccountState(downgraded);
       }
 
       // Active verified session is NOT demoted to expired on transient 429, 503,
@@ -425,6 +437,7 @@ export function AuthProvider({
       epochRef.current += 1;
       clearExpiryTimer();
       clearRetryCooldown();
+      setOwnerCapabilityActive(false);
       accountRef.current = null;
       setAccountState(null);
       setStatus("unauthenticated");
@@ -452,6 +465,7 @@ export function AuthProvider({
     epochRef.current += 1;
     clearExpiryTimer();
     clearRetryCooldown();
+    setOwnerCapabilityActive(false);
     accountRef.current = null;
     setAccountState(null);
     setStatus("unauthenticated");
@@ -568,6 +582,7 @@ export function AuthProvider({
       epochRef.current += 1;
       clearExpiryTimer();
       clearRetryCooldown();
+      setOwnerCapabilityActive(false);
       accountRef.current = null;
       setAccountState(null);
       setStatus("unauthenticated");

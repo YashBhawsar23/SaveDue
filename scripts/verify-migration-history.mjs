@@ -99,7 +99,7 @@ export async function runMigrationHistoryVerification({
     new pg.Client({
       connectionString,
       connectionTimeoutMillis: 5000,
-      query_timeout: 15000,
+      query_timeout: 45000,
     }),
   realpathFn = fs.realpathSync,
   platform = process.platform,
@@ -181,10 +181,18 @@ export async function runMigrationHistoryVerification({
 
     await runMigrationsUpFn({ dbClient: freshClient, migrationsDir });
     const freshStatus = await getMigrationStatusFn({ dbClient: freshClient, migrationsDir });
-    if (freshStatus.applied.length !== 16 || freshStatus.pending.length !== 0) {
+    if (freshStatus.applied.length !== 17 || freshStatus.pending.length !== 0) {
       throw new Error(`Unexpected fresh migration status: ${JSON.stringify(freshStatus)}`);
     }
-    logger("[verify-migrations] Fresh 0001-0016 applied: 16, pending: 0");
+    logger("[verify-migrations] Fresh 0001-0017 applied: 17, pending: 0");
+
+    // Stage 17.1 migration 0017 is cleanly reversible (down -> 16 -> up -> 17).
+    await runMigrationsDownFn({ dbClient: freshClient, migrationsDir }, 1);
+    const after0017Down = await getMigrationStatusFn({ dbClient: freshClient, migrationsDir });
+    if (after0017Down.applied.length !== 16 || after0017Down.pending.length !== 1) {
+      throw new Error(`Unexpected status after 0017 down: ${JSON.stringify(after0017Down)}`);
+    }
+    logger("[verify-migrations] Fresh 0017 reversible rollback to 0016: PASS");
 
     let freshRefused = false;
     try {
@@ -196,6 +204,13 @@ export async function runMigrationHistoryVerification({
       throw new Error("Expected migration 0016 down migration to refuse automatic rollback.");
     }
     logger("[verify-migrations] Fresh 0016 forward-only rollback refusal: PASS");
+
+    await runMigrationsUpFn({ dbClient: freshClient, migrationsDir });
+    const restoredStatus = await getMigrationStatusFn({ dbClient: freshClient, migrationsDir });
+    if (restoredStatus.applied.length !== 17 || restoredStatus.pending.length !== 0) {
+      throw new Error(`Unexpected status after 0017 re-up: ${JSON.stringify(restoredStatus)}`);
+    }
+    logger("[verify-migrations] Fresh 0017 re-apply: PASS");
 
     const v1 = await freshClient.query(
       "SELECT has_function_privilege('public', 'app.reserve_ai_budget(text, integer, integer, integer)', 'EXECUTE') AS pub_exec",
@@ -326,7 +341,7 @@ export async function runMigrationHistoryVerification({
 
     await runMigrationsUpFn({ dbClient: historyClient, migrationsDir });
     const afterUpgrade = await getMigrationStatusFn({ dbClient: historyClient, migrationsDir });
-    if (afterUpgrade.applied.length !== 16 || afterUpgrade.pending.length !== 0) {
+    if (afterUpgrade.applied.length !== 17 || afterUpgrade.pending.length !== 0) {
       throw new Error(`Unexpected post-upgrade status: ${JSON.stringify(afterUpgrade)}`);
     }
 
@@ -370,6 +385,7 @@ export async function runMigrationHistoryVerification({
       "[verify-migrations] Seeded 0014->0016 quota backfill (20+3=23) & actual reserve_email_delivery denial (USER_DAILY_QUOTA_EXCEEDED): PASS",
     );
 
+    await runMigrationsDownFn({ dbClient: historyClient, migrationsDir }, 1);
     let upgradedRefused = false;
     try {
       await runMigrationsDownFn({ dbClient: historyClient, migrationsDir }, 1);
@@ -380,6 +396,7 @@ export async function runMigrationHistoryVerification({
       throw new Error("Expected upgraded 0016 rollback refusal.");
     }
     logger("[verify-migrations] Upgraded 0016 forward-only rollback refusal: PASS");
+    await runMigrationsUpFn({ dbClient: historyClient, migrationsDir });
 
     verificationResult = {
       createdDatabases: [...createdDatabases],

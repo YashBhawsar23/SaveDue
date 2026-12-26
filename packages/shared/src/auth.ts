@@ -125,6 +125,7 @@ export const meResponseSchema = z.object({
     updatedAt: z.string(),
     expiresAt: z.string(),
   }),
+  isOwner: z.boolean().optional(),
 });
 
 export type MeResponse = z.infer<typeof meResponseSchema>;

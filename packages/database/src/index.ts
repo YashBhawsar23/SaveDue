@@ -1,4 +1,5 @@
 export {
+  OwnerDatabaseIdentityError,
   assertSafeTestDatabaseUrl,
   assertSameTestDatabaseTarget,
   getDatabaseNameFromUrl,
@@ -7,8 +8,10 @@ export {
   loadDatabasePoolBounds,
   loadDatabaseRuntimeConfig,
   loadMigrationDatabaseUrl,
+  loadOwnerDatabaseConfig,
   loadTestDatabaseConfig,
   loadTestMigrationDatabaseUrl,
+  loadTestOwnerDatabaseConfig,
   loadTestWorkerDatabaseConfig,
   loadWorkerDatabaseConfig,
   normalizeHost,
@@ -16,10 +19,12 @@ export {
   redactDatabaseUrl,
   validateProductionDatabaseUrl,
   verifyConnectedDatabaseIdentity,
+  verifyOwnerDatabaseConnection,
   type ConnectedDatabaseIdentity,
   type DatabasePoolBounds,
   type DatabaseRuntimeConfig,
   type EffectiveConnectionTarget,
+  type ExpectedOwnerDatabaseIdentity,
   type PgTlsOptions,
   type VerifyIdentityOptions,
 } from "./config.js";
@@ -119,3 +124,4 @@ export * from "./reminders-repo.js";
 export * from "./notifications-repo.js";
 export * from "./dashboard-repo.js";
 export * from "./related-resources-repo.js";
+export * from "./owner-repo.js";

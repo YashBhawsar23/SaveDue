@@ -22,4 +22,8 @@ export const queryKeys = {
     [userId, "notifications", "list", view] as const,
   notificationUnreadCount: (userId: string) => [userId, "notifications", "unread-count"] as const,
   notificationPreferences: (userId: string) => [userId, "notifications", "preferences"] as const,
+  owner: (userId: string) => [userId, "owner"] as const,
+  ownerOverview: (userId: string) => [userId, "owner", "overview"] as const,
+  ownerUsers: (userId: string, limit: number, cursor: string | null) =>
+    [userId, "owner", "users", limit, cursor ?? "first"] as const,
 };
