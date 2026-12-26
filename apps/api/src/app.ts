@@ -5,6 +5,8 @@ import {
   changeCredentialPasswordTransactionally,
   checkAndIncrementRateLimit,
   checkDatabaseReadiness,
+  cleanupExpiredAuthRecords,
+  cleanupExpiredRateLimits,
   deleteUserAccountTransactionally,
   findResetVerificationOwner,
   getCredentialPasswordHash,
@@ -215,15 +217,8 @@ export async function buildApp(
     reply.header("x-content-type-options", "nosniff");
     reply.header("x-frame-options", "DENY");
     const pathname = stripUrlQuery(request.url);
-    if (
-      pathname.startsWith("/api/auth") ||
-      pathname.startsWith("/api/me") ||
-      pathname.startsWith("/api/sessions") ||
-      pathname.startsWith("/api/account") ||
-      pathname.startsWith("/api/resources") ||
-      pathname.startsWith("/api/categories") ||
-      pathname.startsWith("/api/tags")
-    ) {
+    const isApiRoute = pathname === "/api" || pathname.startsWith("/api/");
+    if (isApiRoute) {
       applyAuthSecurityHeaders(reply);
     }
     return payload;
@@ -239,9 +234,18 @@ export async function buildApp(
           version: "0.5.0",
         },
         tags: [
-          { name: "Operations", description: "Process liveness and database readiness" },
-          { name: "Account", description: "Authenticated self-scoped profile and lifecycle" },
-          { name: "Sessions", description: "Safe active session listing and revocation" },
+          {
+            name: "Operations",
+            description: "Process liveness and database readiness",
+          },
+          {
+            name: "Account",
+            description: "Authenticated self-scoped profile and lifecycle",
+          },
+          {
+            name: "Sessions",
+            description: "Safe active session listing and revocation",
+          },
           {
             name: "Resources",
             description:
@@ -642,7 +646,10 @@ export async function buildApp(
 
             if (!expectedUserOk || !expectedSessionOk) {
               request.log.info(
-                { requestId: request.id, event: "auth.signout_context_mismatch" },
+                {
+                  requestId: request.id,
+                  event: "auth.signout_context_mismatch",
+                },
                 "Rejected sign-out request with mismatched expected session context",
               );
               return reply.status(409).send({
@@ -677,7 +684,10 @@ export async function buildApp(
         const rawEmail = typeof bodyObj?.email === "string" ? bodyObj.email : "";
         if (!isValidEmailFormat(rawEmail)) {
           return reply.status(400).send({
-            error: { code: "VALIDATION_ERROR", message: "Please enter a valid email address." },
+            error: {
+              code: "VALIDATION_ERROR",
+              message: "Please enter a valid email address.",
+            },
             requestId: request.id,
           });
         }
@@ -844,7 +854,11 @@ export async function buildApp(
         }
 
         request.log.info(
-          { requestId: request.id, userId: owner.userId, event: "auth.password_reset_completed" },
+          {
+            requestId: request.id,
+            userId: owner.userId,
+            event: "auth.password_reset_completed",
+          },
           "Auth security event",
         );
         return reply.status(200).send({ status: true });
@@ -1028,6 +1042,11 @@ export async function buildApp(
   });
 
   // --- Self-scoped authenticated application endpoints ---
+  const readRateRule = {
+    windowSeconds: config.RESOURCE_RATE_LIMIT_WINDOW_SECONDS,
+    max: config.RESOURCE_RATE_LIMIT_READ_MAX,
+  };
+
   typed.get(
     "/api/me",
     {
@@ -1039,11 +1058,15 @@ export async function buildApp(
           200: meResponseSchema,
           401: errorResponseSchema,
           403: errorResponseSchema,
+          429: errorResponseSchema,
         },
       },
     },
     async (request, reply) => {
       const ctx = request.authContext!;
+      if (!(await enforceRateLimit(request, reply, "acct:me-read", ctx.userId, readRateRule))) {
+        return;
+      }
       const [profile, preferences] = await Promise.all([
         getUserProfileById(databasePool!, ctx.userId),
         getOrCreateUserPreferences(databasePool!, ctx.userId),
@@ -1164,11 +1187,17 @@ export async function buildApp(
           200: sessionListResponseSchema,
           401: errorResponseSchema,
           403: errorResponseSchema,
+          429: errorResponseSchema,
         },
       },
     },
-    async (request) => {
+    async (request, reply) => {
       const ctx = request.authContext!;
+      if (
+        !(await enforceRateLimit(request, reply, "acct:sessions-read", ctx.userId, readRateRule))
+      ) {
+        return;
+      }
       const rows = await listActiveUserSessions(databasePool!, ctx.userId, absoluteMaxLifetimeMs);
       return {
         sessions: rows.map((row) => ({
@@ -1232,7 +1261,11 @@ export async function buildApp(
         clearAuthCookies(reply, isProduction);
       }
       request.log.info(
-        { requestId: request.id, userId: ctx.userId, event: "auth.session_revoked" },
+        {
+          requestId: request.id,
+          userId: ctx.userId,
+          event: "auth.session_revoked",
+        },
         "Auth security event",
       );
       return reply.status(200).send({ status: "ok" as const });
@@ -1342,7 +1375,11 @@ export async function buildApp(
         );
         if (!validCurrent) {
           request.log.info(
-            { requestId: request.id, userId: ctx.userId, event: "auth.password_change_failed" },
+            {
+              requestId: request.id,
+              userId: ctx.userId,
+              event: "auth.password_change_failed",
+            },
             "Auth security event",
           );
           return reply.status(400).send({
@@ -1504,7 +1541,11 @@ export async function buildApp(
 
       if (!validCurrent) {
         request.log.info(
-          { requestId: request.id, userId: ctx.userId, event: "auth.account_delete_denied" },
+          {
+            requestId: request.id,
+            userId: ctx.userId,
+            event: "auth.account_delete_denied",
+          },
           "Auth security event",
         );
         return reply.status(400).send({
@@ -1548,7 +1589,11 @@ export async function buildApp(
       clearAuthCookies(reply, isProduction);
 
       request.log.info(
-        { requestId: request.id, userId: ctx.userId, event: "auth.account_deleted" },
+        {
+          requestId: request.id,
+          userId: ctx.userId,
+          event: "auth.account_deleted",
+        },
         "Auth security event",
       );
       return reply.status(200).send({ deleted: true as const });
@@ -1577,7 +1622,8 @@ export async function buildApp(
   });
 
   app.setErrorHandler((error, request, reply) => {
-    const sensitive = /^\/api\/(resources|categories|tags)(\/|\?|$)/.test(request.url);
+    const pathname = stripUrlQuery(request.url);
+    const sensitive = pathname === "/api" || pathname.startsWith("/api/");
     if (error instanceof OrganisationError)
       return reply.status(error.status).send({
         error: { code: error.reason, message: "Organisation request rejected" },
@@ -1590,7 +1636,11 @@ export async function buildApp(
       (error.code === "55P03" || error.code === "40P01")
     ) {
       request.log.warn(
-        { requestId: request.id, event: "organisation.lock_contention", sqlState: error.code },
+        {
+          requestId: request.id,
+          event: "organisation.lock_contention",
+          sqlState: error.code,
+        },
         "Organisation operation hit temporary lock contention",
       );
       return reply
@@ -1684,5 +1734,147 @@ export async function buildApp(
     });
   });
 
+  // Periodic bounded cleanup for expired auth sessions, verifications, and rate-limit buckets.
+  if (databasePool && config.NODE_ENV !== "test") {
+    const cleanupCoordinator = createAuthCleanupCoordinator({
+      pool: databasePool,
+      absoluteMaxLifetimeMs,
+      logger: app.log,
+    });
+    app.addHook("onReady", async () => {
+      cleanupCoordinator.start();
+    });
+    app.addHook("onClose", async () => {
+      await cleanupCoordinator.stop();
+    });
+  }
+
   return app;
+}
+
+export interface AuthCleanupCoordinatorOptions {
+  pool: Pool;
+  absoluteMaxLifetimeMs: number;
+  logger: { error: (obj: Record<string, unknown>, msg: string) => void };
+  intervalMs?: number;
+  batchSize?: number;
+  maxBatchesPerCycle?: number;
+  runRateLimitCleanup?: typeof cleanupExpiredRateLimits;
+  runAuthRecordCleanup?: typeof cleanupExpiredAuthRecords;
+}
+
+export interface AuthCleanupCoordinator {
+  start(): void;
+  runOnce(): Promise<void>;
+  stop(): Promise<void>;
+}
+
+/**
+ * Coordinates bounded, overlap-guarded cleanup of expired rate-limit entries,
+ * sessions, and verification tokens without blocking API startup.
+ *
+ * Triggers one immediate non-blocking pass after readiness (for short-lived
+ * processes) and periodic passes thereafter, awaiting any in-flight pass on
+ * shutdown before the PostgreSQL pool closes.
+ */
+export function createAuthCleanupCoordinator(
+  options: AuthCleanupCoordinatorOptions,
+): AuthCleanupCoordinator {
+  const intervalMs = options.intervalMs ?? 60 * 60 * 1000;
+  const batchSize = options.batchSize ?? 500;
+  const maxBatchesPerCycle = options.maxBatchesPerCycle ?? 5;
+  const runRateLimits = options.runRateLimitCleanup ?? cleanupExpiredRateLimits;
+  const runAuthRecords = options.runAuthRecordCleanup ?? cleanupExpiredAuthRecords;
+
+  let started = false;
+  let closed = false;
+  let immediateHandle: ReturnType<typeof setImmediate> | null = null;
+  let intervalHandle: ReturnType<typeof setInterval> | null = null;
+  let inFlight: Promise<void> | null = null;
+
+  const logFailure = (phase: "rate_limits" | "auth_records", err: unknown): void => {
+    const errorName = err instanceof Error ? err.name.slice(0, 64) : "UnknownError";
+    const sqlState =
+      typeof err === "object" &&
+      err !== null &&
+      "code" in err &&
+      typeof (err as { code?: unknown }).code === "string"
+        ? (err as { code: string }).code.slice(0, 16)
+        : undefined;
+    options.logger.error(
+      {
+        event: "auth.cleanup_failed",
+        phase,
+        errorName,
+        ...(sqlState ? { sqlState } : {}),
+      },
+      "Bounded auth cleanup cycle failed",
+    );
+  };
+
+  const executeCycle = async (): Promise<void> => {
+    if (closed) return;
+    try {
+      for (let i = 0; i < maxBatchesPerCycle && !closed; i += 1) {
+        const deleted = await runRateLimits(options.pool, 86_400, Date.now(), batchSize);
+        if (deleted < batchSize) break;
+      }
+    } catch (err) {
+      logFailure("rate_limits", err);
+    }
+    if (closed) return;
+    try {
+      for (let i = 0; i < maxBatchesPerCycle && !closed; i += 1) {
+        const result = await runAuthRecords(options.pool, options.absoluteMaxLifetimeMs, batchSize);
+        if (result.deletedSessions < batchSize && result.deletedVerifications < batchSize) break;
+      }
+    } catch (err) {
+      logFailure("auth_records", err);
+    }
+  };
+
+  const runOnce = (): Promise<void> => {
+    if (closed) return Promise.resolve();
+    if (inFlight) return inFlight;
+    const promise = executeCycle().finally(() => {
+      if (inFlight === promise) {
+        inFlight = null;
+      }
+    });
+    inFlight = promise;
+    return promise;
+  };
+
+  return {
+    start() {
+      if (started || closed) return;
+      started = true;
+      immediateHandle = setImmediate(() => {
+        immediateHandle = null;
+        void runOnce();
+      });
+      if (typeof immediateHandle.unref === "function") {
+        immediateHandle.unref();
+      }
+      intervalHandle = setInterval(() => {
+        void runOnce();
+      }, intervalMs);
+      intervalHandle.unref();
+    },
+    runOnce,
+    async stop() {
+      closed = true;
+      if (immediateHandle !== null) {
+        clearImmediate(immediateHandle);
+        immediateHandle = null;
+      }
+      if (intervalHandle !== null) {
+        clearInterval(intervalHandle);
+        intervalHandle = null;
+      }
+      if (inFlight) {
+        await inFlight.catch(() => {});
+      }
+    },
+  };
 }

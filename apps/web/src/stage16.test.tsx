@@ -68,6 +68,7 @@ function makeAuthValue(overrides: Partial<AuthContextValue> = {}): AuthContextVa
     isCurrentSession: () => true,
     signOutWarning: null,
     clearSignOutWarning: () => undefined,
+    retryCooldownSeconds: 0,
     refresh: async () => null,
     clearAccount: () => undefined,
     setAccount: () => undefined,

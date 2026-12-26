@@ -33,6 +33,7 @@ import {
 } from "@saved-resources/shared";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
+import { getTrustedClientIp } from "./auth-security.js";
 import type { RegisterResourceRoutesOptions } from "./resources-routes.js";
 
 function toNotificationDto(record: NotificationRecord): NotificationItemDto {
@@ -250,7 +251,7 @@ export function registerNotificationRoutes(
     },
     async (request, reply) => {
       setNoStore(reply);
-      const clientIp = request.ip || "unknown";
+      const clientIp = getTrustedClientIp(request, config);
       if (!(await enforceRateLimit(request, reply, "notif:unsub_read", clientIp, readRule))) return;
 
       const rawToken = request.query.token;
@@ -287,7 +288,7 @@ export function registerNotificationRoutes(
     },
     async (request, reply) => {
       setNoStore(reply);
-      const clientIp = request.ip || "unknown";
+      const clientIp = getTrustedClientIp(request, config);
       if (!(await enforceRateLimit(request, reply, "notif:unsub_write", clientIp, writeRule))) {
         return;
       }

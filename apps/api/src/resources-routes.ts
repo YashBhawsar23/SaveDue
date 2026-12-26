@@ -263,10 +263,11 @@ export function registerResourceRoutes(
       }
 
       let allowAutoEnqueue = true;
-      if (databasePool) {
+      const urlHasQuery = new URL(urlCheck.normalisedUrl).search.length > 1;
+      if (databasePool && !urlHasQuery) {
         const autoRl = await checkAndIncrementRateLimit(
           databasePool,
-          buildRateLimitKey("res:extract", ctx.userId),
+          buildRateLimitKey("res:extract_auto", ctx.userId),
           extractRateRule,
         );
         allowAutoEnqueue = autoRl.allowed;
@@ -676,10 +677,11 @@ export function registerResourceRoutes(
       }
 
       let allowAutoEnqueue = true;
-      if (originalUrl !== undefined && databasePool) {
+      const patchHasQuery = normalisedUrl !== undefined && new URL(normalisedUrl).search.length > 1;
+      if (originalUrl !== undefined && databasePool && !patchHasQuery) {
         const autoRl = await checkAndIncrementRateLimit(
           databasePool,
-          buildRateLimitKey("res:extract", ctx.userId),
+          buildRateLimitKey("res:extract_auto", ctx.userId),
           extractRateRule,
         );
         allowAutoEnqueue = autoRl.allowed;

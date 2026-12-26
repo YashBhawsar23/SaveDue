@@ -1160,12 +1160,6 @@ export async function reviewEnrichmentSuggestion(
       }
     }
 
-    await tx.query(
-      `INSERT INTO app.resource_tags (user_id, resource_id, tag_id)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (user_id, resource_id, tag_id) DO NOTHING`,
-      [userId, resourceId, targetTagId],
-    );
     const upd = await tx.query<{ version: number }>(
       `UPDATE app.resources
        SET version = version + 1, updated_at = statement_timestamp()
@@ -1176,6 +1170,12 @@ export async function reviewEnrichmentSuggestion(
     if (!upd.rows[0]) {
       return { ok: false, reason: "version_conflict", message: "Link version conflict." };
     }
+    await tx.query(
+      `INSERT INTO app.resource_tags (user_id, resource_id, tag_id)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, resource_id, tag_id) DO NOTHING`,
+      [userId, resourceId, targetTagId],
+    );
     reviews.tags![String(input.suggestionIndex)] = "accepted";
     await saveReviews();
     return { ok: true, appliedVersion: upd.rows[0].version };

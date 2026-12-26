@@ -27,7 +27,12 @@ function mockAuthenticated() {
               emailVerified: true,
             },
             preferences: { timezone: "UTC", updatedAt: "2026-12-26T00:00:00.000Z" },
-            session: { id: "sess-1" },
+            session: {
+              id: "sess-1",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+            },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         ),

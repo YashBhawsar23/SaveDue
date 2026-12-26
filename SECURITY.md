@@ -1,6 +1,6 @@
 # Security Policy
 
-> **Project status:** Stage 01 — Engineering Foundation (`saved-resources`, temporary working title). This repository is **not** deployed for public use and does not yet implement authentication, database persistence, webpage retrieval, AI processing, or reminder delivery.
+> **Project status:** Stage 17 — Comprehensive Privacy, Security and Abuse Prevention Audit (`SaveDue`, internal package identifier `saved-resources`). Implemented features include authentication, PostgreSQL 18 persistence with `FORCE ROW LEVEL SECURITY` and least-privilege roles, URL/resource management, organisation, full-text search, durable background jobs, SSRF-hardened webpage extraction, opt-in AI enrichment, reminders, in-app notifications, opt-in reminder emails, dashboard, interactive homepage, and local related-resource discovery (migrations `0001`–`0015`). This repository is **not** yet deployed for general public use; Stage 14 (import/export), Stage 15 (browser extension), and semantic search remain deferred.
 
 ## Reporting a Vulnerability
 

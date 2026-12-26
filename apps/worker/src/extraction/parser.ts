@@ -57,6 +57,8 @@ export async function parseHtmlIsolated(
     worker = new Worker(target.filename, {
       workerData: { html, sourceUrl: options.sourceUrl },
       execArgv: target.execArgv,
+      // Do not inherit parent environment secrets (DATABASE_WORKER_URL, AI_API_KEY, email keys).
+      env: {},
       resourceLimits: {
         maxOldGenerationSizeMb: options.maxOldGenerationSizeMb ?? 96,
         maxYoungGenerationSizeMb: 32,
@@ -124,7 +126,7 @@ export async function parseHtmlIsolated(
 
     worker.once("error", () => {
       if (!terminating) {
-        finish({ ok: false, code: "PARSE_FAILED", durationMs: elapsed() });
+        terminateAndFinish({ ok: false, code: "PARSE_FAILED", durationMs: elapsed() });
       }
     });
 

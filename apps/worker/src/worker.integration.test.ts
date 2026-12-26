@@ -167,10 +167,10 @@ describe("Stage 08 / 08-R — worker execution engine, capacity claiming & crash
       logger,
       randomUnit: () => 0.5,
     });
-    expect(summary.claimed).toBe(5);
+    expect(summary.claimed).toBe(4);
     expect(summary.succeeded).toBe(1);
     expect(summary.retried).toBe(1);
-    expect(summary.deadLettered).toBe(3);
+    expect(summary.deadLettered).toBe(2);
     expect(summary.timedOut).toBe(1);
     expect(summary.maxConcurrentHandlers).toBeLessThanOrEqual(2);
     expect(summary.maxOutstandingClaims).toBeLessThanOrEqual(2);
@@ -182,8 +182,9 @@ describe("Stage 08 / 08-R — worker execution engine, capacity claiming & crash
     expect((await read(transJob.id))?.lastErrorCode).toBe("TEMP_DOWN");
     expect((await read(permJob.id))?.status).toBe("dead_letter");
     expect((await read(permJob.id))?.lastErrorCode).toBe("INVALID_INPUT");
-    expect((await read(unkJob.id))?.status).toBe("dead_letter");
-    expect((await read(unkJob.id))?.lastErrorCode).toBe("UNSUPPORTED_JOB_TYPE");
+    // SEC-S17-014: workers filter claimJobs by supportedJobTypes so unknown types stay queued safely.
+    expect((await read(unkJob.id))?.status).toBe("queued");
+    expect((await read(unkJob.id))?.lastErrorCode).toBeNull();
     expect((await read(slowJob.id))?.status).toBe("dead_letter");
     expect((await read(slowJob.id))?.lastErrorCode).toBe("HANDLER_TIMEOUT");
   });

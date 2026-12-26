@@ -594,22 +594,24 @@ describe("Stage 07 — PostgreSQL search, filters, sorting, pagination & isolati
     }
   });
 
-  it("supports disposable down and re-up of migrations 0011, 0010, 0009, 0008, 0007 and 0006 while preserving existing data", async () => {
+  it("preserves existing data and enforces forward-only rollback refusal at migration 0016", async () => {
     await clearData();
     const user = await registerVerifyAndSignIn("Alice Mig", "s7-mig@example.invalid", PASS_A);
     const saved = await createRes(user.cookie, {
       url: "https://mig-preserve.example.com/keep",
-      title: "Preserved Across 0006 Down/Up",
+      title: "Preserved Across 0016 Refusal",
       note: "Preserved private note",
     });
 
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 9);
+    await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
+      /forward-only/i,
+    );
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-05" })).toEqual({
-      ready: true,
-    });
-    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: false,
       reason: "migrations_missing",
+    });
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
+      ready: true,
     });
 
     await runMigrationsUp({ databaseUrl: testMigrationUrl });
@@ -623,7 +625,7 @@ describe("Stage 07 — PostgreSQL search, filters, sorting, pagination & isolati
       headers: { cookie: user.cookie },
     });
     expect(check.statusCode).toBe(200);
-    expect(check.json().title).toBe("Preserved Across 0006 Down/Up");
+    expect(check.json().title).toBe("Preserved Across 0016 Refusal");
     expect(check.json().note).toBe("Preserved private note");
   });
 });

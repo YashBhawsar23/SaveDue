@@ -133,11 +133,22 @@ export function EnrichmentPanel({
   const enrichmentQuery = useQuery({
     queryKey: ["resource-enrichment", userId, resourceId],
     enabled: Boolean(userId && resourceId),
-    queryFn: async ({ signal }) =>
-      unwrapApiResult(
-        await enrichmentApi.getEnrichment(resourceId, signal),
-        "Unable to load AI suggestions.",
-      ),
+    queryFn: async ({ signal }) => {
+      const capturedGen = sessionGeneration;
+      const res = await enrichmentApi.getEnrichment(resourceId, signal);
+      if (signal.aborted || res.aborted) {
+        throw new DOMException(res.message || "Request was cancelled.", "AbortError");
+      }
+      if (!isCurrentSession(capturedGen)) {
+        throw new DOMException("Session changed before response arrived.", "AbortError");
+      }
+      if (!res.ok || !res.data) {
+        const apiError = new ApiRequestError(res, "Unable to load AI suggestions.");
+        handleAuthExpiry(apiError, capturedGen);
+        throw apiError;
+      }
+      return res.data;
+    },
   });
 
   const data = enrichmentQuery.data;

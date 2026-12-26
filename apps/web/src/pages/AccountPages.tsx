@@ -655,7 +655,8 @@ export function DeleteAccountPage() {
       </h1>
       <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
         This action is permanent and cannot be undone. Your account credentials, sessions, saved
-        links, categories, tags, verification records, and preferences will be permanently deleted
+        links, personal notes, categories, tags, extracted webpage text, AI enrichments, reminders,
+        notifications, verification records, and preferences will be permanently deleted
         immediately.
       </p>
 

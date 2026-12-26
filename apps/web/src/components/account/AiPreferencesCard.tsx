@@ -4,7 +4,7 @@ import { useAuth } from "../../auth-hooks.js";
 import { invalidateDashboard } from "../../lib/dashboard-invalidation.js";
 import { enrichmentApi } from "../../lib/enrichment-api.js";
 import { describeQueryError } from "../../lib/data-hooks.js";
-import { unwrapApiResult, useAuthExpiryRedirect } from "../../lib/query-utils.js";
+import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../../lib/query-utils.js";
 import { Alert } from "../ui/Alert.js";
 import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
@@ -28,8 +28,22 @@ export function AiPreferencesCard() {
   const prefsQuery = useQuery({
     queryKey: ["ai-preferences", userId],
     enabled: Boolean(userId),
-    queryFn: async ({ signal }) =>
-      unwrapApiResult(await enrichmentApi.getPreferences(signal), "Unable to load AI preferences."),
+    queryFn: async ({ signal }) => {
+      const capturedGen = sessionGeneration;
+      const res = await enrichmentApi.getPreferences(signal);
+      if (signal.aborted || res.aborted) {
+        throw new DOMException(res.message || "Request was cancelled.", "AbortError");
+      }
+      if (!isCurrentSession(capturedGen)) {
+        throw new DOMException("Session changed before response arrived.", "AbortError");
+      }
+      if (!res.ok || !res.data) {
+        const apiError = new ApiRequestError(res, "Unable to load AI preferences.");
+        handleAuthExpiry(apiError, capturedGen);
+        throw apiError;
+      }
+      return res.data;
+    },
   });
 
   const updateMutation = useMutation({
@@ -111,6 +125,13 @@ export function AiPreferencesCard() {
         <div className="mt-3">
           <Alert tone="success">
             <p>{notice}</p>
+          </Alert>
+        </div>
+      ) : null}
+      {prefsQuery.isError ? (
+        <div className="mt-3">
+          <Alert tone="error">
+            <p>{describeQueryError(prefsQuery.error, "Unable to load AI preferences.")}</p>
           </Alert>
         </div>
       ) : null}

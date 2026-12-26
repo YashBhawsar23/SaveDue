@@ -262,11 +262,16 @@ describe("Stage 10 — AI enrichment, RLS, durable quotas, provenance & suggesti
       code: "42501",
     });
 
-    // App role MUST NOT call worker-only reserve_ai_budget or cleanup_ai_usage_ledger!
+    // App role MUST NOT call worker-only reserve_ai_budget_v2, superseded v1 reserve_ai_budget, or cleanup_ai_usage_ledger!
     await expect(
       withUserTransaction(pool, alice.userId, (tx) =>
-        tx.query("SELECT app.reserve_ai_budget($1, 10, 100, 20)", [alice.userId]),
+        tx.query("SELECT app.reserve_ai_budget_v2($1, 10, 100, 20, 10000, 100000, 100)", [
+          alice.userId,
+        ]),
       ),
+    ).rejects.toMatchObject({ code: "42501" });
+    await expect(
+      workerPool.query("SELECT app.reserve_ai_budget($1, 10, 100, 20)", [alice.userId]),
     ).rejects.toMatchObject({ code: "42501" });
     await expect(
       withUserTransaction(pool, alice.userId, (tx) =>
@@ -578,25 +583,27 @@ describe("Stage 10 — AI enrichment, RLS, durable quotas, provenance & suggesti
     expect(afterDis.json().status).toBe("disabled");
     expect(afterDis.json().errorCode).toBe("AI_DISABLED");
 
-    // Reversible migrations 0014, 0013, 0012, and 0011 down/up preserve resources cleanly!
+    // Migration 0016 is intentionally forward-only; readiness marker and data remain intact.
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: true,
     });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
+    await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
+      /forward-only/i,
+    );
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
+      ready: true,
+    });
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-11" })).toEqual({
-      ready: true,
+      ready: false,
+      reason: "migrations_missing",
     });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-10" })).toEqual({
-      ready: true,
+      ready: false,
+      reason: "migrations_missing",
     });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
-    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-10" })).toEqual({
-      ready: true,
-    });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-09" })).toEqual({
-      ready: true,
+      ready: false,
+      reason: "migrations_missing",
     });
     await runMigrationsUp({ databaseUrl: testMigrationUrl });
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({

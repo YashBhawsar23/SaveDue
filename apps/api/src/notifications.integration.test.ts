@@ -1436,7 +1436,7 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
     const quotaAfter1 = Number(
       (
         await migPool.query<{ sent_count: number }>(
-          `SELECT sent_count FROM app.email_delivery_quotas WHERE bucket_key LIKE 'user:%'`,
+          `SELECT sent_count FROM app.email_delivery_quotas WHERE bucket_key LIKE 'u:%'`,
         )
       ).rows[0]!.sent_count,
     );
@@ -1467,7 +1467,7 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
     const quotaAfterPremature = Number(
       (
         await migPool.query<{ sent_count: number }>(
-          `SELECT sent_count FROM app.email_delivery_quotas WHERE bucket_key LIKE 'user:%'`,
+          `SELECT sent_count FROM app.email_delivery_quotas WHERE bucket_key LIKE 'u:%'`,
         )
       ).rows[0]!.sent_count,
     );
@@ -1555,7 +1555,7 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
     const quotaBeforeExhausted = Number(
       (
         await migPool.query<{ sent_count: number }>(
-          `SELECT sent_count FROM app.email_delivery_quotas WHERE bucket_key LIKE 'user:%'`,
+          `SELECT sent_count FROM app.email_delivery_quotas WHERE bucket_key LIKE 'u:%'`,
         )
       ).rows[0]!.sent_count,
     );
@@ -1582,7 +1582,7 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
       Number(
         (
           await migPool.query<{ sent_count: number }>(
-            `SELECT sent_count FROM app.email_delivery_quotas WHERE bucket_key LIKE 'user:%'`,
+            `SELECT sent_count FROM app.email_delivery_quotas WHERE bucket_key LIKE 'u:%'`,
           )
         ).rows[0]!.sent_count,
       ),
@@ -1727,17 +1727,19 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
     await pool.query("DELETE FROM app.users WHERE id LIKE 's12-fair-%'");
   });
 
-  it("verifies stage-12 readiness marker and reversible 0014 down/up", async () => {
+  it("verifies stage-12 readiness marker and forward-only 0016 rollback refusal", async () => {
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: true,
     });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
+    await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
+      /forward-only/i,
+    );
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
-      ready: false,
-      reason: "migrations_missing",
+      ready: true,
     });
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-11" })).toEqual({
-      ready: true,
+      ready: false,
+      reason: "migrations_missing",
     });
     await runMigrationsUp({ databaseUrl: testMigrationUrl });
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({

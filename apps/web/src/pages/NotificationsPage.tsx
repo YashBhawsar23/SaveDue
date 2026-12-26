@@ -16,7 +16,7 @@ import {
 } from "../lib/notifications-api.js";
 import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
 import { queryKeys } from "../lib/query-keys.js";
-import { unwrapApiResult, useAuthExpiryRedirect } from "../lib/query-utils.js";
+import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../lib/query-utils.js";
 import { formatTimestamp } from "../lib/resources-api.js";
 import { Link } from "../router.js";
 
@@ -36,11 +36,22 @@ export function NotificationsPage() {
     enabled: Boolean(userId),
     initialPageParam: null as string | null,
     getNextPageParam: (lastPage: NotificationListResponse) => lastPage.nextCursor,
-    queryFn: async ({ pageParam, signal }) =>
-      unwrapApiResult(
-        await notificationsApi.list({ view, limit: 25, cursor: pageParam }, signal),
-        "Unable to load notifications.",
-      ),
+    queryFn: async ({ pageParam, signal }) => {
+      const capturedGen = sessionGeneration;
+      const res = await notificationsApi.list({ view, limit: 25, cursor: pageParam }, signal);
+      if (signal.aborted || res.aborted) {
+        throw new DOMException(res.message || "Request was cancelled.", "AbortError");
+      }
+      if (!isCurrentSession(capturedGen)) {
+        throw new DOMException("Session changed before response arrived.", "AbortError");
+      }
+      if (!res.ok || !res.data) {
+        const apiError = new ApiRequestError(res, "Unable to load notifications.");
+        handleAuthExpiry(apiError, capturedGen);
+        throw apiError;
+      }
+      return res.data;
+    },
   });
 
   const pages: NotificationListResponse[] = listQuery.data?.pages ?? [];

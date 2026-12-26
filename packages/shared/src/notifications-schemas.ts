@@ -1,20 +1,24 @@
 import { z } from "zod";
 import { NOTIFICATION_LIMITS, NOTIFICATION_VIEWS } from "./notifications.js";
 
-export const notificationIdParamSchema = z.object({
-  notificationId: z.string().uuid(),
-});
+export const notificationIdParamSchema = z
+  .object({
+    notificationId: z.string().uuid(),
+  })
+  .strict();
 
-export const listNotificationsQuerySchema = z.object({
-  view: z.enum(NOTIFICATION_VIEWS).default("all"),
-  limit: z.coerce
-    .number()
-    .int()
-    .min(1)
-    .max(NOTIFICATION_LIMITS.MAX_PAGE_SIZE)
-    .default(NOTIFICATION_LIMITS.DEFAULT_PAGE_SIZE),
-  cursor: z.string().trim().min(1).max(256).optional(),
-});
+export const listNotificationsQuerySchema = z
+  .object({
+    view: z.enum(NOTIFICATION_VIEWS).default("all"),
+    limit: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(NOTIFICATION_LIMITS.MAX_PAGE_SIZE)
+      .default(NOTIFICATION_LIMITS.DEFAULT_PAGE_SIZE),
+    cursor: z.string().trim().min(1).max(256).optional(),
+  })
+  .strict();
 
 export const notificationItemSchema = z.object({
   id: z.string().uuid(),
@@ -81,9 +85,11 @@ export const updateNotificationPreferencesRequestSchema = z
     { message: "Provide at least one preference to update." },
   );
 
-export const unsubscribeQuerySchema = z.object({
-  token: z.string().trim().min(1).max(200),
-});
+export const unsubscribeQuerySchema = z
+  .object({
+    token: z.string().trim().min(1).max(200),
+  })
+  .strict();
 
 export const unsubscribeLookupResponseSchema = z.discriminatedUnion("valid", [
   z.object({ valid: z.literal(true) }),

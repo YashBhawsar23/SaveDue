@@ -9,6 +9,10 @@ import {
 } from "./db-bootstrap-roles.mjs";
 import { resolveMigrationTarget, runMigrateCommand } from "./db-migrate.mjs";
 import {
+  runMigrationHistoryVerification,
+  validateMigrationVerificationTarget,
+} from "./verify-migration-history.mjs";
+import {
   PROJECT_PG_CONF_MARKER,
   classifyPgCtlStatus,
   performGuardedReset,
@@ -461,5 +465,463 @@ describe("FIX-06 & FIX-R2-02 fail-closed local database reset safeguards", () =>
         log: () => {},
       }),
     ).not.toThrow();
+  });
+});
+
+describe("FIX-S17R3-02 disposable migration history verification safety", () => {
+  it("rejects omitted port, default port 5432, unset LOCAL_PG_PORT, and ambiguous query overrides", () => {
+    expect(() =>
+      validateMigrationVerificationTarget("postgresql://postgres:pw@127.0.0.1/postgres", {
+        LOCAL_PG_PORT: "55432",
+      }),
+    ).toThrow();
+
+    expect(() =>
+      validateMigrationVerificationTarget("postgresql://postgres:pw@127.0.0.1:5432/postgres", {
+        LOCAL_PG_PORT: "55432",
+      }),
+    ).toThrow(/5432/);
+
+    expect(() =>
+      validateMigrationVerificationTarget("postgresql://postgres:pw@127.0.0.1:55432/postgres", {}),
+    ).toThrow(/LOCAL_PG_PORT must be explicitly configured/);
+
+    expect(() =>
+      validateMigrationVerificationTarget(
+        "postgresql://postgres:pw@127.0.0.1:55432/postgres?host=db.example.com",
+        { LOCAL_PG_PORT: "55432" },
+      ),
+    ).toThrow(/disallowed query parameters/);
+  });
+
+  it("executes zero destructive DDL when cluster identity validation fails or DB already exists", async () => {
+    const { dataDir } = createDisposableCluster();
+    const wrongDir = createDisposableCluster().dataDir;
+    const queries: string[] = [];
+
+    const badClient = {
+      connect: vi.fn(async () => {}),
+      end: vi.fn(async () => {}),
+      query: vi.fn(async (sql: string) => {
+        queries.push(sql);
+        if (sql.includes("inet_server_port()")) {
+          return {
+            rows: [
+              {
+                db: "postgres",
+                role: "postgres",
+                server_port: 55432,
+                data_dir: wrongDir,
+                rolsuper: true,
+                rolcreaterole: true,
+                rolcreatedb: true,
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+        return { rows: [], rowCount: 0 };
+      }),
+    };
+
+    await expect(
+      runMigrationHistoryVerification({
+        env: {
+          ADMIN_DATABASE_URL: "postgresql://postgres:pw@127.0.0.1:55432/postgres",
+          LOCAL_PG_PORT: "55432",
+        },
+        expectedDataDir: dataDir,
+        createClient: () => badClient,
+        logger: () => {},
+      }),
+    ).rejects.toThrow(/data_directory does not match/);
+
+    expect(queries.some((q) => /^\s*(CREATE|DROP|ALTER|INSERT|DELETE)\b/i.test(q))).toBe(false);
+    expect(badClient.end).toHaveBeenCalledTimes(1);
+
+    // Pre-existing database with colliding name must NEVER be dropped.
+    const collisionQueries: string[] = [];
+    const collisionClient = {
+      connect: vi.fn(async () => {}),
+      end: vi.fn(async () => {}),
+      query: vi.fn(async (sql: string) => {
+        collisionQueries.push(sql);
+        if (sql.includes("inet_server_port()")) {
+          return {
+            rows: [
+              {
+                db: "postgres",
+                role: "postgres",
+                server_port: 55432,
+                data_dir: dataDir,
+                rolsuper: true,
+                rolcreaterole: true,
+                rolcreatedb: true,
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes("FROM pg_database")) {
+          return { rows: [{ "?column?": 1 }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      }),
+    };
+
+    await expect(
+      runMigrationHistoryVerification({
+        env: {
+          ADMIN_DATABASE_URL: "postgresql://postgres:pw@127.0.0.1:55432/postgres",
+          LOCAL_PG_PORT: "55432",
+        },
+        expectedDataDir: dataDir,
+        createClient: () => collisionClient,
+        logger: () => {},
+      }),
+    ).rejects.toThrow(/already exists/);
+
+    expect(collisionQueries.some((q) => /^\s*(CREATE|DROP)\b/i.test(q))).toBe(false);
+    expect(collisionClient.end).toHaveBeenCalledTimes(1);
+  });
+
+  it("FIX-01: prevents migration execution on failed disposable DB identity check and passes exact verified dbClient when valid", async () => {
+    const { dataDir } = createDisposableCluster();
+    const wrongDir = createDisposableCluster().dataDir;
+    const upCalls: Array<Record<string, unknown>> = [];
+    const downCalls: Array<Record<string, unknown>> = [];
+    const statusCalls: Array<Record<string, unknown>> = [];
+    const createdClients: Array<{ url: string; end: ReturnType<typeof vi.fn> }> = [];
+
+    const makeIdentityRow = (db: string, dir = dataDir) => ({
+      db,
+      role: "postgres",
+      server_port: 55432,
+      data_dir: dir,
+      rolsuper: true,
+      rolcreaterole: true,
+      rolcreatedb: true,
+    });
+
+    // A) Identity failure on the fresh disposable DB prevents ALL migration runner calls.
+    await expect(
+      runMigrationHistoryVerification({
+        env: {
+          ADMIN_DATABASE_URL: "postgresql://postgres:canary-pw@127.0.0.1:55432/postgres",
+          LOCAL_PG_PORT: "55432",
+        },
+        expectedDataDir: dataDir,
+        createClient: (url: string) => {
+          const dbName = new URL(url).pathname.slice(1);
+          const client = {
+            url,
+            connect: vi.fn(async () => {}),
+            end: vi.fn(async () => {}),
+            query: vi.fn(async (sql: string) => {
+              if (sql.includes("inet_server_port()")) {
+                return {
+                  rows: [makeIdentityRow(dbName, dbName === "postgres" ? dataDir : wrongDir)],
+                  rowCount: 1,
+                };
+              }
+              return { rows: [], rowCount: 0 };
+            }),
+          };
+          createdClients.push(client);
+          return client;
+        },
+        runMigrationsUpFn: async (opts: Record<string, unknown>) => {
+          upCalls.push(opts);
+          return [];
+        },
+        runMigrationsDownFn: async (opts: Record<string, unknown>) => {
+          downCalls.push(opts);
+          return [];
+        },
+        getMigrationStatusFn: async (opts: Record<string, unknown>) => {
+          statusCalls.push(opts);
+          return { applied: [], pending: [] };
+        },
+        logger: () => {},
+        errorLogger: () => {},
+      }),
+    ).rejects.toThrow(/data_directory does not match/);
+
+    expect(upCalls).toHaveLength(0);
+    expect(downCalls).toHaveLength(0);
+    expect(statusCalls).toHaveLength(0);
+    for (const c of createdClients) {
+      expect(c.end).toHaveBeenCalledTimes(1);
+    }
+
+    // B) Full happy path passes exact verified dbClient (never databaseUrl) to every runner call.
+    const clientsByDb = new Map<string, Record<string, unknown>>();
+    const upCallsOk: Array<Record<string, unknown>> = [];
+    const downCallsOk: Array<Record<string, unknown>> = [];
+    const statusCallsOk: Array<Record<string, unknown>> = [];
+    let statusStep = 0;
+
+    const result = await runMigrationHistoryVerification({
+      env: {
+        ADMIN_DATABASE_URL: "postgresql://postgres:canary-pw@127.0.0.1:55432/postgres",
+        LOCAL_PG_PORT: "55432",
+      },
+      expectedDataDir: dataDir,
+      createClient: (url: string) => {
+        const dbName = new URL(url).pathname.slice(1);
+        const client = {
+          connect: vi.fn(async () => {}),
+          end: vi.fn(async () => {}),
+          query: vi.fn(async (sql: string, params?: unknown[]) => {
+            if (sql.includes("inet_server_port()")) {
+              return { rows: [makeIdentityRow(dbName)], rowCount: 1 };
+            }
+            if (sql.includes("has_function_privilege")) {
+              return { rows: [{ pub_exec: false }], rowCount: 1 };
+            }
+            if (sql.includes("SELECT user_title FROM app.resources")) {
+              return { rows: [{ user_title: "Keep Across Down/Up" }], rowCount: 1 };
+            }
+            if (sql.includes("FROM app.email_delivery_quotas")) {
+              const insParams = (params ?? []) as string[];
+              void insParams;
+              return { rows: capturedQuotaRows, rowCount: capturedQuotaRows.length };
+            }
+            if (sql.includes("INSERT INTO app.email_delivery_quotas")) {
+              const [rawUser, hashedUser, rawUnicode, gHour, gDay] = params as string[];
+              const { createHash } = await import("node:crypto");
+              const uId = rawUser!.slice("user:".length, rawUser!.indexOf(":day:"));
+              const uniId = rawUnicode!.slice("user:".length, rawUnicode!.indexOf(":day:"));
+              const day = rawUser!.slice(rawUser!.lastIndexOf(":") + 1);
+              const hashedUnicode = `u:${createHash("sha256").update(uniId, "utf8").digest("hex")}:day:${day}`;
+              void uId;
+              capturedQuotaRows = [
+                { bucket_key: hashedUser!, sent_count: 23 },
+                { bucket_key: hashedUnicode, sent_count: 9 },
+                { bucket_key: gHour!, sent_count: 17 },
+                { bucket_key: gDay!, sent_count: 42 },
+              ];
+              return { rows: [], rowCount: 5 };
+            }
+            if (sql.includes("app.reserve_email_delivery")) {
+              return {
+                rows: [{ outcome: "quota_limited", reason_code: "USER_DAILY_QUOTA_EXCEEDED" }],
+                rowCount: 1,
+              };
+            }
+            return { rows: [], rowCount: 0 };
+          }),
+        };
+        clientsByDb.set(dbName, client);
+        return client;
+      },
+      runMigrationsUpFn: async (opts: Record<string, unknown>) => {
+        upCallsOk.push(opts);
+        return [];
+      },
+      runMigrationsDownFn: async (opts: Record<string, unknown>) => {
+        downCallsOk.push(opts);
+        if (downCallsOk.length === 1 || downCallsOk.length === 3) {
+          throw new Error("Migration 0016 is forward-only and cannot be rolled back.");
+        }
+        return [];
+      },
+      getMigrationStatusFn: async (opts: Record<string, unknown>) => {
+        statusCallsOk.push(opts);
+        statusStep += 1;
+        const counts = [16, 14, 5, 16];
+        const n = counts[statusStep - 1] ?? 16;
+        return { applied: Array.from({ length: n }, (_, i) => `m${i + 1}`), pending: [] };
+      },
+      logger: () => {},
+      errorLogger: () => {},
+    });
+
+    const freshClient = clientsByDb.get(result!.createdDatabases[0]!);
+    const histClient = clientsByDb.get(result!.createdDatabases[1]!);
+    expect(result!.cleanedDatabases).toEqual(result!.createdDatabases);
+    expect(clientsByDb.size).toBe(3); // admin + fresh + history only (zero extra unverified connections).
+    for (const c of [...upCallsOk, ...downCallsOk, ...statusCallsOk]) {
+      expect(c).not.toHaveProperty("databaseUrl");
+      expect(c.dbClient === freshClient || c.dbClient === histClient).toBe(true);
+    }
+    expect(upCallsOk[0]!.dbClient).toBe(freshClient);
+    expect(downCallsOk[0]!.dbClient).toBe(freshClient);
+    expect(statusCallsOk[0]!.dbClient).toBe(freshClient);
+    expect(upCallsOk[1]!.dbClient).toBe(histClient);
+    expect(downCallsOk[1]!.dbClient).toBe(histClient);
+    expect(downCallsOk[2]!.dbClient).toBe(histClient);
+  });
+
+  let capturedQuotaRows: Array<{ bucket_key: string; sent_count: number }> = [];
+
+  it("FIX-02: reports sanitised cleanup failure, attempts all created DBs, handles partial creation, and preserves original verification error", async () => {
+    const { dataDir } = createDisposableCluster();
+    const makeIdentityRow = (db: string) => ({
+      db,
+      role: "postgres",
+      server_port: 55432,
+      data_dir: dataDir,
+      rolsuper: true,
+      rolcreaterole: true,
+      rolcreatedb: true,
+    });
+
+    // A) Partial creation: 1st CREATE succeeds, 2nd fails -> drops ONLY 1st DB and keeps original error.
+    const droppedPartial: string[] = [];
+    let createCount = 0;
+    await expect(
+      runMigrationHistoryVerification({
+        env: {
+          ADMIN_DATABASE_URL: "postgresql://postgres:secret-canary@127.0.0.1:55432/postgres",
+          LOCAL_PG_PORT: "55432",
+        },
+        expectedDataDir: dataDir,
+        createClient: () => ({
+          connect: vi.fn(async () => {}),
+          end: vi.fn(async () => {}),
+          query: vi.fn(async (sql: string) => {
+            if (sql.includes("inet_server_port()")) {
+              return { rows: [makeIdentityRow("postgres")], rowCount: 1 };
+            }
+            if (/^CREATE DATABASE/i.test(sql)) {
+              createCount += 1;
+              if (createCount === 2) throw new Error("disk full on second db");
+              return { rows: [], rowCount: 0 };
+            }
+            if (/^DROP DATABASE/i.test(sql)) {
+              droppedPartial.push(sql);
+              return { rows: [], rowCount: 0 };
+            }
+            return { rows: [], rowCount: 0 };
+          }),
+        }),
+        logger: () => {},
+        errorLogger: () => {},
+      }),
+    ).rejects.toThrow("disk full on second db");
+    expect(droppedPartial).toHaveLength(1);
+
+    // B) Both verification and cleanup fail -> attempts dropping BOTH DBs, logs sanitised error, preserves original error.
+    const droppedBoth: string[] = [];
+    const loggedErrors: string[] = [];
+    await expect(
+      runMigrationHistoryVerification({
+        env: {
+          ADMIN_DATABASE_URL: "postgresql://postgres:secret-canary@127.0.0.1:55432/postgres",
+          LOCAL_PG_PORT: "55432",
+        },
+        expectedDataDir: dataDir,
+        createClient: (url: string) => {
+          const dbName = new URL(url).pathname.slice(1);
+          return {
+            connect: vi.fn(async () => {}),
+            end: vi.fn(async () => {}),
+            query: vi.fn(async (sql: string) => {
+              if (sql.includes("inet_server_port()")) {
+                return { rows: [makeIdentityRow(dbName)], rowCount: 1 };
+              }
+              if (/^DROP DATABASE/i.test(sql)) {
+                droppedBoth.push(sql);
+                throw new Error("postgresql://postgres:secret-canary@127.0.0.1:55432/postgres");
+              }
+              return { rows: [], rowCount: 0 };
+            }),
+          };
+        },
+        runMigrationsUpFn: async () => {
+          throw new Error("primary verification boom");
+        },
+        logger: () => {},
+        errorLogger: (msg: string) => loggedErrors.push(msg),
+      }),
+    ).rejects.toThrow("primary verification boom");
+    expect(droppedBoth).toHaveLength(2);
+    expect(loggedErrors).toHaveLength(1);
+    expect(loggedErrors[0]).not.toContain("secret-canary");
+    expect(loggedErrors[0]).not.toContain("postgresql://");
+
+    // C) Verification succeeds, cleanup fails -> throws Refusing to report success (exits non-zero) & logs sanitised error.
+    const cleanupOnlyErrors: string[] = [];
+    const droppedC: string[] = [];
+    await expect(
+      runMigrationHistoryVerification({
+        env: {
+          ADMIN_DATABASE_URL: "postgresql://postgres:secret-canary@127.0.0.1:55432/postgres",
+          LOCAL_PG_PORT: "55432",
+        },
+        expectedDataDir: dataDir,
+        createClient: (url: string) => {
+          const dbName = new URL(url).pathname.slice(1);
+          return {
+            connect: vi.fn(async () => {}),
+            end: vi.fn(async () => {}),
+            query: vi.fn(async (sql: string, params?: unknown[]) => {
+              if (sql.includes("inet_server_port()")) {
+                return { rows: [makeIdentityRow(dbName)], rowCount: 1 };
+              }
+              if (sql.includes("has_function_privilege")) {
+                return { rows: [{ pub_exec: false }], rowCount: 1 };
+              }
+              if (sql.includes("SELECT user_title FROM app.resources")) {
+                return { rows: [{ user_title: "Keep Across Down/Up" }], rowCount: 1 };
+              }
+              if (sql.includes("INSERT INTO app.email_delivery_quotas")) {
+                const [rawUser, hashedUser, rawUnicode, gHour, gDay] = params as string[];
+                const { createHash } = await import("node:crypto");
+                const uniId = rawUnicode!.slice("user:".length, rawUnicode!.indexOf(":day:"));
+                const day = rawUser!.slice(rawUser!.lastIndexOf(":") + 1);
+                const hashedUnicode = `u:${createHash("sha256").update(uniId, "utf8").digest("hex")}:day:${day}`;
+                capturedQuotaRows = [
+                  { bucket_key: hashedUser!, sent_count: 23 },
+                  { bucket_key: hashedUnicode, sent_count: 9 },
+                  { bucket_key: gHour!, sent_count: 17 },
+                  { bucket_key: gDay!, sent_count: 42 },
+                ];
+                return { rows: [], rowCount: 5 };
+              }
+              if (sql.includes("FROM app.email_delivery_quotas")) {
+                return { rows: capturedQuotaRows, rowCount: capturedQuotaRows.length };
+              }
+              if (sql.includes("app.reserve_email_delivery")) {
+                return {
+                  rows: [{ outcome: "quota_limited", reason_code: "USER_DAILY_QUOTA_EXCEEDED" }],
+                  rowCount: 1,
+                };
+              }
+              if (/^DROP DATABASE/i.test(sql)) {
+                droppedC.push(sql);
+                if (droppedC.length === 1) {
+                  throw new Error("postgresql://postgres:secret-canary@127.0.0.1:55432/postgres");
+                }
+                return { rows: [], rowCount: 0 };
+              }
+              return { rows: [], rowCount: 0 };
+            }),
+          };
+        },
+        runMigrationsUpFn: async () => [],
+        runMigrationsDownFn: async (_opts: unknown, count?: number) => {
+          if (count === 1) throw new Error("forward-only");
+          return [];
+        },
+        getMigrationStatusFn: (() => {
+          let i = 0;
+          return async () => {
+            const n = [16, 14, 5, 16][i++] ?? 16;
+            return { applied: Array.from({ length: n }, (_, k) => `m${k + 1}`), pending: [] };
+          };
+        })(),
+        logger: () => {},
+        errorLogger: (msg: string) => cleanupOnlyErrors.push(msg),
+      }),
+    ).rejects.toThrow(
+      /Refusing to report success: disposable migration verification cleanup failed/,
+    );
+
+    expect(droppedC).toHaveLength(2);
+    expect(cleanupOnlyErrors).toHaveLength(1);
+    expect(cleanupOnlyErrors[0]).not.toContain("secret-canary");
+    expect(cleanupOnlyErrors[0]).not.toContain("postgresql://");
   });
 });

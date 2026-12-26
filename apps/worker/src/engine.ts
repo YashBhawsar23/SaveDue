@@ -1134,11 +1134,13 @@ export async function runWorkerBatch({
 
         let claimed: ClaimedBackgroundJob[];
         try {
+          const supportedJobTypes = registry.listTypes();
           claimed = await awaitDbWithinDeadline("claimJobs", claimDeadlineMs, nowMs, () =>
             repo.claimJobs(pool, {
               workerId: config.WORKER_ID,
               batchSize: 1,
               leaseDurationMs: config.WORKER_LEASE_DURATION_MS,
+              ...(supportedJobTypes.length > 0 ? { supportedJobTypes } : {}),
               deadlineMs: claimDeadlineMs,
               timeoutMs: claimTimeoutMs,
               nowMs,

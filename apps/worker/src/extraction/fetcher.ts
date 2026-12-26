@@ -1018,6 +1018,11 @@ export async function secureFetchHtml(
           deadlineMs,
         );
       } catch {
+        if (options.signal?.aborted) {
+          return fail("EXTRACTION_CANCELLED", true, startedAt, nowMs, {
+            httpStatus: hopResult.httpStatus,
+          });
+        }
         return fail("TIMEOUT", true, startedAt, nowMs, { httpStatus: hopResult.httpStatus });
       }
     }

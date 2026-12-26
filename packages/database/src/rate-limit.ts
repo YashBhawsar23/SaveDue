@@ -75,14 +75,32 @@ export async function checkAndIncrementRateLimit(
 }
 
 /**
- * Removes expired rate-limit entries older than `maxAgeSeconds` to keep storage bounded.
+ * Removes expired rate-limit entries older than `maxAgeSeconds` in bounded batches
+ * using `FOR UPDATE SKIP LOCKED` and outer expiry-predicate revalidation so
+ * concurrent cleanups never block each other or delete counters refreshed after
+ * candidate selection.
  */
 export async function cleanupExpiredRateLimits(
   pool: Pool,
   maxAgeSeconds: number = 86_400,
   nowMs: number = Date.now(),
+  batchSize: number = 500,
 ): Promise<number> {
   const cutoff = nowMs - Math.max(60, Math.floor(maxAgeSeconds)) * 1000;
-  const res = await pool.query("DELETE FROM app.rate_limits WHERE last_request < $1", [cutoff]);
+  const safeBatch = Math.max(1, Math.min(5000, Math.floor(batchSize)));
+  const res = await pool.query(
+    `WITH candidates AS (
+       SELECT id FROM app.rate_limits
+       WHERE last_request < $1
+       ORDER BY last_request ASC, id ASC
+       LIMIT $2
+       FOR UPDATE SKIP LOCKED
+     )
+     DELETE FROM app.rate_limits AS rl
+     USING candidates AS c
+     WHERE rl.id = c.id
+       AND rl.last_request < $1`,
+    [cutoff, safeBatch],
+  );
   return res.rowCount ?? 0;
 }

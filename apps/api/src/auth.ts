@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import {
+  buildRateLimitKey,
+  checkAndIncrementRateLimit,
   deleteResetVerificationsForUser,
   ensureUserPreferencesTx,
   getCredentialPasswordHash,
@@ -226,6 +228,18 @@ export function createAuthInstance({
     rateLimit: {
       enabled: config.AUTH_RATE_LIMIT_ENABLED,
       storage: "database",
+      customStorage: {
+        consume: async (key, rule) => {
+          const decision = await checkAndIncrementRateLimit(pool, buildRateLimitKey("ba", key), {
+            windowSeconds: rule.window,
+            max: rule.max,
+          });
+          return {
+            allowed: decision.allowed,
+            retryAfter: decision.allowed ? null : decision.retryAfterSeconds,
+          };
+        },
+      },
       modelName: "rate_limits",
       fields: {
         lastRequest: "last_request",

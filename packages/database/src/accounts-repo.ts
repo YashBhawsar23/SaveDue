@@ -272,22 +272,58 @@ export async function deleteResetVerificationsForUser(pool: Pool, userId: string
 }
 
 /**
- * Removes expired sessions and expired verification rows to keep storage bounded.
+ * Removes expired sessions and expired verification rows in bounded batches
+ * using `FOR UPDATE SKIP LOCKED` and outer expiry-predicate revalidation so
+ * concurrent cleanups never block each other or delete records refreshed after
+ * candidate selection. Supervises both queries with `Promise.allSettled` so a
+ * failure in one never abandons the other before shutdown closes the pool.
  */
 export async function cleanupExpiredAuthRecords(
   pool: Pool,
   absoluteMaxLifetimeMs: number,
+  batchSize: number = 500,
 ): Promise<{ deletedSessions: number; deletedVerifications: number }> {
   const oldestAllowedCreatedAt = new Date(Date.now() - absoluteMaxLifetimeMs);
-  const [sessionsRes, verificationsRes] = await Promise.all([
-    pool.query(`DELETE FROM app.sessions WHERE expires_at <= now() OR created_at <= $1`, [
-      oldestAllowedCreatedAt,
-    ]),
-    pool.query(`DELETE FROM app.verifications WHERE expires_at <= now()`),
+  const safeBatch = Math.max(1, Math.min(5000, Math.floor(batchSize)));
+  const [sessionsRes, verificationsRes] = await Promise.allSettled([
+    pool.query(
+      `WITH candidates AS (
+         SELECT id FROM app.sessions
+         WHERE expires_at <= now() OR created_at <= $1
+         ORDER BY expires_at ASC, id ASC
+         LIMIT $2
+         FOR UPDATE SKIP LOCKED
+       )
+       DELETE FROM app.sessions AS s
+       USING candidates AS c
+       WHERE s.id = c.id
+         AND (s.expires_at <= now() OR s.created_at <= $1)`,
+      [oldestAllowedCreatedAt, safeBatch],
+    ),
+    pool.query(
+      `WITH candidates AS (
+         SELECT id FROM app.verifications
+         WHERE expires_at <= now()
+         ORDER BY expires_at ASC, id ASC
+         LIMIT $1
+         FOR UPDATE SKIP LOCKED
+       )
+       DELETE FROM app.verifications AS v
+       USING candidates AS c
+       WHERE v.id = c.id
+         AND v.expires_at <= now()`,
+      [safeBatch],
+    ),
   ]);
+  if (sessionsRes.status === "rejected") {
+    throw sessionsRes.reason;
+  }
+  if (verificationsRes.status === "rejected") {
+    throw verificationsRes.reason;
+  }
   return {
-    deletedSessions: sessionsRes.rowCount ?? 0,
-    deletedVerifications: verificationsRes.rowCount ?? 0,
+    deletedSessions: sessionsRes.value.rowCount ?? 0,
+    deletedVerifications: verificationsRes.value.rowCount ?? 0,
   };
 }
 
