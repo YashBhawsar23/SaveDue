@@ -9,6 +9,7 @@ import {
 } from "../../lib/enrichment-api.js";
 import { describeQueryError } from "../../lib/data-hooks.js";
 import { invalidateDashboard } from "../../lib/dashboard-invalidation.js";
+import { invalidateRelatedResources } from "../../lib/related-invalidation.js";
 import { queryKeys } from "../../lib/query-keys.js";
 import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../../lib/query-utils.js";
 import { remindersApi } from "../../lib/reminders-api.js";
@@ -347,6 +348,7 @@ export function EnrichmentPanel({
         await queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) });
         await queryClient.invalidateQueries({ queryKey: ["categories", userId] });
         await queryClient.invalidateQueries({ queryKey: ["tags", userId] });
+        void invalidateRelatedResources(queryClient, userId);
         await invalidateDashboard(queryClient, userId);
         toast.push("Suggestion applied to your link.", "success");
       }

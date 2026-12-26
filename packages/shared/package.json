@@ -45,6 +45,10 @@
       "types": "./dist/notifications.d.ts",
       "import": "./dist/notifications.js"
     },
+    "./intelligence": {
+      "types": "./dist/intelligence.d.ts",
+      "import": "./dist/intelligence.js"
+    },
     "./env": {
       "types": "./dist/env.d.ts",
       "import": "./dist/env.js"

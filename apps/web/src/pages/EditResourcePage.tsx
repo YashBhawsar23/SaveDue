@@ -34,6 +34,7 @@ import {
 } from "../lib/data-hooks.js";
 import { useDirtyGuard } from "../lib/dirty-guard-hooks.js";
 import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
+import { invalidateRelatedResources } from "../lib/related-invalidation.js";
 import { queryKeys } from "../lib/query-keys.js";
 import { ApiRequestError, useAuthExpiryRedirect } from "../lib/query-utils.js";
 import {
@@ -411,6 +412,7 @@ function EditResourceForm({ initial, userId }: { initial: ResourceDetail; userId
       return;
     }
 
+    void invalidateRelatedResources(queryClient, userId);
     queryClient.setQueryData(queryKeys.resourceDetail(userId, res.data.id), res.data);
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),

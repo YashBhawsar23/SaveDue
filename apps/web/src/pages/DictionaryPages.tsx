@@ -29,6 +29,7 @@ import {
   type DictionaryListPage,
 } from "../lib/organisation-api.js";
 import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
+import { invalidateRelatedResources } from "../lib/related-invalidation.js";
 import { queryKeys } from "../lib/query-keys.js";
 import {
   ApiRequestError,
@@ -138,6 +139,7 @@ function DictionaryManager({ kind, listQuery }: { kind: Dictionary; listQuery: D
       if (!isCategories) {
         await queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) });
       }
+      void invalidateRelatedResources(queryClient, userId);
       await invalidateDashboard(queryClient, userId);
       if (!isCurrentSession(vars.capturedGen)) return;
       toast.push(`Renamed to "${updated.name}".`, "success");
@@ -203,6 +205,7 @@ function DictionaryManager({ kind, listQuery }: { kind: Dictionary; listQuery: D
       setDeleteTarget(null);
       await queryClient.invalidateQueries({ queryKey: key });
       await queryClient.invalidateQueries({ queryKey: queryKeys.resources(userId) });
+      void invalidateRelatedResources(queryClient, userId);
       await invalidateDashboard(queryClient, userId);
       if (!isCurrentSession(vars.capturedGen)) return;
       toast.push(`${SingularTitle} deleted.`, "success");

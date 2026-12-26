@@ -33,6 +33,7 @@ import {
   useAuthExpiryRedirect,
 } from "../lib/query-utils.js";
 import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
+import { invalidateRelatedResources } from "../lib/related-invalidation.js";
 import { queryKeys } from "../lib/query-keys.js";
 import {
   formatTimestamp,
@@ -47,6 +48,7 @@ import {
 } from "../lib/resources-api.js";
 import { Link } from "../router.js";
 import { EnrichmentPanel } from "../components/resources/EnrichmentPanel.js";
+import { RelatedResourcesPanel } from "../components/resources/RelatedResourcesPanel.js";
 import { ResourceReminderCard } from "../components/resources/ResourceReminderCard.js";
 import { useRouter } from "../router-hooks.js";
 
@@ -225,6 +227,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
     onMutate: () => setActionError(null),
     onSuccess: async (updated, vars) => {
       if (!isCurrentSession(vars.capturedGen)) return;
+      void invalidateRelatedResources(queryClient, userId);
       queryClient.setQueryData(queryKeys.resourceDetail(userId, updated.id), updated);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
@@ -269,6 +272,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
       unwrapVoidResult(await resourcesApi.delete(resourceId), "Unable to delete this link."),
     onSuccess: async (_data, capturedGen) => {
       if (!isCurrentSession(capturedGen)) return;
+      void invalidateRelatedResources(queryClient, userId);
       queryClient.removeQueries({ queryKey: queryKeys.resourceDetail(userId, resourceId) });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
@@ -768,6 +772,12 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
           userTimezone={userTimezone}
           isArchived={archived}
           hasActiveReminder={resource.activeReminder !== null}
+        />
+
+        <RelatedResourcesPanel
+          resourceId={resource.id}
+          enabled={validId}
+          extractionStatus={resource.extraction.status}
         />
 
         <footer className="border-t border-border pt-4">
