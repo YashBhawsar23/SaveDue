@@ -55,6 +55,9 @@ export class MemoryReminderEmailAdapter implements ReminderEmailAdapter {
     if (signal?.aborted) {
       return { outcome: "retryable_failure", errorCode: "ABORTED_BEFORE_SEND" };
     }
+    if (/[\r\n]/.test(message.subject) || /[\r\n]/.test(message.unsubscribeUrl)) {
+      return { outcome: "permanent_failure", errorCode: "INVALID_EMAIL_HEADER_VALUE" };
+    }
     const id = randomUUID();
     this.messages.push({ ...message, id, createdAt: new Date().toISOString() });
     return { outcome: "accepted", providerReference: `mem-${id}` };
@@ -82,6 +85,9 @@ export class LocalOutboxReminderEmailAdapter implements ReminderEmailAdapter {
   ): Promise<ReminderEmailSendResult> {
     if (signal?.aborted) {
       return { outcome: "retryable_failure", errorCode: "ABORTED_BEFORE_SEND" };
+    }
+    if (/[\r\n]/.test(message.subject) || /[\r\n]/.test(message.unsubscribeUrl)) {
+      return { outcome: "permanent_failure", errorCode: "INVALID_EMAIL_HEADER_VALUE" };
     }
     fs.mkdirSync(this.outboxDir, { recursive: true, mode: 0o700 });
     const id = randomUUID();
@@ -126,9 +132,15 @@ async function readBoundedText(
   maxBytes: number,
 ): Promise<{ ok: true; text: string } | { ok: false; errorCode: string }> {
   const contentLength = response.headers.get("content-length");
-  if (contentLength && Number(contentLength) > maxBytes) {
-    await response.body?.cancel().catch(() => {});
-    return { ok: false, errorCode: "PROVIDER_RESPONSE_TOO_LARGE" };
+  if (contentLength !== null && contentLength.trim() !== "") {
+    const parsedLength = Number(contentLength);
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      return { ok: false, errorCode: "PROVIDER_RESPONSE_TOO_LARGE" };
+    }
+    if (!Number.isFinite(parsedLength) || parsedLength < 0) {
+      // Ignore malformed/negative Content-Length and rely on the streaming byte cap below.
+    }
   }
   if (!response.body) {
     return { ok: true, text: "" };
@@ -224,6 +236,9 @@ export class BrevoReminderEmailAdapter implements ReminderEmailAdapter {
   ): Promise<ReminderEmailSendResult> {
     if (signal?.aborted) {
       return { outcome: "retryable_failure", errorCode: "ABORTED_BEFORE_SEND" };
+    }
+    if (/[\r\n]/.test(message.subject) || /[\r\n]/.test(message.unsubscribeUrl)) {
+      return { outcome: "permanent_failure", errorCode: "INVALID_EMAIL_HEADER_VALUE" };
     }
 
     const controller = new AbortController();

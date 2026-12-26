@@ -39,6 +39,7 @@ function makeAuth(): AuthContextValue {
     error: null,
     signOutWarning: null,
     clearSignOutWarning: () => undefined,
+    retryCooldownSeconds: 0,
     refresh: async () => null,
     clearAccount: () => undefined,
     setAccount: () => undefined,

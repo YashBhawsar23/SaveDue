@@ -86,6 +86,13 @@ export function registerOrganisationRoutes(
         return p.code(201).send(entry(row!));
       },
     );
+    const listDictionaryQuerySchema = z
+      .object({
+        limit: listResourcesQuerySchema.shape.limit,
+        cursor: listResourcesQuerySchema.shape.cursor,
+      })
+      .strict();
+
     api.get(
       base,
       {
@@ -93,7 +100,7 @@ export function registerOrganisationRoutes(
         schema: {
           tags,
           summary: "List owned " + kind + " newest first",
-          querystring: listResourcesQuerySchema,
+          querystring: listDictionaryQuerySchema,
           response: {
             ...errors,
             200: z.object({

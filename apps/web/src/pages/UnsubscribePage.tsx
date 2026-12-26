@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert } from "../components/ui/Alert.js";
 import { Button } from "../components/ui/Button.js";
 import { buttonClassName } from "../components/ui/button-styles.js";
@@ -7,75 +7,182 @@ import { Link } from "../router.js";
 import { useRouter } from "../router-hooks.js";
 
 type LookupResult =
-  | { token: string; kind: "valid" }
-  | { token: string; kind: "invalid" }
-  | { token: string; kind: "expired" }
-  | { token: string; kind: "error"; message: string };
+  | { gen: number; token: string; kind: "valid" }
+  | { gen: number; token: string; kind: "invalid" }
+  | { gen: number; token: string; kind: "expired" }
+  | { gen: number; token: string; kind: "error"; message: string };
+
+function readUnsubscribeToken(search: string): string {
+  return new URLSearchParams(search).get("token")?.trim() ?? "";
+}
 
 /**
  * Public confirmation-gated unsubscribe page.
  * Visiting via GET NEVER mutates preferences so link scanners cannot unsubscribe users.
+ * Every async lookup and confirmation is fenced by a monotonic navigation generation
+ * and operation sequence so A -> B -> A transitions, back/forward, and unmount/remount
+ * can never apply obsolete responses to a newer context.
  */
 export function UnsubscribePage() {
   const { location } = useRouter();
-  const token = new URLSearchParams(location.search).get("token")?.trim() ?? "";
+  const urlToken = readUnsubscribeToken(location.search);
 
+  const [navState, setNavState] = useState<{ gen: number; token: string }>(() => ({
+    gen: 0,
+    token: urlToken,
+  }));
+  const activeTokenRef = useRef<string>(urlToken);
+  const navGenRef = useRef<number>(0);
+  const opSeqRef = useRef<number>(0);
   const [lookupResult, setLookupResult] = useState<LookupResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [confirmed, setConfirmed] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [confirmedFor, setConfirmedFor] = useState<{ gen: number; token: string } | null>(null);
+  const [submitErrorFor, setSubmitErrorFor] = useState<{
+    gen: number;
+    token: string;
+    message: string;
+  } | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    if (!token) return;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      // Do NOT bump `navGenRef` on unmount cleanup: in React StrictMode simulated
+      // unmount/remount re-runs effects on the same fiber while `navState.gen` stays
+      // unchanged. `mountedRef` + `AbortController` + `opSeqRef` safely fence unmount.
+      opSeqRef.current += 1;
+    };
+  }, []);
+
+  // Track the exact router location object reference: `RouterProvider` produces a new
+  // `location` object strictly on real navigation / popstate (never on our `replaceState` scrub).
+  const prevLocRef = useRef(location);
+
+  // Scrub initial token on mount while preserving router history state.
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.location.search.includes("token=")) {
+      window.history.replaceState(window.history.state, "", "/unsubscribe");
+    }
+  }, []);
+
+  // Synchronise active token and bump navigation generation whenever a real navigation occurs.
+  useEffect(() => {
+    if (prevLocRef.current === location) return;
+    prevLocRef.current = location;
+
+    const nextGen = navGenRef.current + 1;
+    navGenRef.current = nextGen;
+    opSeqRef.current += 1;
+    const nextToken = readUnsubscribeToken(location.search);
+    activeTokenRef.current = nextToken;
+    setNavState({ gen: nextGen, token: nextToken });
+    setLookupResult(null);
+    setConfirmedFor(null);
+    setSubmitErrorFor(null);
+    setSubmitting(false);
+
+    if (typeof window !== "undefined" && window.location.search.includes("token=")) {
+      // Scrub token from URL while preserving router history state (including `__srIdx`).
+      window.history.replaceState(window.history.state, "", "/unsubscribe");
+    }
+  }, [location]);
+
+  useEffect(() => {
+    const capturedGen = navState.gen;
+    const capturedToken = navState.token;
+    if (!capturedToken) return;
     const controller = new AbortController();
     void notificationsApi
-      .lookupUnsubscribe(token, controller.signal)
+      .lookupUnsubscribe(capturedToken, controller.signal)
       .then((res) => {
-        if (controller.signal.aborted) return;
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          navGenRef.current !== capturedGen ||
+          activeTokenRef.current !== capturedToken
+        ) {
+          return;
+        }
         if (!res.ok || !res.data) {
           setLookupResult({
-            token,
+            gen: capturedGen,
+            token: capturedToken,
             kind: "error",
             message: "Unable to check this unsubscribe link right now.",
           });
           return;
         }
         setLookupResult(
-          res.data.valid ? { token, kind: "valid" } : { token, kind: res.data.reason },
+          res.data.valid
+            ? { gen: capturedGen, token: capturedToken, kind: "valid" }
+            : { gen: capturedGen, token: capturedToken, kind: res.data.reason },
         );
       })
       .catch(() => {
-        if (!controller.signal.aborted) {
-          setLookupResult({
-            token,
-            kind: "error",
-            message: "Unable to check this unsubscribe link right now.",
-          });
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          navGenRef.current !== capturedGen ||
+          activeTokenRef.current !== capturedToken
+        ) {
+          return;
         }
+        setLookupResult({
+          gen: capturedGen,
+          token: capturedToken,
+          kind: "error",
+          message: "Unable to check this unsubscribe link right now.",
+        });
       });
     return () => controller.abort();
-  }, [token]);
+  }, [navState]);
 
-  const effectiveLookup = !token
+  const effectiveLookup = !navState.token
     ? ({ kind: "invalid" } as const)
-    : lookupResult?.token === token
+    : lookupResult?.gen === navState.gen && lookupResult?.token === navState.token
       ? lookupResult
       : ({ kind: "loading" } as const);
 
+  const confirmed =
+    Boolean(navState.token) &&
+    confirmedFor?.gen === navState.gen &&
+    confirmedFor?.token === navState.token;
+  const submitError =
+    navState.token &&
+    submitErrorFor?.gen === navState.gen &&
+    submitErrorFor?.token === navState.token
+      ? submitErrorFor.message
+      : null;
+
   const handleConfirm = async () => {
-    if (!token || submitting) return;
+    const capturedGen = navGenRef.current;
+    const reviewedToken = activeTokenRef.current;
+    if (!reviewedToken || submitting || effectiveLookup.kind !== "valid") return;
+    const capturedOp = ++opSeqRef.current;
     setSubmitting(true);
-    setSubmitError(null);
-    const res = await notificationsApi.confirmUnsubscribe(token);
-    setSubmitting(false);
-    if (!res.ok || !res.data?.unsubscribed) {
-      setSubmitError(
-        res.message ??
-          "This unsubscribe link is invalid or expired. Sign in to update notification preferences.",
-      );
+    setSubmitErrorFor(null);
+    const res = await notificationsApi.confirmUnsubscribe(reviewedToken);
+    if (
+      !mountedRef.current ||
+      navGenRef.current !== capturedGen ||
+      opSeqRef.current !== capturedOp ||
+      activeTokenRef.current !== reviewedToken
+    ) {
       return;
     }
-    setConfirmed(true);
+    setSubmitting(false);
+    if (!res.ok || !res.data?.unsubscribed) {
+      setSubmitErrorFor({
+        gen: capturedGen,
+        token: reviewedToken,
+        message:
+          res.message ??
+          "This unsubscribe link is invalid or expired. Sign in to update notification preferences.",
+      });
+      return;
+    }
+    setConfirmedFor({ gen: capturedGen, token: reviewedToken });
   };
 
   return (

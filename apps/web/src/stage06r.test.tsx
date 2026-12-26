@@ -39,7 +39,7 @@ function mePayload(id: string, name: string, email: string, sessionId: string): 
       id: sessionId,
       createdAt: "2026-01-01T00:00:00.000Z",
       updatedAt: "2026-01-01T00:00:00.000Z",
-      expiresAt: "2026-02-01T00:00:00.000Z",
+      expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
     },
   };
 }

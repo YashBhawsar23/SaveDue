@@ -4,7 +4,7 @@ import { useAuth } from "../../auth-hooks.js";
 import { describeQueryError } from "../../lib/data-hooks.js";
 import { notificationsApi, type NotificationPreferencesDto } from "../../lib/notifications-api.js";
 import { queryKeys } from "../../lib/query-keys.js";
-import { unwrapApiResult, useAuthExpiryRedirect } from "../../lib/query-utils.js";
+import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../../lib/query-utils.js";
 import { Alert } from "../ui/Alert.js";
 import { Badge } from "../ui/Badge.js";
 import { useToast } from "../ui/toast-hooks.js";
@@ -20,11 +20,22 @@ export function NotificationPreferencesCard() {
   const prefsQuery = useQuery({
     queryKey: queryKeys.notificationPreferences(userId),
     enabled: Boolean(userId),
-    queryFn: async ({ signal }) =>
-      unwrapApiResult(
-        await notificationsApi.getPreferences(signal),
-        "Unable to load notification preferences.",
-      ),
+    queryFn: async ({ signal }) => {
+      const capturedGen = sessionGeneration;
+      const res = await notificationsApi.getPreferences(signal);
+      if (signal.aborted || res.aborted) {
+        throw new DOMException(res.message || "Request was cancelled.", "AbortError");
+      }
+      if (!isCurrentSession(capturedGen)) {
+        throw new DOMException("Session changed before response arrived.", "AbortError");
+      }
+      if (!res.ok || !res.data) {
+        const apiError = new ApiRequestError(res, "Unable to load notification preferences.");
+        handleAuthExpiry(apiError, capturedGen);
+        throw apiError;
+      }
+      return res.data;
+    },
   });
 
   const updateMutation = useMutation({

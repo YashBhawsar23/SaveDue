@@ -21,7 +21,12 @@ export interface AuthContextValue {
   /** Non-sensitive sign-out status notice when a previous sign-out could not be confirmed. */
   signOutWarning: string | null;
   clearSignOutWarning: () => void;
-  refresh: (options?: { broadcastOnSignIn?: boolean }) => Promise<MePayload | null>;
+  /** Remaining Retry-After cooldown seconds before background revalidation may retry (0 when ready). */
+  retryCooldownSeconds: number;
+  refresh: (options?: {
+    broadcastOnSignIn?: boolean;
+    mode?: "revalidate" | "establish";
+  }) => Promise<MePayload | null>;
   clearAccount: (options?: { broadcast?: AuthBroadcastEvent }) => void;
   setAccount: (
     payload: MePayload,

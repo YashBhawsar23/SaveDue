@@ -290,6 +290,27 @@ async function configureDatabasePrivileges(
       }
     }
 
+    // FIX-S17R-07: Revoke any historical cross-environment grants (e.g. from migrations 0003/0004)
+    // across all existing tables, sequences, and functions in schema app.
+    for (const role of blockedRoles) {
+      await dbClient.query(`REVOKE ALL ON ALL TABLES IN SCHEMA app FROM "${role}"`);
+      await dbClient.query(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA app FROM "${role}"`);
+      await dbClient.query(`REVOKE ALL ON ALL FUNCTIONS IN SCHEMA app FROM "${role}"`);
+    }
+
+    // Keep superseded v1 app.reserve_ai_budget revoked from non-owner roles if present.
+    const v1BudgetCheck = await dbClient.query(
+      `SELECT to_regprocedure('app.reserve_ai_budget(text,integer,integer,integer)') AS oid`,
+    );
+    if (v1BudgetCheck.rows[0]?.oid) {
+      await dbClient.query(
+        "REVOKE ALL ON FUNCTION app.reserve_ai_budget(text, integer, integer, integer) FROM PUBLIC",
+      );
+      await dbClient.query(
+        `REVOKE ALL ON FUNCTION app.reserve_ai_budget(text, integer, integer, integer) FROM "${appRole}", "${workerRole}"`,
+      );
+    }
+
     const pgmigCheck = await dbClient.query("SELECT to_regclass('app.pgmigrations') AS oid");
     if (pgmigCheck.rows[0]?.oid) {
       await dbClient.query("REVOKE ALL ON TABLE app.pgmigrations FROM PUBLIC");

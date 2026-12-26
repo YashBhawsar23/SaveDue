@@ -425,22 +425,16 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
     );
     expect(dupAfterDone.status).toBe("duplicate");
 
-    // Genuine legacy pre-0008 row (request_schedule_kind = NULL after upgrade) fails closed with conflict!
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 6);
-    let legacyJobId = "";
-    try {
-      const legacyInsert = await withUserTransaction(appPool, bob.userId, (tx) =>
-        tx.query<{ id: string }>(
-          `INSERT INTO app.background_jobs (user_id, resource_id, job_type, max_attempts, idempotency_key, payload)
-           VALUES ($1, $2, 'test.legacy', 3, 'legacy-1', '{}'::jsonb)
-           RETURNING id`,
-          [bob.userId, bob.resourceId],
-        ),
-      );
-      legacyJobId = legacyInsert.rows[0]!.id;
-    } finally {
-      await runMigrationsUp({ databaseUrl: testMigrationUrl });
-    }
+    // Genuine legacy pre-0008 row (request_schedule_kind = NULL, requested_run_at = NULL) fails closed with conflict!
+    const legacyInsert = await withUserTransaction(appPool, bob.userId, (tx) =>
+      tx.query<{ id: string }>(
+        `INSERT INTO app.background_jobs (user_id, resource_id, job_type, max_attempts, idempotency_key, payload, request_schedule_kind, requested_run_at)
+         VALUES ($1, $2, 'test.legacy', 3, 'legacy-1', '{}'::jsonb, NULL, NULL)
+         RETURNING id`,
+        [bob.userId, bob.resourceId],
+      ),
+    );
+    const legacyJobId = legacyInsert.rows[0]!.id;
     const upgradedLegacy = await withUserTransaction(appPool, bob.userId, (tx) =>
       getJobByIdForUser(tx, bob.userId, legacyJobId),
     );
@@ -624,9 +618,15 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
     expect(stats.queued).toBe(1);
     expect(stats.succeeded).toBe(0);
 
-    // Disposable migration 0014..0009 down & re-up preserves queued row & stage markers.
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 6);
+    // Migration 0016 is intentionally forward-only; queued row & stage markers remain intact.
+    await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
+      /forward-only/i,
+    );
     expect(await checkDatabaseReadiness(appPool, { requiredStageVersion: "stage-08" })).toEqual({
+      ready: false,
+      reason: "migrations_missing",
+    });
+    expect(await checkDatabaseReadiness(appPool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: true,
     });
     await runMigrationsUp({ databaseUrl: testMigrationUrl });

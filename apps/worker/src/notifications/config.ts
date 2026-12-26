@@ -8,6 +8,14 @@ import {
 } from "@saved-resources/shared";
 import { z } from "zod";
 
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 const notificationWorkerConfigSchema = z
   .object({
     NODE_ENV: nodeEnvSchema.default("development"),
@@ -15,7 +23,15 @@ const notificationWorkerConfigSchema = z
     REMINDER_EMAIL_OUTBOX_DIR: z.string().trim().min(1).max(512).optional(),
     REMINDER_BREVO_API_KEY: z.string().trim().min(8).max(512).optional(),
     REMINDER_EMAIL_FROM_ADDRESS: z.string().trim().email().max(254).optional(),
-    REMINDER_EMAIL_FROM_NAME: z.string().trim().min(1).max(100).default("SaveDue"),
+    REMINDER_EMAIL_FROM_NAME: z
+      .string()
+      .trim()
+      .min(1)
+      .max(100)
+      .refine((v) => !hasControlChars(v), {
+        message: "REMINDER_EMAIL_FROM_NAME must not contain control characters.",
+      })
+      .default("SaveDue"),
     REMINDER_EMAIL_TIMEOUT_MS: z.coerce.number().int().min(500).max(30_000).default(5_000),
     REMINDER_APP_PUBLIC_ORIGIN: z
       .string()

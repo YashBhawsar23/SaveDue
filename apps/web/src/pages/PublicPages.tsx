@@ -6,7 +6,7 @@ import {
   validatePasswordPolicy,
 } from "@saved-resources/shared/auth-validation";
 import { APP_DISPLAY_NAME, APP_DISPLAY_TAGLINE } from "@saved-resources/shared/constants";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { authApi } from "../api.js";
 import { useAuth } from "../auth-hooks.js";
 import { PasswordField } from "../components/PasswordField.js";
@@ -311,7 +311,7 @@ export function SignInPage() {
       return;
     }
 
-    const me = await refresh({ broadcastOnSignIn: true });
+    const me = await refresh({ mode: "establish", broadcastOnSignIn: true });
     if (!me) {
       setError("Your session could not be established. Please try again.");
       return;
@@ -598,29 +598,67 @@ export function ForgotPasswordPage() {
 
 export function ResetPasswordPage() {
   const { location, navigate } = useRouter();
-  const [token, setToken] = useState<string>(() => {
-    const params = new URLSearchParams(location.search);
-    return params.get("token") ?? "";
-  });
+  const initialParams = new URLSearchParams(location.search);
+  const [token, setToken] = useState<string>(() => initialParams.get("token") ?? "");
   const [newPassword, setNewPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(() => {
-    const params = new URLSearchParams(location.search);
-    return params.get("error") ? "This reset link is invalid or has expired." : null;
-  });
+  const [error, setError] = useState<string | null>(() =>
+    initialParams.get("error") ? "This reset link is invalid or has expired." : null,
+  );
+  const activeTokenRef = useRef<string>(token);
+  const navGenRef = useRef(0);
+  const opSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevLocRef = useRef(location);
 
   useEffect(() => {
-    // Scrub sensitive reset token from the browser address bar once captured in memory.
-    if (window.location.search.includes("token=")) {
-      window.history.replaceState(null, "", "/reset-password");
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      // Do NOT bump `navGenRef` on unmount cleanup so React StrictMode simulated
+      // remount stays in lockstep with navigation transitions.
+      opSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeTokenRef.current = token;
+  }, [token]);
+
+  // Scrub initial reset token on mount while preserving router history state.
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.location.search.includes("token=")) {
+      window.history.replaceState(window.history.state, "", "/reset-password");
     }
   }, []);
+
+  // Reset token, navigation generation, and transient state on any real navigation
+  // (including A -> B -> A, token -> missing token, or back/forward).
+  useEffect(() => {
+    if (prevLocRef.current === location) return;
+    prevLocRef.current = location;
+    navGenRef.current += 1;
+    opSeqRef.current += 1;
+
+    const params = new URLSearchParams(location.search);
+    const nextToken = params.get("token") ?? "";
+    activeTokenRef.current = nextToken;
+    setToken(nextToken);
+    setNewPassword("");
+    setSubmitting(false);
+    setError(params.get("error") ? "This reset link is invalid or has expired." : null);
+
+    if (typeof window !== "undefined" && window.location.search.includes("token=")) {
+      window.history.replaceState(window.history.state, "", "/reset-password");
+    }
+  }, [location]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
 
-    if (!token) {
+    const submittedToken = activeTokenRef.current;
+    if (!submittedToken) {
       setError("Reset token is missing. Please request a new password reset link.");
       return;
     }
@@ -630,14 +668,27 @@ export function ResetPasswordPage() {
       return;
     }
 
+    const capturedGen = navGenRef.current;
+    const capturedOp = ++opSeqRef.current;
     setSubmitting(true);
-    const res = await authApi.resetPassword({ token, newPassword });
+    const res = await authApi.resetPassword({ token: submittedToken, newPassword });
+    // Fence by BOTH navigation generation and operation sequence (so A -> B -> A
+    // or unmount/remount never applies an obsolete submission result or navigates).
+    if (
+      !mountedRef.current ||
+      navGenRef.current !== capturedGen ||
+      opSeqRef.current !== capturedOp ||
+      activeTokenRef.current !== submittedToken
+    ) {
+      return;
+    }
     setSubmitting(false);
 
     if (!res.ok) {
       setError(res.message ?? "This reset link is invalid or has expired.");
       return;
     }
+    activeTokenRef.current = "";
     setToken("");
     navigate("/sign-in?reset=success", { replace: true });
   };

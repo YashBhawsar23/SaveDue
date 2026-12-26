@@ -59,16 +59,27 @@ export function RemindersPage() {
     queryKey: queryKeys.remindersList(userId, view),
     enabled: Boolean(userId),
     initialPageParam: null as string | null,
-    queryFn: async ({ pageParam, signal }) =>
-      unwrapApiResult(
-        await remindersApi.list({
-          view,
-          limit: 25,
-          cursor: pageParam,
-          signal,
-        }),
-        "Unable to load reminders.",
-      ),
+    queryFn: async ({ pageParam, signal }) => {
+      const capturedGen = sessionGeneration;
+      const res = await remindersApi.list({
+        view,
+        limit: 25,
+        cursor: pageParam,
+        signal,
+      });
+      if (signal.aborted || res.aborted) {
+        throw new DOMException(res.message || "Request was cancelled.", "AbortError");
+      }
+      if (!isCurrentSession(capturedGen)) {
+        throw new DOMException("Session changed before response arrived.", "AbortError");
+      }
+      if (!res.ok || !res.data) {
+        const apiError = new ApiRequestError(res, "Unable to load reminders.");
+        handleAuthExpiry(apiError, capturedGen);
+        throw apiError;
+      }
+      return res.data;
+    },
     getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
   });
 
@@ -303,8 +314,8 @@ export function RemindersPage() {
       </div>
 
       <p className="text-xs text-ink-muted">
-        Reminders track scheduled revisit times inside SaveDue. Automated email and in-app
-        notification delivery will be added in a future update.
+        Reminders deliver in-app notifications when due. Optional email reminders can be enabled
+        under Account settings when email delivery is configured on the server.
       </p>
 
       {actionError ? (

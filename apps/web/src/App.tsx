@@ -2,6 +2,7 @@ import { APP_DISPLAY_NAME } from "@saved-resources/shared/constants";
 import { useCallback, useEffect, type ReactNode } from "react";
 import { AuthProvider } from "./auth-context.js";
 import { useAuth } from "./auth-hooks.js";
+import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { Layout } from "./components/Layout.js";
 import { AppShell } from "./components/layout/AppShell.js";
 import { buttonClassName } from "./components/ui/button-styles.js";
@@ -327,14 +328,16 @@ function SessionBoundary({ children }: { children: ReactNode }) {
 
 export function App() {
   return (
-    <DirtyGuardProvider>
-      <RouterProvider>
-        <ToastProvider>
-          <SessionBoundary>
-            <AppRoutes />
-          </SessionBoundary>
-        </ToastProvider>
-      </RouterProvider>
-    </DirtyGuardProvider>
+    <ErrorBoundary>
+      <DirtyGuardProvider>
+        <RouterProvider>
+          <ToastProvider>
+            <SessionBoundary>
+              <AppRoutes />
+            </SessionBoundary>
+          </ToastProvider>
+        </RouterProvider>
+      </DirtyGuardProvider>
+    </ErrorBoundary>
   );
 }

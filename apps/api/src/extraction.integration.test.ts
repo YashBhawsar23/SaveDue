@@ -505,33 +505,31 @@ describe("Stage 09 — secure webpage extraction lifecycle, RLS & worker fencing
     expect(reconciled.json().extraction.status).toBe("failed");
     expect(reconciled.json().extraction.errorCode).toBe("TIMEOUT");
 
-    // Verify readiness & reversible migrations 0014, 0013, 0012, 0011, 0010 and 0009 down/up preserving app.resources rows!
+    // Migration 0016 is intentionally forward-only; readiness markers and app.resources rows remain intact.
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: true,
     });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
+    await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
+      /forward-only/i,
+    );
+    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
+      ready: true,
+    });
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-11" })).toEqual({
-      ready: true,
+      ready: false,
+      reason: "migrations_missing",
     });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-10" })).toEqual({
-      ready: true,
+      ready: false,
+      reason: "migrations_missing",
     });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
-    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-10" })).toEqual({
-      ready: true,
-    });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-09" })).toEqual({
-      ready: true,
+      ready: false,
+      reason: "migrations_missing",
     });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
-    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-09" })).toEqual({
-      ready: true,
-    });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-08" })).toEqual({
-      ready: true,
+      ready: false,
+      reason: "migrations_missing",
     });
     await runMigrationsUp({ databaseUrl: testMigrationUrl });
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({

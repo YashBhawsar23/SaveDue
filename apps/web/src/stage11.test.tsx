@@ -70,6 +70,7 @@ function makeAuthValue(accountTimezone: string, sessionGeneration: number): Auth
     error: null,
     signOutWarning: null,
     clearSignOutWarning: () => undefined,
+    retryCooldownSeconds: 0,
     refresh: async () => null,
     clearAccount: () => undefined,
     setAccount: () => undefined,

@@ -1,0 +1,27 @@
+# Stage 17 — API Authorization and Multi-Tenant Isolation
+
+## 1. Systematic Endpoint Isolation Matrix
+
+Every protected endpoint derives the authoritative owner identity strictly from server-verified `request.authContext.userId` (never from request body, query params, or headers). Nonexistent and unauthorized object lookups return identical HTTP `404` responses.
+
+| Endpoint Group                                          | Object / Param Scope                         | BOLA / IDOR Check                                                              | Single vs Bulk Parity     | Status                                                              |
+| ------------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------- | ------------------------------------------------------------------- |
+| `GET/PATCH /api/me`                                     | Self (`authContext.userId`)                  | Strict self-scope                                                              | N/A                       | **PASS** (`SEC-S17-008` added rate limit)                           |
+| `GET/DELETE /api/sessions*`                             | `sessionId` owned by caller                  | `WHERE user_id = $1 AND id = $2`                                               | N/A                       | **PASS** (`SEC-S17-008` added rate limit)                           |
+| `POST /api/account/*`                                   | Self (`authContext.userId`)                  | Re-auth + CAS + advisory lock                                                  | N/A                       | **PASS**                                                            |
+| `/api/resources*`                                       | `resourceId`, `categoryId`, `tagIds`         | Composite FKs + `user_id = $1` + `FORCE RLS`                                   | N/A                       | **PASS**                                                            |
+| `POST /api/resources/bulk`                              | `items[].resourceId`, `categoryId`, `tagIds` | All-or-nothing `locked.rowCount !== ids.length` → `404`                        | Matches single-item `404` | **PASS**                                                            |
+| `GET /api/resources/:id/related`                        | `resourceId`                                 | `REPEATABLE READ READ ONLY`, `user_id = $1`, notes excluded, `no-store`        | N/A                       | **PASS**                                                            |
+| `/api/categories*`, `/api/tags*`                        | `id`                                         | `user_id = $1` + `FORCE RLS`; strict `{ limit, cursor }` query (`SEC-S17-009`) | N/A                       | **PASS** (note: dict delete idempotency vs `404` noted as LOW L-05) |
+| `/api/resources/:id/extraction`                         | `resourceId`                                 | Owner-scoped + URL-bound consent SHA-256                                       | N/A                       | **PASS**                                                            |
+| `/api/resources/:id/enrichment*`, `/api/ai/preferences` | `resourceId`, `enrichmentId`                 | Owner-scoped + generation check + consent gate                                 | N/A                       | **PASS**                                                            |
+| `/api/reminders*`                                       | `reminderId`, `resourceId`                   | Owner-scoped + AI provenance re-verification                                   | N/A                       | **PASS**                                                            |
+| `/api/notifications*`                                   | `notificationId`, `cutoffAt`                 | Owner-scoped + strict schemas (`SEC-S17-009`)                                  | N/A                       | **PASS**                                                            |
+| `GET/POST /api/notifications/unsubscribe`               | Scoped 256-bit token hash                    | Zero user enumeration; `getTrustedClientIp` (`SEC-S17-005`)                    | N/A                       | **PASS**                                                            |
+| `GET /api/dashboard`                                    | Self (`authContext.userId`)                  | `REPEATABLE READ READ ONLY`, bounded 5 queries, notes omitted                  | N/A                       | **PASS**                                                            |
+
+## 2. CSRF, Origin & Response-Cache Controls
+
+- Every mutating authenticated endpoint and `POST /api/notifications/unsubscribe` enforces `enforceOriginCheck` (Origin/Referer validation, zero CORS wildcard).
+- **`SEC-S17-007` (Fixed):** `isApiRoute` in [`apps/api/src/app.ts`](file:///F:/saved-resources/apps/api/src/app.ts) now matches `pathname === "/api" || pathname.startsWith("/api/")`, guaranteeing `cache-control: no-store` and `pragma: no-cache` on **every** `/api/*` response including early `400/401/403/429/500/503` errors on `/api/dashboard`, `/api/ai/*`, `/api/reminders*`, and `/api/notifications*`.
+- Verified with real multi-account PostgreSQL integration suites (`auth`, `stage03r2`, `resources`, `organisation`, `extraction`, `stage09r`, `enrichment`, `stage10r`, `reminders`, `notifications`, `dashboard`, `intelligence`, and new `stage17.integration.test.ts`).

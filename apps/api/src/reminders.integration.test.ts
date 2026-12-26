@@ -1101,25 +1101,23 @@ describe("Stage 11 — Reminders, timezone correctness, lifecycle & AI deadline 
     expect(reschedAfter.json().reminder.version).toBe(2);
   });
 
-  it("verifies stage-12 readiness marker and reversible 0014/0013 down/up", async () => {
+  it("verifies stage-12 readiness marker and forward-only 0016 rollback refusal", async () => {
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: true,
     });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
+    await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
+      /forward-only/i,
+    );
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
-      ready: false,
-      reason: "migrations_missing",
-    });
-    expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-11" })).toEqual({
       ready: true,
     });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-11" })).toEqual({
       ready: false,
       reason: "migrations_missing",
     });
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-10" })).toEqual({
-      ready: true,
+      ready: false,
+      reason: "migrations_missing",
     });
     await runMigrationsUp({ databaseUrl: testMigrationUrl });
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({

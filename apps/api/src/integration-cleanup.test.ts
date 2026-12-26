@@ -231,10 +231,12 @@ describe("FIX-S5R2-01 & FIX-S5R2-02 shared fail-closed test database guard", () 
       "apps/api/src/resources.integration.test.ts",
       "apps/api/src/organisation.integration.test.ts",
       "apps/api/src/intelligence.integration.test.ts",
+      "apps/api/src/stage17.integration.test.ts",
       "packages/database/src/database.integration.test.ts",
       "scripts/eval-retrieval.mjs",
       "tests/e2e/auth.spec.ts",
       "tests/e2e/stage16.spec.ts",
+      "tests/e2e/stage17r.spec.ts",
     ];
     for (const rel of suites) {
       const content = fs.readFileSync(path.join(repoRoot, rel), "utf8");

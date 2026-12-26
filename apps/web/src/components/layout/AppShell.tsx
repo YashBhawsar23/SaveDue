@@ -4,8 +4,10 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useAuth } from "../../auth-hooks.js";
 import { notificationsApi } from "../../lib/notifications-api.js";
 import { queryKeys } from "../../lib/query-keys.js";
+import { ApiRequestError, useAuthExpiryRedirect } from "../../lib/query-utils.js";
 import { Link } from "../../router.js";
 import { useRouter } from "../../router-hooks.js";
+import { Alert } from "../ui/Alert.js";
 import { Button } from "../ui/Button.js";
 import { buttonClassName } from "../ui/button-styles.js";
 import {
@@ -34,11 +36,21 @@ function navItemClass(active: boolean): string {
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { account, signOut } = useAuth();
+  const {
+    account,
+    error: authError,
+    sessionGeneration,
+    isCurrentSession,
+    retryCooldownSeconds,
+    refresh,
+    signOut,
+  } = useAuth();
+  const handleAuthExpiry = useAuthExpiryRedirect();
   const { location, navigate } = useRouter();
   const queryClient = useQueryClient();
   const [drawerOpenForPath, setDrawerOpenForPath] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const [retryingAuth, setRetryingAuth] = useState(false);
   const signingOutRef = useRef(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -69,9 +81,18 @@ export function AppShell({ children }: { children: ReactNode }) {
     refetchOnWindowFocus: () => !isDashboardActive,
     staleTime: 15_000,
     queryFn: async ({ signal }) => {
+      const capturedGen = sessionGeneration;
       const res = await notificationsApi.unreadCount(signal);
+      if (signal.aborted || res.aborted) {
+        throw new DOMException(res.message || "Request was cancelled.", "AbortError");
+      }
+      if (!isCurrentSession(capturedGen)) {
+        throw new DOMException("Session changed before response arrived.", "AbortError");
+      }
       if (!res.ok || !res.data) {
-        throw new Error(res.message ?? "Unable to load unread notification count.");
+        const apiError = new ApiRequestError(res, "Unable to load unread notification count.");
+        handleAuthExpiry(apiError, capturedGen);
+        throw apiError;
       }
       return res.data;
     },
@@ -318,6 +339,16 @@ export function AppShell({ children }: { children: ReactNode }) {
     </div>
   );
 
+  const handleRetryRevalidation = async () => {
+    if (retryingAuth || retryCooldownSeconds > 0) return;
+    setRetryingAuth(true);
+    try {
+      await refresh({ mode: "revalidate" });
+    } finally {
+      setRetryingAuth(false);
+    }
+  };
+
   return (
     <div className="flex min-h-screen bg-bg text-ink">
       <a
@@ -424,6 +455,26 @@ export function AppShell({ children }: { children: ReactNode }) {
           inert={drawerOpen || undefined}
           className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 focus:outline-none sm:px-6 sm:py-8 lg:px-8"
         >
+          {authError ? (
+            <Alert tone="warning" title="Session verification paused" className="mb-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p>{authError}</p>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={retryingAuth}
+                  disabled={retryCooldownSeconds > 0}
+                  onClick={() => void handleRetryRevalidation()}
+                >
+                  {retryingAuth
+                    ? "Checking..."
+                    : retryCooldownSeconds > 0
+                      ? `Retry in ${retryCooldownSeconds}s`
+                      : "Retry verification"}
+                </Button>
+              </div>
+            </Alert>
+          ) : null}
           {children}
         </main>
       </div>
