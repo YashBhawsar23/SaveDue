@@ -1,0 +1,334 @@
+/*
+ * SaveDue Stage 13.1 — Official Homepage Scoped Design Tokens & Motion
+ * Strictly scoped to `.sd-home` so authentication and authenticated workspace
+ * pages remain visually unchanged. Zero remote font or asset requests (strict CSP).
+ */
+
+.sd-home {
+  --sd-hero-bg: #ebeff5;
+  --sd-primary: #2441d5;
+  --sd-primary-hover: #1c34ae;
+  --sd-accent: #ffd641;
+  --sd-accent-soft: #fff2be;
+  --sd-canvas: #fdf5e9;
+  --sd-charcoal: #211915;
+  --sd-charcoal-soft: #3a2e28;
+  --sd-muted: #524640;
+  --sd-white: #ffffff;
+  --sd-border: #211915;
+  --sd-border-subtle: #d6d9e2;
+
+  /* Supporting category colours */
+  --sd-cat-opportunities-bg: #e7ecff;
+  --sd-cat-opportunities-bar: #2441d5;
+  --sd-cat-opportunities-ink: #1a2f9e;
+
+  --sd-cat-reading-bg: #efe8fb;
+  --sd-cat-reading-bar: #6d47b8;
+  --sd-cat-reading-ink: #4b2b8a;
+
+  --sd-cat-tools-bg: #fdece1;
+  --sd-cat-tools-bar: #c24b1c;
+  --sd-cat-tools-ink: #8a320e;
+
+  --sd-cat-personal-bg: #e2f3ea;
+  --sd-cat-personal-bar: #15803d;
+  --sd-cat-personal-ink: #14532d;
+
+  /* Typography — local system geometric/sans/mono fallbacks (CSP font-src 'self') */
+  --sd-font-display:
+    "Bricolage Grotesque", "Segoe UI Variable Display", "Inter", system-ui, -apple-system,
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --sd-font-body:
+    "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --sd-font-mono:
+    "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
+    monospace;
+
+  /* Shadows & radii */
+  --sd-shadow-card: 0 10px 26px -10px rgba(33, 25, 21, 0.16), 0 2px 6px rgba(33, 25, 21, 0.06);
+  --sd-shadow-brutal: 4px 4px 0 0 #211915;
+  --sd-shadow-brutal-sm: 3px 3px 0 0 #211915;
+  --sd-shadow-brutal-primary: 4px 4px 0 0 #172a8f;
+  --sd-radius-card: 14px;
+  --sd-radius-panel: 20px;
+
+  font-family: var(--sd-font-body);
+  color: var(--sd-charcoal);
+  background-color: var(--sd-canvas);
+  min-height: 100vh;
+  overflow-x: clip;
+}
+
+.sd-home.sd-home-portal {
+  background-color: transparent;
+  min-height: 0;
+}
+
+.sd-home :focus-visible {
+  outline: 2.5px solid var(--sd-primary);
+  outline-offset: 2px;
+}
+
+.sd-home .sd-on-dark :focus-visible,
+.sd-home.sd-on-dark :focus-visible {
+  outline-color: var(--sd-accent);
+}
+
+/* Programmatic route-focus on landmark headings should not render a persistent box ring */
+.sd-home h1[tabindex="-1"]:focus,
+.sd-home h1[tabindex="-1"]:focus-visible,
+.sd-home h2[tabindex="-1"]:focus,
+.sd-home h2[tabindex="-1"]:focus-visible {
+  outline: none;
+}
+
+.sd-home h1,
+.sd-home h2,
+.sd-home h3,
+.sd-home .sd-font-display {
+  font-family: var(--sd-font-display);
+}
+
+.sd-home .sd-font-mono {
+  font-family: var(--sd-font-mono);
+}
+
+/* Soft decorative hero background shape (pure CSS, zero external images) */
+.sd-hero-surface {
+  background-color: var(--sd-hero-bg);
+  background-image:
+    radial-gradient(circle at 76% 42%, rgba(217, 201, 245, 0.36) 0%, rgba(217, 201, 245, 0) 48%),
+    radial-gradient(circle at 18% 82%, rgba(255, 214, 65, 0.16) 0%, rgba(255, 214, 65, 0) 44%);
+}
+
+/* Neo-brutalist tactile button & card helpers */
+.sd-btn-primary {
+  background-color: var(--sd-primary);
+  color: #ffffff;
+  border: 2px solid var(--sd-charcoal);
+  box-shadow: var(--sd-shadow-brutal-sm);
+  transition:
+    transform 140ms ease,
+    box-shadow 140ms ease,
+    background-color 140ms ease;
+}
+
+.sd-btn-primary:hover {
+  background-color: var(--sd-primary-hover);
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 0 #211915;
+}
+
+.sd-btn-primary:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 0 #211915;
+}
+
+.sd-btn-secondary {
+  background-color: var(--sd-white);
+  color: var(--sd-charcoal);
+  border: 2px solid var(--sd-charcoal);
+  box-shadow: var(--sd-shadow-brutal-sm);
+  transition:
+    transform 140ms ease,
+    box-shadow 140ms ease,
+    background-color 140ms ease;
+}
+
+.sd-btn-secondary:hover {
+  background-color: #f8f5ee;
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 0 #211915;
+}
+
+.sd-btn-secondary:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 0 #211915;
+}
+
+.sd-btn-accent {
+  background-color: var(--sd-accent);
+  color: var(--sd-charcoal);
+  border: 2px solid var(--sd-charcoal);
+  box-shadow: var(--sd-shadow-brutal-sm);
+  transition:
+    transform 140ms ease,
+    box-shadow 140ms ease,
+    background-color 140ms ease;
+}
+
+.sd-btn-accent:hover {
+  background-color: #ffdf66;
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 0 #211915;
+}
+
+.sd-btn-accent:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 0 #211915;
+}
+
+.sd-workflow-card {
+  border: 2px solid var(--sd-charcoal);
+  border-radius: 18px;
+  box-shadow: var(--sd-shadow-brutal);
+}
+
+/* Fluid responsive scattered hero card slots (desktop >= 1200px uses organic positions;
+ * intermediate 1024px–1199px uses a guaranteed non-overlapping staggered grid via media query) */
+.sd-scattered-slot-0 {
+  left: 1%;
+  top: 4%;
+  width: 30%;
+  transform: rotate(-3.2deg);
+}
+.sd-scattered-slot-1 {
+  left: 34.5%;
+  top: 0%;
+  width: 30%;
+  transform: rotate(2.1deg);
+}
+.sd-scattered-slot-2 {
+  left: 68%;
+  top: 6%;
+  width: 30%;
+  transform: rotate(-2.4deg);
+}
+.sd-scattered-slot-3 {
+  left: 2%;
+  top: 29%;
+  width: 30%;
+  transform: rotate(2.6deg);
+}
+.sd-scattered-slot-4 {
+  left: 35%;
+  top: 26%;
+  width: 30%;
+  transform: rotate(-1.9deg);
+}
+.sd-scattered-slot-5 {
+  left: 68.5%;
+  top: 32%;
+  width: 30%;
+  transform: rotate(2.8deg);
+}
+.sd-scattered-slot-6 {
+  left: 1%;
+  top: 55%;
+  width: 30%;
+  transform: rotate(-2.2deg);
+}
+.sd-scattered-slot-7 {
+  left: 34.5%;
+  top: 53%;
+  width: 30%;
+  transform: rotate(1.8deg);
+}
+.sd-scattered-slot-8 {
+  left: 68%;
+  top: 59%;
+  width: 30%;
+  transform: rotate(-2.6deg);
+}
+.sd-scattered-slot-9 {
+  left: 26%;
+  top: 78%;
+  width: 34%;
+  transform: rotate(1.4deg);
+}
+
+/* Animated category marquee */
+@keyframes sd-marquee-scroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.sd-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: sd-marquee-scroll 34s linear infinite;
+  will-change: transform;
+}
+
+.sd-marquee-track[data-paused="true"] {
+  animation-play-state: paused;
+}
+
+/* Accordion smooth disclosure */
+.sd-accordion-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sd-accordion-panel[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.sd-accordion-inner {
+  overflow: hidden;
+  visibility: hidden;
+  transition: visibility 0ms linear 220ms;
+}
+
+.sd-accordion-panel[data-open="true"] .sd-accordion-inner {
+  visibility: visible;
+  transition: visibility 0ms linear 0ms;
+}
+
+/* Hero card tactile hover */
+.sd-hero-card {
+  background-color: var(--sd-white);
+  border: 1.5px solid rgba(33, 25, 21, 0.14);
+  border-radius: var(--sd-radius-card);
+  box-shadow: var(--sd-shadow-card);
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.sd-hero-card:hover {
+  border-color: rgba(33, 25, 21, 0.42);
+  box-shadow: 0 12px 28px -8px rgba(33, 25, 21, 0.22);
+}
+
+.sd-hero-card[data-selected="true"] {
+  border: 2px solid var(--sd-primary);
+  box-shadow: 0 0 0 3px rgba(36, 65, 213, 0.16);
+}
+
+/* Global reduced-motion safety inside homepage */
+@media (prefers-reduced-motion: reduce) {
+  .sd-marquee-track {
+    animation: none !important;
+    transform: none !important;
+    width: auto;
+    justify-content: center;
+  }
+
+  .sd-marquee-dup {
+    display: none !important;
+  }
+
+  .sd-marquee-orig {
+    flex-wrap: wrap;
+    justify-content: center;
+    flex-shrink: 1;
+  }
+
+  .sd-accordion-panel {
+    transition: none !important;
+  }
+
+  .sd-btn-primary,
+  .sd-btn-secondary,
+  .sd-btn-accent,
+  .sd-hero-card {
+    transition: none !important;
+  }
+}

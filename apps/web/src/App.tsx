@@ -22,6 +22,7 @@ import {
 import { DashboardPage } from "./pages/DashboardPage.js";
 import { CategoriesPage, TagsPage } from "./pages/DictionaryPages.js";
 import { EditResourcePage } from "./pages/EditResourcePage.js";
+import { HomePage } from "./pages/HomePage.js";
 import { LibraryPage } from "./pages/LibraryPage.js";
 import { NotificationsPage } from "./pages/NotificationsPage.js";
 import { RemindersPage } from "./pages/RemindersPage.js";
@@ -29,7 +30,6 @@ import { UnsubscribePage } from "./pages/UnsubscribePage.js";
 import {
   AccountDeletedPage,
   ForgotPasswordPage,
-  HomePage,
   RegisterPage,
   ResetPasswordPage,
   SignInPage,
@@ -106,7 +106,7 @@ function ProtectedWorkspace({ children }: { children: ReactNode }) {
 }
 
 function getPageTitle(pathname: string): string {
-  if (pathname === "/") return APP_DISPLAY_NAME;
+  if (pathname === "/") return `${APP_DISPLAY_NAME} — Save What Matters. Revisit When It Counts.`;
   if (pathname === "/register") return `Create account · ${APP_DISPLAY_NAME}`;
   if (pathname === "/sign-in") return `Sign in · ${APP_DISPLAY_NAME}`;
   if (pathname === "/forgot-password") return `Reset password · ${APP_DISPLAY_NAME}`;
@@ -144,11 +144,7 @@ function AppRoutes() {
 
   switch (pathname) {
     case "/":
-      return (
-        <Layout>
-          <HomePage />
-        </Layout>
-      );
+      return <HomePage />;
     case "/register":
       return (
         <Layout>

@@ -258,7 +258,10 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   // 1. Public home + responsive checks (320, 390, 768, 1440) + axe scan.
   await page.goto("/");
   await expect(
-    page.getByRole("heading", { level: 1, name: "Save links now. Revisit them with context." }),
+    page.getByRole("heading", {
+      level: 1,
+      name: /You saved it for a reason\. Do you remember why\?/i,
+    }),
   ).toBeVisible();
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 844 });
@@ -288,7 +291,11 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   };
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("link", { name: "Create account" }).click();
+  await page.getByRole("button", { name: "Open navigation menu" }).click();
+  await page
+    .getByRole("dialog", { name: "Navigation menu" })
+    .getByRole("link", { name: "Get started" })
+    .click();
   await expect(page.getByRole("heading", { level: 1, name: "Create your account" })).toBeVisible();
   await expectNavLinksInstantContrast();
   await expectNoHorizontalOverflow(page, 390);

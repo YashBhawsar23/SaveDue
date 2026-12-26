@@ -278,7 +278,10 @@ test("Stage 06 end-to-end journeys, multi-account isolation, conflicts, responsi
   // Public screens & screenshots
   await page.goto("/");
   await expect(
-    page.getByRole("heading", { level: 1, name: "Save links now. Revisit them with context." }),
+    page.getByRole("heading", {
+      level: 1,
+      name: /You saved it for a reason\. Do you remember why\?/i,
+    }),
   ).toBeVisible();
   for (const [width, height] of [
     [320, 568],

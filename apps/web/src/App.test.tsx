@@ -15,7 +15,10 @@ describe("App foundation and SaveDue branding", () => {
     render(<App />);
 
     expect(
-      screen.getByRole("heading", { level: 1, name: "Save links now. Revisit them with context." }),
+      screen.getByRole("heading", {
+        level: 1,
+        name: /You saved it for a reason\. Do you remember why\?/i,
+      }),
     ).toBeInTheDocument();
     expect(screen.getByRole("banner")).toBeInTheDocument();
     expect(screen.getByRole("main")).toBeInTheDocument();
