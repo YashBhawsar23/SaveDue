@@ -732,14 +732,14 @@ describe("FIX-S17R3-02 disposable migration history verification safety", () => 
         statusCallsOk.push(opts);
         statusStep += 1;
         const statusMocks: Array<{ applied: number; pending: number }> = [
-          { applied: 17, pending: 0 },
-          { applied: 16, pending: 1 },
-          { applied: 17, pending: 0 },
+          { applied: 18, pending: 0 },
+          { applied: 16, pending: 2 },
+          { applied: 18, pending: 0 },
           { applied: 14, pending: 0 },
           { applied: 5, pending: 0 },
-          { applied: 17, pending: 0 },
+          { applied: 18, pending: 0 },
         ];
-        const m = statusMocks[statusStep - 1] ?? { applied: 17, pending: 0 };
+        const m = statusMocks[statusStep - 1] ?? { applied: 18, pending: 0 };
         return {
           applied: Array.from({ length: m.applied }, (_, i) => `m${i + 1}`),
           pending: Array.from({ length: m.pending }, (_, i) => `p${i + 1}`),
@@ -928,15 +928,15 @@ describe("FIX-S17R3-02 disposable migration history verification safety", () => 
         getMigrationStatusFn: (() => {
           let i = 0;
           const statusMocks: Array<{ applied: number; pending: number }> = [
-            { applied: 17, pending: 0 },
-            { applied: 16, pending: 1 },
-            { applied: 17, pending: 0 },
+            { applied: 18, pending: 0 },
+            { applied: 16, pending: 2 },
+            { applied: 18, pending: 0 },
             { applied: 14, pending: 0 },
             { applied: 5, pending: 0 },
-            { applied: 17, pending: 0 },
+            { applied: 18, pending: 0 },
           ];
           return async () => {
-            const m = statusMocks[i++] ?? { applied: 17, pending: 0 };
+            const m = statusMocks[i++] ?? { applied: 18, pending: 0 };
             return {
               applied: Array.from({ length: m.applied }, (_, k) => `m${k + 1}`),
               pending: Array.from({ length: m.pending }, (_, k) => `p${k + 1}`),

@@ -1731,7 +1731,7 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: true,
     });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 1);
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 2);
     try {
       await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
         /forward-only/i,

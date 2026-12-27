@@ -5,8 +5,23 @@ import {
 } from "@saved-resources/shared/constants";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useEffect } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App } from "./App.js";
+
+// Preload lazy route modules once so cold Vitest transforms do not exhaust
+// default 1000ms findBy waits during contended parallel coverage runs.
+beforeAll(async () => {
+  await Promise.all([
+    import("./components/layout/ProtectedShell.js"),
+    import("./pages/PublicPages.js"),
+    import("./pages/DashboardPage.js"),
+    import("./pages/LibraryPage.js"),
+    import("./pages/DictionaryPages.js"),
+    import("./pages/ResourceDetailPage.js"),
+    import("./pages/SaveResourcePage.js"),
+    import("./pages/EditResourcePage.js"),
+  ]);
+});
 import {
   authApi,
   captureExpectedAuthContext,
@@ -698,9 +713,9 @@ describe("FIX-S6R2-03 — pagination, delete/rename, bulk ops, and second confli
     await screen.findByText("tag-page-2");
   });
 
-  it("executes bulk category assign/clear, tag add/remove, archive/restore, delete, and atomic failure feedback", async () => {
+  function setupBulkTest() {
     const bulkPayloads: Array<Record<string, unknown>> = [];
-    let failNextBulk: "none" | "conflict" | "tag_limit" = "none";
+    const state: { failNextBulk: "none" | "conflict" | "tag_limit" } = { failNextBulk: "none" };
 
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const url = String(input);
@@ -709,6 +724,9 @@ describe("FIX-S6R2-03 — pagination, delete/rename, bulk ops, and second confli
         return Promise.resolve(
           jsonResponse(mePayload(ALICE_ID, "Alice", "alice@example.invalid", SESS_A1)),
         );
+      }
+      if (url.endsWith("/api/notifications/unread-count")) {
+        return Promise.resolve(jsonResponse({ unreadCount: 0 }));
       }
       if (url.includes("/api/categories?")) {
         return Promise.resolve(
@@ -756,14 +774,14 @@ describe("FIX-S6R2-03 — pagination, delete/rename, bulk ops, and second confli
       if (url.endsWith("/api/resources/bulk") && method === "POST") {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
         bulkPayloads.push(body);
-        if (failNextBulk === "conflict") {
-          failNextBulk = "none";
+        if (state.failNextBulk === "conflict") {
+          state.failNextBulk = "none";
           return Promise.resolve(
             jsonResponse({ error: { code: "RESOURCE_VERSION_CONFLICT", message: "Stale" } }, 409),
           );
         }
-        if (failNextBulk === "tag_limit") {
-          failNextBulk = "none";
+        if (state.failNextBulk === "tag_limit") {
+          state.failNextBulk = "none";
           return Promise.resolve(
             jsonResponse({ error: { code: "TAG_LIMIT", message: "Limit exceeded" } }, 429),
           );
@@ -780,16 +798,20 @@ describe("FIX-S6R2-03 — pagination, delete/rename, bulk ops, and second confli
       return Promise.resolve(new Response(null, { status: 404 }));
     });
 
-    window.history.replaceState(null, "", "/app");
-    render(<App />);
-    await screen.findByText("Alpha");
-
     const selectBoth = () => {
       fireEvent.click(screen.getByRole("checkbox", { name: "Select Alpha" }));
       fireEvent.click(screen.getByRole("checkbox", { name: "Select Beta" }));
     };
 
-    // 1. Bulk category assign
+    return { bulkPayloads, state, selectBoth };
+  }
+
+  it("executes bulk category assignment and clearing", async () => {
+    const { bulkPayloads, selectBoth } = setupBulkTest();
+    window.history.replaceState(null, "", "/app");
+    render(<App />);
+    await screen.findByText("Alpha");
+
     selectBoth();
     fireEvent.click(screen.getByRole("button", { name: "Category", exact: true }));
     fireEvent.change(await screen.findByRole("combobox", { name: "Category" }), {
@@ -799,60 +821,76 @@ describe("FIX-S6R2-03 — pagination, delete/rename, bulk ops, and second confli
     await waitFor(() => expect(bulkPayloads).toHaveLength(1));
     expect(bulkPayloads[0]).toMatchObject({ action: "set-category", categoryId: CAT_1 });
 
-    // 2. Bulk category remove (null)
     selectBoth();
     fireEvent.click(screen.getByRole("button", { name: "Category", exact: true }));
     fireEvent.click(await screen.findByRole("button", { name: "Apply category" }));
     await waitFor(() => expect(bulkPayloads).toHaveLength(2));
     expect(bulkPayloads[1]).toMatchObject({ action: "set-category", categoryId: null });
+  });
 
-    // 3. Bulk tag add
+  it("executes bulk tag addition and removal", async () => {
+    const { bulkPayloads, selectBoth } = setupBulkTest();
+    window.history.replaceState(null, "", "/app");
+    render(<App />);
+    await screen.findByText("Alpha");
+
     selectBoth();
     fireEvent.click(screen.getByRole("button", { name: "Add tags" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: "research" }));
     fireEvent.click(screen.getByRole("button", { name: "Add selected tags" }));
-    await waitFor(() => expect(bulkPayloads).toHaveLength(3));
-    expect(bulkPayloads[2]).toMatchObject({ action: "add-tags", tagIds: [TAG_1] });
+    await waitFor(() => expect(bulkPayloads).toHaveLength(1));
+    expect(bulkPayloads[0]).toMatchObject({ action: "add-tags", tagIds: [TAG_1] });
 
-    // 4. Bulk tag remove
     selectBoth();
     fireEvent.click(screen.getByRole("button", { name: "Remove tags" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: "research" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove selected tags" }));
-    await waitFor(() => expect(bulkPayloads).toHaveLength(4));
-    expect(bulkPayloads[3]).toMatchObject({ action: "remove-tags", tagIds: [TAG_1] });
+    await waitFor(() => expect(bulkPayloads).toHaveLength(2));
+    expect(bulkPayloads[1]).toMatchObject({ action: "remove-tags", tagIds: [TAG_1] });
+  });
 
-    // 5. Bulk archive + restore
+  it("executes bulk archive, restore, and confirmed delete", async () => {
+    const { bulkPayloads, selectBoth } = setupBulkTest();
+    window.history.replaceState(null, "", "/app");
+    render(<App />);
+    await screen.findByText("Alpha");
+
     selectBoth();
     fireEvent.click(screen.getByRole("button", { name: "Archive", exact: true }));
-    await waitFor(() => expect(bulkPayloads).toHaveLength(5));
-    expect(bulkPayloads[4]).toMatchObject({ action: "archive" });
+    await waitFor(() => expect(bulkPayloads).toHaveLength(1));
+    expect(bulkPayloads[0]).toMatchObject({ action: "archive" });
 
     selectBoth();
     fireEvent.click(screen.getByRole("button", { name: "Restore", exact: true }));
-    await waitFor(() => expect(bulkPayloads).toHaveLength(6));
-    expect(bulkPayloads[5]).toMatchObject({ action: "restore" });
+    await waitFor(() => expect(bulkPayloads).toHaveLength(2));
+    expect(bulkPayloads[1]).toMatchObject({ action: "restore" });
 
-    // 6. Bulk atomic conflict failure keeps selection and shows clear message
-    failNextBulk = "conflict";
+    selectBoth();
+    fireEvent.click(screen.getByRole("button", { name: "Delete", exact: true }));
+    await screen.findByText("Delete 2 selected links?");
+    fireEvent.click(screen.getByRole("button", { name: "Delete 2" }));
+    await waitFor(() => expect(bulkPayloads).toHaveLength(3));
+    expect(bulkPayloads[2]).toMatchObject({ action: "delete" });
+  });
+
+  it("preserves selection and reports atomic conflict and TAG_LIMIT failures", async () => {
+    const { bulkPayloads, state, selectBoth } = setupBulkTest();
+    window.history.replaceState(null, "", "/app");
+    render(<App />);
+    await screen.findByText("Alpha");
+
+    state.failNextBulk = "conflict";
     selectBoth();
     fireEvent.click(screen.getByRole("button", { name: "Archive", exact: true }));
     await screen.findByText(/Your selection has been kept while the list refreshes/i);
     expect(screen.getByText("2 selected", { exact: true })).toBeInTheDocument();
 
-    // 7. Bulk atomic TAG_LIMIT failure explains no changes were applied
-    failNextBulk = "tag_limit";
+    state.failNextBulk = "tag_limit";
     fireEvent.click(screen.getByRole("button", { name: "Add tags" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: "research" }));
     fireEvent.click(screen.getByRole("button", { name: "Add selected tags" }));
     await screen.findByText(/exceed the 20-tag limit.*No changes were applied/i);
-
-    // 8. Bulk delete confirm & execute
-    fireEvent.click(screen.getByRole("button", { name: "Delete", exact: true }));
-    await screen.findByText("Delete 2 selected links?");
-    fireEvent.click(screen.getByRole("button", { name: "Delete 2" }));
-    await waitFor(() => expect(bulkPayloads).toHaveLength(9));
-    expect(bulkPayloads[8]).toMatchObject({ action: "delete" });
+    expect(bulkPayloads).toHaveLength(2);
   });
 
   it("handles a genuine second conflict and respects explicit Keep server value choice", async () => {

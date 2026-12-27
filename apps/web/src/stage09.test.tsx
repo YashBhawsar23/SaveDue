@@ -1,7 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App } from "./App.js";
+
+beforeAll(async () => {
+  await Promise.all([
+    import("./components/layout/ProtectedShell.js"),
+    import("./pages/ResourceDetailPage.js"),
+  ]);
+});
 import { AuthContext, type AuthContextValue } from "./auth-hooks.js";
 import { ToastProvider } from "./components/ui/Toast.js";
 import { queryKeys } from "./lib/query-keys.js";
@@ -87,6 +94,7 @@ function jsonResp(body: unknown, status = 200): Response {
 
 describe("Stage 09 — ResourceDetailPage extraction UI, XSS safety & query privacy modal", () => {
   afterEach(() => {
+    cleanup();
     vi.restoreAllMocks();
     window.history.replaceState(null, "", "/");
   });

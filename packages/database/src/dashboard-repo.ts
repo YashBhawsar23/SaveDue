@@ -562,23 +562,60 @@ export async function getDashboardSnapshot(
       );
 
       // Query 5: Bounded notification preview (unread first, then most recent).
+      // Split into two index-backed UNION ALL branches so PostgreSQL avoids sorting
+      // all owned notifications for `(n.read_at IS NOT NULL) ASC`.
       const notifRes = await tx.query<RawNotificationPreviewRow>(
         `SELECT
-           n.id,
-           n.resource_id,
-           n.reminder_id,
-           n.kind,
-           n.title,
-           n.due_at,
-           n.scheduled_timezone,
-           r.status AS resource_status,
-           n.read_at,
-           n.created_at
-         FROM app.notifications n
-         JOIN app.resources r
-           ON r.user_id = n.user_id AND r.id = n.resource_id
-         WHERE n.user_id = $1
-         ORDER BY (n.read_at IS NOT NULL) ASC, n.created_at DESC, n.id DESC
+           id,
+           resource_id,
+           reminder_id,
+           kind,
+           title,
+           due_at,
+           scheduled_timezone,
+           resource_status,
+           read_at,
+           created_at
+         FROM (
+           (SELECT
+              n.id,
+              n.resource_id,
+              n.reminder_id,
+              n.kind,
+              n.title,
+              n.due_at,
+              n.scheduled_timezone,
+              r.status AS resource_status,
+              n.read_at,
+              n.created_at,
+              0 AS read_rank
+            FROM app.notifications n
+            JOIN app.resources r
+              ON r.user_id = n.user_id AND r.id = n.resource_id
+            WHERE n.user_id = $1 AND n.read_at IS NULL
+            ORDER BY n.created_at DESC, n.id DESC
+            LIMIT $2)
+           UNION ALL
+           (SELECT
+              n.id,
+              n.resource_id,
+              n.reminder_id,
+              n.kind,
+              n.title,
+              n.due_at,
+              n.scheduled_timezone,
+              r.status AS resource_status,
+              n.read_at,
+              n.created_at,
+              1 AS read_rank
+            FROM app.notifications n
+            JOIN app.resources r
+              ON r.user_id = n.user_id AND r.id = n.resource_id
+            WHERE n.user_id = $1 AND n.read_at IS NOT NULL
+            ORDER BY n.created_at DESC, n.id DESC
+            LIMIT $2)
+         ) notif_preview
+         ORDER BY read_rank ASC, created_at DESC, id DESC
          LIMIT $2`,
         [userId, limit],
       );

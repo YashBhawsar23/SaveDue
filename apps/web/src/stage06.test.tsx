@@ -1,7 +1,18 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { useEffect } from "react";
 import { App } from "./App.js";
+
+beforeAll(async () => {
+  await Promise.all([
+    import("./components/layout/ProtectedShell.js"),
+    import("./pages/LibraryPage.js"),
+    import("./pages/SaveResourcePage.js"),
+    import("./pages/ResourceDetailPage.js"),
+    import("./pages/EditResourcePage.js"),
+    import("./pages/DictionaryPages.js"),
+  ]);
+});
 import { AuthProvider } from "./auth-context.js";
 import { useAuth } from "./auth-hooks.js";
 import { ConfirmDialog } from "./components/ui/Modal.js";

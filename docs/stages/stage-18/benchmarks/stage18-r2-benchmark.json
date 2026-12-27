@@ -1,0 +1,186 @@
+{
+  "capturedAt": "2026-12-27T06:53:28.209Z",
+  "environment": {
+    "node": "v26.15.1",
+    "platform": "win32",
+    "note": "Local Windows laboratory measurements — NOT Linux 512 MB hosted production container."
+  },
+  "databaseConnections": 5,
+  "relatedResourcesInterleavedAB": [
+    {
+      "scale": 100,
+      "queryVariant": "production_related_resources_sql",
+      "interleavedOrder": "A,B,A,B,A,B,A,B,A,B",
+      "rankingParity": true,
+      "baselineCorrelated": {
+        "label": "related_baseline_correlated",
+        "medianMs": 32.731,
+        "p95Ms": 36.151,
+        "sharedHitBlocks": 628,
+        "sharedReadBlocks": 0,
+        "hasSeqScan": true
+      },
+      "stage18Production": {
+        "label": "related_stage18_production",
+        "medianMs": 17.672,
+        "p95Ms": 21.759,
+        "sharedHitBlocks": 175,
+        "sharedReadBlocks": 0,
+        "hasSeqScan": true
+      }
+    },
+    {
+      "scale": 1000,
+      "queryVariant": "production_related_resources_sql",
+      "interleavedOrder": "A,B,A,B,A,B,A,B,A,B",
+      "rankingParity": true,
+      "baselineCorrelated": {
+        "label": "related_baseline_correlated",
+        "medianMs": 213.061,
+        "p95Ms": 382.114,
+        "sharedHitBlocks": 13827,
+        "sharedReadBlocks": 0,
+        "hasSeqScan": true
+      },
+      "stage18Production": {
+        "label": "related_stage18_production",
+        "medianMs": 173.04,
+        "p95Ms": 182.588,
+        "sharedHitBlocks": 2563,
+        "sharedReadBlocks": 0,
+        "hasSeqScan": true
+      }
+    },
+    {
+      "scale": 10000,
+      "queryVariant": "production_related_resources_sql",
+      "interleavedOrder": "A,B,A,B,A,B,A,B,A,B",
+      "rankingParity": true,
+      "baselineCorrelated": {
+        "label": "related_baseline_correlated",
+        "medianMs": 2215.737,
+        "p95Ms": 4663.019,
+        "sharedHitBlocks": 91281,
+        "sharedReadBlocks": 0,
+        "hasSeqScan": true
+      },
+      "stage18Production": {
+        "label": "related_stage18_production",
+        "medianMs": 1385.531,
+        "p95Ms": 2502.387,
+        "sharedHitBlocks": 3512,
+        "sharedReadBlocks": 0,
+        "hasSeqScan": true
+      }
+    }
+  ],
+  "authenticatedApi": {
+    "idleRssMb": 108.41,
+    "postLoadRssMb": 132.97,
+    "createSingleResourceMs": 13.17,
+    "createSingleStatus": 201,
+    "endpoints": [
+      {
+        "name": "dashboard_get",
+        "expectedStatus": 200,
+        "status": 200,
+        "samples": 15,
+        "medianMs": 38.376,
+        "p95Ms": 41.685,
+        "throughputRps": 25.6
+      },
+      {
+        "name": "library_list_20",
+        "expectedStatus": 200,
+        "status": 200,
+        "samples": 15,
+        "medianMs": 12.188,
+        "p95Ms": 15.388,
+        "throughputRps": 80.14
+      },
+      {
+        "name": "library_search",
+        "expectedStatus": 200,
+        "status": 200,
+        "samples": 15,
+        "medianMs": 23.307,
+        "p95Ms": 39.633,
+        "throughputRps": 38.64
+      },
+      {
+        "name": "resource_detail",
+        "expectedStatus": 200,
+        "status": 200,
+        "samples": 15,
+        "medianMs": 9.407,
+        "p95Ms": 18.871,
+        "throughputRps": 102.07
+      },
+      {
+        "name": "related_resources",
+        "expectedStatus": 200,
+        "status": 200,
+        "samples": 15,
+        "medianMs": 43.9,
+        "p95Ms": 63.158,
+        "throughputRps": 20.75
+      },
+      {
+        "name": "reminders_list",
+        "expectedStatus": 200,
+        "status": 200,
+        "samples": 15,
+        "medianMs": 8.117,
+        "p95Ms": 9.053,
+        "throughputRps": 122.38
+      },
+      {
+        "name": "notifications_list",
+        "expectedStatus": 200,
+        "status": 200,
+        "samples": 15,
+        "medianMs": 7.746,
+        "p95Ms": 8.602,
+        "throughputRps": 127.27
+      }
+    ],
+    "concurrentWithWorker": [
+      {
+        "name": "concurrent_dashboard",
+        "expectedStatus": 200,
+        "status": 200,
+        "samples": 5,
+        "medianMs": 61.773,
+        "p95Ms": 95.405,
+        "throughputRps": 14.78
+      },
+      {
+        "name": "concurrent_library",
+        "expectedStatus": 200,
+        "status": 200,
+        "samples": 5,
+        "medianMs": 15.895,
+        "p95Ms": 18.05,
+        "throughputRps": 62
+      }
+    ]
+  },
+  "workerBatch": {
+    "workloadKind": "empty_queue_discovery_only",
+    "note": "Empty-queue / discovery-only bounded worker batch run (0 queued jobs, 0 due reminders, 0 pending auto-enrichments). Does NOT measure active job execution or peak extraction-parser (worker_threads) memory usage.",
+    "preflightIsolation": {
+      "inspectedUsers": 0,
+      "queuedOrRunningJobs": 0,
+      "dueReminders": 0,
+      "pendingAutoEnrichments": 0
+    },
+    "exitCode": 0,
+    "signal": null,
+    "durationMs": 1299.68,
+    "sampledPeakRssMb": 71.79
+  },
+  "driverEventLoopLagMs": {
+    "median": 30.93,
+    "p95": 34.93
+  }
+}

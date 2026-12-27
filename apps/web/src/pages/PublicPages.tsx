@@ -5,149 +5,118 @@ import {
   validateDisplayName,
   validatePasswordPolicy,
 } from "@saved-resources/shared/auth-validation";
-import { APP_DISPLAY_NAME, APP_DISPLAY_TAGLINE } from "@saved-resources/shared/constants";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { APP_DISPLAY_NAME } from "@saved-resources/shared/constants";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { authApi } from "../api.js";
 import { useAuth } from "../auth-hooks.js";
+import {
+  HomeIconBell,
+  HomeIconCheck,
+  HomeIconLink,
+  HomeIconShield,
+  HomeIconSparkles,
+  SparkAccent,
+} from "../components/home/HomeIcons.js";
 import { PasswordField } from "../components/PasswordField.js";
 import { Alert } from "../components/ui/Alert.js";
-import { Badge } from "../components/ui/Badge.js";
 import { Button } from "../components/ui/Button.js";
 import { buttonClassName } from "../components/ui/button-styles.js";
 import { FormField, TextInput } from "../components/ui/Field.js";
-import {
-  IconBookmark,
-  IconFolder,
-  IconNote,
-  IconShield,
-  IconStar,
-} from "../components/ui/Icons.js";
 import { Link } from "../router.js";
 import { useRouter } from "../router-hooks.js";
 
-const CARD_CLASS = "mx-auto max-w-md rounded-xl border border-border bg-surface p-6 sm:p-7";
+const CARD_CLASS = "sd-auth-card mx-auto w-full max-w-md p-6 sm:p-8";
 const LINK_CLASS =
-  "font-medium text-accent underline underline-offset-2 hover:text-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+  "font-semibold text-[#2441d5] underline decoration-[#ffd641] decoration-2 underline-offset-4 hover:text-[#1c34ae] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2441d5]";
+const AUTH_HEADING_CLASS =
+  "sd-font-display text-2xl leading-[1.1] font-extrabold tracking-tight text-[#211915] sm:text-3xl";
+const AUTH_ICON_BADGE_CLASS =
+  "mb-4 inline-flex h-11 w-11 items-center justify-center rounded-2xl border-2 border-[#211915] bg-[#ffd641] text-[#211915] shadow-[3px_3px_0_0_#211915]";
 
-export function HomePage() {
-  const { status } = useAuth();
+function AuthSplitShell({
+  headingId,
+  eyebrow,
+  panelTitle,
+  panelBody,
+  children,
+}: {
+  headingId: string;
+  eyebrow: string;
+  panelTitle: string;
+  panelBody: string;
+  children: ReactNode;
+}) {
   return (
-    <div className="space-y-12">
-      <section
-        aria-labelledby="hero-heading"
-        className="grid items-center gap-8 lg:grid-cols-12 lg:gap-12"
-      >
-        <div className="space-y-5 lg:col-span-7">
-          <p className="text-xs font-semibold tracking-wider text-accent uppercase">
-            {APP_DISPLAY_NAME}
-          </p>
-          <h1
-            id="hero-heading"
-            className="text-3xl leading-[1.15] font-semibold tracking-tight text-ink sm:text-5xl"
-          >
-            Save links now. Revisit them with context.
-          </h1>
-          <p className="max-w-xl text-base leading-relaxed text-ink-secondary sm:text-lg">
-            {APP_DISPLAY_TAGLINE}
-          </p>
-          <div className="flex flex-wrap gap-3 pt-1">
-            {status === "authenticated" ? (
-              <Link to="/app" className={buttonClassName({ variant: "primary" })}>
-                Open your Library
-              </Link>
-            ) : (
-              <>
-                <Link to="/register" className={buttonClassName({ variant: "primary" })}>
-                  Create an account
-                </Link>
-                <Link to="/sign-in" className={buttonClassName({ variant: "secondary" })}>
-                  Sign in
-                </Link>
-              </>
-            )}
+    <section
+      aria-labelledby={headingId}
+      className="sd-auth-card mx-auto grid w-full max-w-4xl overflow-hidden md:grid-cols-12"
+    >
+      <div className="relative flex flex-col justify-between gap-6 border-b-2 border-[#211915] bg-[#ffd641] p-6 sm:p-7 md:col-span-5 md:border-r-2 md:border-b-0 md:p-8">
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border-2 border-[#211915] bg-white px-3 py-1 text-xs font-bold text-[#211915]">
+              <HomeIconSparkles className="h-3.5 w-3.5 shrink-0" />
+              {eyebrow}
+            </span>
+            <SparkAccent className="hidden h-7 w-7 shrink-0 md:block" color="#211915" />
           </div>
-        </div>
 
-        {/* Static illustrative card showing actual SaveDue features (no external requests) */}
-        <div
-          aria-label="Example saved link preview"
-          className="rounded-2xl border border-border bg-surface p-5 shadow-sm lg:col-span-5"
-        >
-          <p className="mb-3 text-xs font-medium text-ink-muted">Example saved link</p>
-          <div className="space-y-3 rounded-xl border border-border bg-bg p-4">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-ink">
-                  Frontend Engineer Role — Design Systems
-                </p>
-                <p className="mt-0.5 text-xs text-ink-muted">careers.example.com</p>
-              </div>
-              <span className="text-star" aria-hidden="true">
-                <IconStar filled className="h-4 w-4" />
+          {/* Pure CSS illustrative bookmark stack (zero external requests, strict CSP) */}
+          <div aria-hidden="true" className="hidden space-y-2.5 pt-2 md:block">
+            <div className="flex -rotate-1 items-center gap-3 rounded-xl border-2 border-[#211915] bg-white px-3.5 py-2.5 shadow-[3px_3px_0_0_#211915]">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#e7ecff] text-[#1a2f9e]">
+                <HomeIconLink className="h-4 w-4" />
               </span>
+              <div className="min-w-0">
+                <p className="truncate text-xs font-bold text-[#211915]">Design systems guide</p>
+                <p className="truncate text-[11px] font-medium text-[#524640]">blog.example.com</p>
+              </div>
             </div>
-            <p className="text-xs leading-relaxed text-ink-secondary">
-              Strong accessibility focus and small product team. Review role requirements before
-              applying this weekend.
+            <div className="ml-4 flex rotate-1 items-center gap-3 rounded-xl border-2 border-[#211915] bg-[#efe8fb] px-3.5 py-2.5 shadow-[3px_3px_0_0_#211915]">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-[#4b2b8a]">
+                <HomeIconBell className="h-4 w-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-xs font-bold text-[#211915]">Frontend opening</p>
+                <p className="truncate text-[11px] font-medium text-[#4b2b8a]">Revisit Friday</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2 md:pt-2">
+            <p className="sd-font-display text-2xl leading-[1.08] font-extrabold tracking-tight text-[#211915] sm:text-3xl">
+              {panelTitle}
             </p>
-            <div className="flex flex-wrap gap-1.5">
-              <Badge tone="star">Favourite</Badge>
-              <Badge tone="accent">Careers</Badge>
-              <Badge tone="neutral">to-review</Badge>
-              <Badge tone="neutral">remote</Badge>
-            </div>
-            <div className="flex items-center gap-1.5 border-t border-border pt-2.5 text-xs text-ink-muted">
-              <IconNote className="h-3.5 w-3.5 shrink-0" />
-              <span>Private note saved</span>
-            </div>
+            <p className="text-sm leading-relaxed font-medium text-[#211915]">{panelBody}</p>
           </div>
         </div>
-      </section>
 
-      <section aria-labelledby="features-heading" className="space-y-5">
-        <h2 id="features-heading" className="text-xl font-semibold tracking-tight text-ink">
-          Calm, private link management
-        </h2>
-        <div className="grid gap-4 sm:grid-cols-3">
-          <div className="space-y-2 rounded-xl border border-border bg-surface p-5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent-subtle text-accent">
-              <IconBookmark className="h-4 w-4" />
-            </div>
-            <h3 className="text-sm font-semibold text-ink">Save with just a URL</h3>
-            <p className="text-sm leading-relaxed text-ink-secondary">
-              Paste a link immediately. Add a title, description, or private note now or update it
-              whenever you are ready.
-            </p>
-          </div>
+        <ul className="hidden space-y-2.5 border-t-2 border-[#211915]/20 pt-5 text-xs font-bold text-[#211915] md:block">
+          <li className="flex items-center gap-2.5">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-[1.5px] border-[#211915] bg-white">
+              <HomeIconShield className="h-3.5 w-3.5" />
+            </span>
+            <span>Private by default</span>
+          </li>
+          <li className="flex items-center gap-2.5">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-[1.5px] border-[#211915] bg-white">
+              <HomeIconBell className="h-3.5 w-3.5" />
+            </span>
+            <span>Personal notes &amp; revisit reminders</span>
+          </li>
+          <li className="flex items-center gap-2.5">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-[1.5px] border-[#211915] bg-white">
+              <HomeIconCheck className="h-3.5 w-3.5" />
+            </span>
+            <span>No ads or third-party trackers</span>
+          </li>
+        </ul>
+      </div>
 
-          <div className="space-y-2 rounded-xl border border-border bg-surface p-5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent-subtle text-accent">
-              <IconFolder className="h-4 w-4" />
-            </div>
-            <h3 className="text-sm font-semibold text-ink">Organise your way</h3>
-            <p className="text-sm leading-relaxed text-ink-secondary">
-              Group links with categories and up to 20 tags per item, star favourites, archive older
-              saves, and run bulk updates safely.
-            </p>
-          </div>
-
-          <div className="space-y-2 rounded-xl border border-border bg-surface p-5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent-subtle text-accent">
-              <IconShield className="h-4 w-4" />
-            </div>
-            <h3 className="text-sm font-semibold text-ink">Private by default</h3>
-            <p className="text-sm leading-relaxed text-ink-secondary">
-              Every account is strictly isolated. {APP_DISPLAY_NAME} never auto-fetches your saved
-              URLs or embeds third-party trackers.
-            </p>
-          </div>
-        </div>
-        <p className="text-xs leading-relaxed text-ink-muted">
-          Automatic webpage extraction, search across your full archive, and revisit reminders are
-          planned for future updates.
-        </p>
-      </section>
-    </div>
+      <div className="flex flex-col justify-center bg-white p-6 sm:p-8 md:col-span-7 lg:p-10">
+        {children}
+      </div>
+    </section>
   );
 }
 
@@ -191,11 +160,16 @@ export function RegisterPage() {
   };
 
   return (
-    <section aria-labelledby="register-heading" className={CARD_CLASS}>
-      <h1 id="register-heading" className="text-2xl font-semibold tracking-tight text-ink">
+    <AuthSplitShell
+      headingId="register-heading"
+      eyebrow="Your internet, organised"
+      panelTitle="Save your curiosity."
+      panelBody="A home for the links, ideas and opportunities you don't want to lose."
+    >
+      <h1 id="register-heading" className={AUTH_HEADING_CLASS}>
         Create your account
       </h1>
-      <p className="mt-1.5 text-sm text-ink-secondary">
+      <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
         We will send a verification link before activating access to your account.
       </p>
 
@@ -247,18 +221,24 @@ export function RegisterPage() {
           hint={`Use at least ${MIN_PASSWORD_LENGTH} characters. Passphrases and spaces are encouraged.`}
         />
 
-        <Button type="submit" variant="primary" fullWidth loading={submitting}>
+        <Button
+          type="submit"
+          variant="primary"
+          fullWidth
+          loading={submitting}
+          className="sd-auth-submit mt-2"
+        >
           {submitting ? "Creating account..." : "Create account"}
         </Button>
       </form>
 
-      <p className="mt-5 text-center text-sm text-ink-secondary">
+      <p className="mt-6 text-center text-sm text-ink-secondary">
         Already have an account?{" "}
         <Link to="/sign-in" className={LINK_CLASS}>
           Sign in
         </Link>
       </p>
-    </section>
+    </AuthSplitShell>
   );
 }
 
@@ -320,11 +300,16 @@ export function SignInPage() {
   };
 
   return (
-    <section aria-labelledby="signin-heading" className={CARD_CLASS}>
-      <h1 id="signin-heading" className="text-2xl font-semibold tracking-tight text-ink">
+    <AuthSplitShell
+      headingId="signin-heading"
+      eyebrow="Welcome back"
+      panelTitle="Pick up where you left off."
+      panelBody="Your saved links, personal notes and revisit reminders are waiting right where you left them."
+    >
+      <h1 id="signin-heading" className={AUTH_HEADING_CLASS}>
         Sign in
       </h1>
-      <p className="mt-1.5 text-sm text-ink-secondary">Access your {APP_DISPLAY_NAME} library.</p>
+      <p className="mt-2 text-sm text-ink-secondary">Access your {APP_DISPLAY_NAME} library.</p>
 
       {resetSuccess ? (
         <Alert tone="success" className="mt-4">
@@ -360,7 +345,7 @@ export function SignInPage() {
             <p>{error}</p>
             {needsVerification ? (
               <p className="mt-1">
-                <Link to="/verify-email-pending" className="font-medium underline">
+                <Link to="/verify-email-pending" className="font-semibold underline">
                   Resend verification email
                 </Link>
               </p>
@@ -399,18 +384,24 @@ export function SignInPage() {
           </Link>
         </div>
 
-        <Button type="submit" variant="primary" fullWidth loading={submitting}>
+        <Button
+          type="submit"
+          variant="primary"
+          fullWidth
+          loading={submitting}
+          className="sd-auth-submit"
+        >
           {submitting ? "Signing in..." : "Sign in"}
         </Button>
       </form>
 
-      <p className="mt-5 text-center text-sm text-ink-secondary">
+      <p className="mt-6 text-center text-sm text-ink-secondary">
         Need an account?{" "}
         <Link to="/register" className={LINK_CLASS}>
           Create account
         </Link>
       </p>
-    </section>
+    </AuthSplitShell>
   );
 }
 
@@ -442,7 +433,10 @@ export function VerifyEmailPendingPage() {
 
   return (
     <section aria-labelledby="verify-pending-heading" className={CARD_CLASS}>
-      <h1 id="verify-pending-heading" className="text-2xl font-semibold tracking-tight text-ink">
+      <span className={AUTH_ICON_BADGE_CLASS} aria-hidden="true">
+        <HomeIconBell className="h-5 w-5" />
+      </span>
+      <h1 id="verify-pending-heading" className={AUTH_HEADING_CLASS}>
         Check your inbox
       </h1>
       <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
@@ -453,9 +447,9 @@ export function VerifyEmailPendingPage() {
       <form
         onSubmit={(e) => void handleResend(e)}
         noValidate
-        className="mt-6 space-y-4 border-t border-border pt-5"
+        className="mt-6 space-y-4 border-t-2 border-[#211915]/10 pt-5"
       >
-        <p className="text-sm font-medium text-ink">Need another verification link?</p>
+        <p className="text-sm font-semibold text-ink">Need another verification link?</p>
         {error ? (
           <Alert tone="error">
             <p>{error}</p>
@@ -481,7 +475,13 @@ export function VerifyEmailPendingPage() {
           )}
         </FormField>
 
-        <Button type="submit" variant="primary" fullWidth loading={submitting}>
+        <Button
+          type="submit"
+          variant="primary"
+          fullWidth
+          loading={submitting}
+          className="sd-auth-submit"
+        >
           {submitting ? "Sending..." : "Resend verification email"}
         </Button>
       </form>
@@ -503,7 +503,19 @@ export function VerifyEmailResultPage() {
 
   return (
     <section aria-labelledby="verify-result-heading" className={CARD_CLASS}>
-      <h1 id="verify-result-heading" className="text-2xl font-semibold tracking-tight text-ink">
+      <span
+        className={`mb-4 inline-flex h-11 w-11 items-center justify-center rounded-2xl border-2 border-[#211915] shadow-[3px_3px_0_0_#211915] ${
+          isVerified ? "bg-[#e2f3ea] text-[#14532d]" : "bg-[#ffd641] text-[#211915]"
+        }`}
+        aria-hidden="true"
+      >
+        {isVerified ? (
+          <HomeIconCheck className="h-5 w-5" />
+        ) : (
+          <HomeIconShield className="h-5 w-5" />
+        )}
+      </span>
+      <h1 id="verify-result-heading" className={AUTH_HEADING_CLASS}>
         {isVerified ? "Email verified" : "Verification could not be completed"}
       </h1>
       <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
@@ -514,7 +526,11 @@ export function VerifyEmailResultPage() {
       <div className="mt-6">
         <Link
           to={isVerified ? "/sign-in" : "/verify-email-pending"}
-          className={buttonClassName({ variant: "primary", fullWidth: true })}
+          className={buttonClassName({
+            variant: "primary",
+            fullWidth: true,
+            className: "sd-auth-submit",
+          })}
         >
           {isVerified ? "Sign in" : "Request a new verification link"}
         </Link>
@@ -549,10 +565,13 @@ export function ForgotPasswordPage() {
 
   return (
     <section aria-labelledby="forgot-heading" className={CARD_CLASS}>
-      <h1 id="forgot-heading" className="text-2xl font-semibold tracking-tight text-ink">
+      <span className={AUTH_ICON_BADGE_CLASS} aria-hidden="true">
+        <HomeIconShield className="h-5 w-5" />
+      </span>
+      <h1 id="forgot-heading" className={AUTH_HEADING_CLASS}>
         Reset your password
       </h1>
-      <p className="mt-1.5 text-sm text-ink-secondary">
+      <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
         Enter your email address and we will send a time-limited reset link if an account exists.
       </p>
 
@@ -582,7 +601,13 @@ export function ForgotPasswordPage() {
           )}
         </FormField>
 
-        <Button type="submit" variant="primary" fullWidth loading={submitting}>
+        <Button
+          type="submit"
+          variant="primary"
+          fullWidth
+          loading={submitting}
+          className="sd-auth-submit"
+        >
           {submitting ? "Sending..." : "Send reset link"}
         </Button>
       </form>
@@ -695,10 +720,13 @@ export function ResetPasswordPage() {
 
   return (
     <section aria-labelledby="reset-heading" className={CARD_CLASS}>
-      <h1 id="reset-heading" className="text-2xl font-semibold tracking-tight text-ink">
+      <span className={AUTH_ICON_BADGE_CLASS} aria-hidden="true">
+        <HomeIconShield className="h-5 w-5" />
+      </span>
+      <h1 id="reset-heading" className={AUTH_HEADING_CLASS}>
         Choose a new password
       </h1>
-      <p className="mt-1.5 text-sm text-ink-secondary">
+      <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
         Resetting your password signs out all existing sessions. You will need to sign in again.
       </p>
 
@@ -720,7 +748,14 @@ export function ResetPasswordPage() {
           hint={`Use at least ${MIN_PASSWORD_LENGTH} characters. Passphrases and spaces are encouraged.`}
         />
 
-        <Button type="submit" variant="primary" fullWidth loading={submitting} disabled={!token}>
+        <Button
+          type="submit"
+          variant="primary"
+          fullWidth
+          loading={submitting}
+          disabled={!token}
+          className="sd-auth-submit"
+        >
           {submitting ? "Updating password..." : "Update password"}
         </Button>
       </form>
@@ -737,7 +772,13 @@ export function ResetPasswordPage() {
 export function AccountDeletedPage() {
   return (
     <section aria-labelledby="deleted-heading" className={CARD_CLASS}>
-      <h1 id="deleted-heading" className="text-2xl font-semibold tracking-tight text-ink">
+      <span
+        className="mb-4 inline-flex h-11 w-11 items-center justify-center rounded-2xl border-2 border-[#211915] bg-[#efe8fb] text-[#4b2b8a] shadow-[3px_3px_0_0_#211915]"
+        aria-hidden="true"
+      >
+        <HomeIconCheck className="h-5 w-5" />
+      </span>
+      <h1 id="deleted-heading" className={AUTH_HEADING_CLASS}>
         Account deleted
       </h1>
       <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
@@ -745,7 +786,14 @@ export function AccountDeletedPage() {
         have been permanently deleted.
       </p>
       <div className="mt-6">
-        <Link to="/" className={buttonClassName({ variant: "primary", fullWidth: true })}>
+        <Link
+          to="/"
+          className={buttonClassName({
+            variant: "primary",
+            fullWidth: true,
+            className: "sd-auth-submit",
+          })}
+        >
           Return home
         </Link>
       </div>

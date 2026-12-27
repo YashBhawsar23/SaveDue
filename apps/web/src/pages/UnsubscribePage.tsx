@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Alert } from "../components/ui/Alert.js";
 import { Button } from "../components/ui/Button.js";
 import { buttonClassName } from "../components/ui/button-styles.js";
@@ -59,8 +59,9 @@ export function UnsubscribePage() {
   // `location` object strictly on real navigation / popstate (never on our `replaceState` scrub).
   const prevLocRef = useRef(location);
 
-  // Scrub initial token on mount while preserving router history state.
-  useEffect(() => {
+  // Scrub initial token synchronously before paint so `?token=` never appears in the
+  // address bar once the page renders, while preserving router history state.
+  useLayoutEffect(() => {
     if (typeof window !== "undefined" && window.location.search.includes("token=")) {
       window.history.replaceState(window.history.state, "", "/unsubscribe");
     }

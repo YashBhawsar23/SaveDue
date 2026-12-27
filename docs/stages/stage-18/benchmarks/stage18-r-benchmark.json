@@ -1,0 +1,159 @@
+{
+  "capturedAt": "2026-12-27T05:26:02.413Z",
+  "environment": {
+    "node": "v26.15.1",
+    "platform": "win32",
+    "note": "Local Windows laboratory measurements — NOT Linux 512 MB hosted production container."
+  },
+  "databaseConnections": 4,
+  "relatedResourcesInterleavedAB": [
+    {
+      "scale": 100,
+      "baselineCorrelated": {
+        "label": "related_baseline_correlated",
+        "medianMs": 6.99,
+        "p95Ms": 25.188,
+        "sharedHitBlocks": 2498,
+        "sharedReadBlocks": 0,
+        "hasSeqScan": true
+      },
+      "stage18PreAgg": {
+        "label": "related_stage18_preagg",
+        "medianMs": 7.615,
+        "p95Ms": 11.5,
+        "sharedHitBlocks": 1088,
+        "sharedReadBlocks": 0,
+        "hasSeqScan": true
+      }
+    },
+    {
+      "scale": 1000,
+      "baselineCorrelated": {
+        "label": "related_baseline_correlated",
+        "medianMs": 60.812,
+        "p95Ms": 71.515,
+        "sharedHitBlocks": 14804,
+        "sharedReadBlocks": 0,
+        "hasSeqScan": true
+      },
+      "stage18PreAgg": {
+        "label": "related_stage18_preagg",
+        "medianMs": 46.914,
+        "p95Ms": 47.84,
+        "sharedHitBlocks": 1181,
+        "sharedReadBlocks": 0,
+        "hasSeqScan": true
+      }
+    },
+    {
+      "scale": 10000,
+      "baselineCorrelated": {
+        "label": "related_baseline_correlated",
+        "medianMs": 746.753,
+        "p95Ms": 979.271,
+        "sharedHitBlocks": 141657,
+        "sharedReadBlocks": 0,
+        "hasSeqScan": true
+      },
+      "stage18PreAgg": {
+        "label": "related_stage18_preagg",
+        "medianMs": 481.623,
+        "p95Ms": 538.51,
+        "sharedHitBlocks": 2127,
+        "sharedReadBlocks": 0,
+        "hasSeqScan": true
+      }
+    }
+  ],
+  "authenticatedApi": {
+    "idleRssMb": 107.65,
+    "postLoadRssMb": 134.57,
+    "createSingleResourceMs": 16.71,
+    "createSingleStatus": 201,
+    "endpoints": [
+      {
+        "name": "dashboard_get",
+        "status": 200,
+        "samples": 15,
+        "medianMs": 38.682,
+        "p95Ms": 50.933,
+        "throughputRps": 25.03
+      },
+      {
+        "name": "library_list_20",
+        "status": 200,
+        "samples": 15,
+        "medianMs": 11.225,
+        "p95Ms": 14.352,
+        "throughputRps": 86.24
+      },
+      {
+        "name": "library_search",
+        "status": 200,
+        "samples": 15,
+        "medianMs": 21.068,
+        "p95Ms": 42.246,
+        "throughputRps": 44.71
+      },
+      {
+        "name": "resource_detail",
+        "status": 200,
+        "samples": 15,
+        "medianMs": 9.222,
+        "p95Ms": 10.164,
+        "throughputRps": 108.66
+      },
+      {
+        "name": "related_resources",
+        "status": 200,
+        "samples": 15,
+        "medianMs": 43.843,
+        "p95Ms": 63.962,
+        "throughputRps": 21.7
+      },
+      {
+        "name": "reminders_list",
+        "status": 200,
+        "samples": 15,
+        "medianMs": 8.065,
+        "p95Ms": 9.568,
+        "throughputRps": 120.77
+      },
+      {
+        "name": "notifications_list",
+        "status": 200,
+        "samples": 15,
+        "medianMs": 6.991,
+        "p95Ms": 8.161,
+        "throughputRps": 140.04
+      }
+    ],
+    "concurrentWithWorker": [
+      {
+        "name": "concurrent_dashboard",
+        "status": 200,
+        "samples": 5,
+        "medianMs": 67.767,
+        "p95Ms": 89.292,
+        "throughputRps": 13.4
+      },
+      {
+        "name": "concurrent_library",
+        "status": 200,
+        "samples": 5,
+        "medianMs": 15.758,
+        "p95Ms": 18.068,
+        "throughputRps": 61.66
+      }
+    ]
+  },
+  "workerBatch": {
+    "exitCode": 0,
+    "durationMs": 8120.4,
+    "sampledPeakRssMb": 77.46
+  },
+  "driverEventLoopLagMs": {
+    "median": 32.72,
+    "p95": 108.4
+  }
+}

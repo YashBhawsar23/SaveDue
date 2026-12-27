@@ -1,35 +1,35 @@
 # Development Roadmap
 
-> **Governance Rule:** This project follows a strict **stage-gated development lifecycle** and a mandatory **₹0 (\$0) per month** zero-cost infrastructure constraint (`NFR-COST-001`; see [`docs/architecture/free-tier-deployment-strategy.md`](../architecture/free-tier-deployment-strategy.md)). Stages 01 (`95c2ac6`), 02 (`2e70f24`, PR #1), 03 (`2804644`, PR #2), 04 (`88478c6`, PR #4), 05 (`50108da`, PR #5), 06 (`65cb8c0`, PR #6), 07 (`9000965`, PR #7), 08 (`bc0246a`, PR #8), 09 (`6540d51`, PR #9), 10 (`720b6f5`, PR #10), 11 (`6a1b538`, PR #11), 12 (`0f17b8b`, PR #12), 13 (`d8dc78e`, PR #13), and 13.1 (`d04bae7`, PR #14) are approved and merged into `main`. Stages 14 and 15 are **DEFERRED** by the project owner. Stage 16 (including Stage 16-R remediation) is implemented and pending independent review.
+> **Governance Rule:** This project follows a strict **stage-gated development lifecycle** and a mandatory **₹0 (\$0) per month** zero-cost infrastructure constraint (`NFR-COST-001`; see [`docs/architecture/free-tier-deployment-strategy.md`](../architecture/free-tier-deployment-strategy.md)). Stages 01 (`95c2ac6`), 02 (`2e70f24`, PR #1), 03 (`2804644`, PR #2), 04 (`88478c6`, PR #4), 05 (`50108da`, PR #5), 06 (`65cb8c0`, PR #6), 07 (`9000965`, PR #7), 08 (`bc0246a`, PR #8), 09 (`6540d51`, PR #9), 10 (`720b6f5`, PR #10), 11 (`6a1b538`, PR #11), 12 (`0f17b8b`, PR #12), 13 (`d8dc78e`, PR #13), 13.1 (`d04bae7`, PR #14), 16 (`a5b5bf0`, PR #15), 17 (`66703bf`, PR #16), and 17.1 (`d0beea0`, PR #17) are approved and merged into `main`. Stages 14 and 15 are **DEFERRED** by the project owner. Stage 18 is implemented locally pending independent review.
 >
 > **Permanent Stage-Gate Requirement (Stages 03–20):** Every subsequent stage must evaluate zero-cost / free-tier feasibility, avoid mandatory paid dependencies, prevent unapproved recurring costs or automatic overages, and keep runtime design compatible with resource-constrained free hosting (~512 MB RAM backend target) without weakening security or isolation.
 
 ## Stage Summary
 
-| Stage | Title                                                     | Status                                                                                    |
-| ----- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| 01    | Product Planning, Architecture and Engineering Foundation | **Approved (`95c2ac6`)**                                                                  |
-| 02    | Backend Foundation and Database Infrastructure            | **Approved (`2e70f24`)**                                                                  |
-| 03    | Authentication, Accounts and Data Isolation               | **Approved (`2804644`, feature `907c302`)**                                               |
-| 04    | Core Link and Resource Management                         | **Approved (`88478c6`)**                                                                  |
-| 05    | Categories, Tags, Notes and Resource Organisation         | **Approved (`50108da`, feature `0c180a7`)**                                               |
-| 06    | Core Application UI and Design System                     | **Approved (`65cb8c0`, feature `79d9d78`)**                                               |
-| 07    | Search, Filters, Sorting and Pagination                   | **Approved (`9000965`, feature `3e7cdbe`)**                                               |
-| 08    | Durable Background Job Infrastructure                     | **Approved (`bc0246a`, PR #8)**                                                           |
-| 09    | Secure Webpage Extraction                                 | **Approved (`6540d51`, PR #9)**                                                           |
-| 10    | AI Enrichment and Intelligent Categorisation              | **Approved (`720b6f5`, PR #10)**                                                          |
-| 11    | Reminders and Resource Lifecycle                          | **Approved (`6a1b538`, PR #11)**                                                          |
-| 12    | Notification and Email Delivery                           | **Approved (`0f17b8b`, PR #12)**                                                          |
-| 13    | Dashboard and Integrated User Experience                  | **Approved (`d8dc78e`, PR #13)**                                                          |
-| 13.1  | Official Interactive Homepage                             | **Approved (`d04bae7`, PR #14)**                                                          |
-| 14    | Import, Export and Data Portability                       | **DEFERRED** (future release)                                                             |
-| 15    | Browser Extension                                         | **DEFERRED** (future release)                                                             |
-| 16    | Advanced Intelligence and Semantic Search                 | Local related-resources implemented (Stage 16-R pending review); semantic search deferred |
-| 17    | Privacy, Security and Abuse Prevention Audit              | **Approved (`66703bf`, PR #16, feature `d780d81`)**                                       |
-| 17.1  | Owner Administration and Privacy-Preserving Accounts      | Implemented (pending independent review)                                                  |
-| 18    | Performance, Accessibility and Quality Audit              | Not started                                                                               |
-| 19    | Production Infrastructure, CI/CD and Observability        | Not started                                                                               |
-| 20    | Final Acceptance, Deployment and Launch                   | Not started                                                                               |
+| Stage | Title                                                     | Status                                                     |
+| ----- | --------------------------------------------------------- | ---------------------------------------------------------- |
+| 01    | Product Planning, Architecture and Engineering Foundation | **Approved (`95c2ac6`)**                                   |
+| 02    | Backend Foundation and Database Infrastructure            | **Approved (`2e70f24`)**                                   |
+| 03    | Authentication, Accounts and Data Isolation               | **Approved (`2804644`, feature `907c302`)**                |
+| 04    | Core Link and Resource Management                         | **Approved (`88478c6`)**                                   |
+| 05    | Categories, Tags, Notes and Resource Organisation         | **Approved (`50108da`, feature `0c180a7`)**                |
+| 06    | Core Application UI and Design System                     | **Approved (`65cb8c0`, feature `79d9d78`)**                |
+| 07    | Search, Filters, Sorting and Pagination                   | **Approved (`9000965`, feature `3e7cdbe`)**                |
+| 08    | Durable Background Job Infrastructure                     | **Approved (`bc0246a`, PR #8)**                            |
+| 09    | Secure Webpage Extraction                                 | **Approved (`6540d51`, PR #9)**                            |
+| 10    | AI Enrichment and Intelligent Categorisation              | **Approved (`720b6f5`, PR #10)**                           |
+| 11    | Reminders and Resource Lifecycle                          | **Approved (`6a1b538`, PR #11)**                           |
+| 12    | Notification and Email Delivery                           | **Approved (`0f17b8b`, PR #12)**                           |
+| 13    | Dashboard and Integrated User Experience                  | **Approved (`d8dc78e`, PR #13)**                           |
+| 13.1  | Official Interactive Homepage                             | **Approved (`d04bae7`, PR #14)**                           |
+| 14    | Import, Export and Data Portability                       | **DEFERRED** (future release)                              |
+| 15    | Browser Extension                                         | **DEFERRED** (future release)                              |
+| 16    | Advanced Intelligence and Semantic Search                 | **Approved (`a5b5bf0`, PR #15)**; semantic search deferred |
+| 17    | Privacy, Security and Abuse Prevention Audit              | **Approved (`66703bf`, PR #16, feature `d780d81`)**        |
+| 17.1  | Owner Administration and Privacy-Preserving Accounts      | **Approved (`d0beea0`, PR #17, feature `f1b9fe2`)**        |
+| 18    | Performance, Accessibility and Quality Audit              | Implemented locally (pending independent review)           |
+| 19    | Production Infrastructure, CI/CD and Observability        | Not started                                                |
+| 20    | Final Acceptance, Deployment and Launch                   | Not started                                                |
 
 ---
 
@@ -224,10 +224,6 @@
 - **Quality gates:** Zero unresolved critical/high findings.
 - **Acceptance criteria:** All planned security controls verified with evidence.
 - **Exclusions:** Production deployment.
-- **Completion status:** Not started.
-
-### Stage 17 — Privacy, Security and Abuse Prevention Audit
-
 - **Completion status:** Approved and merged into `main` (`66703bf`, PR #16, feature `d780d81`; migrations `0015`–`0016`).
 
 ### Stage 17.1 — Owner Administration and Privacy-Preserving Account Management
@@ -235,7 +231,7 @@
 - **Objective:** Provide a disabled-by-default, strictly read-only owner overview (`/app/owner`) displaying aggregate account counts (total, verified, unverified, trailing 7d & 30d UTC) and a bounded keyset-paginated directory showing only registered email, verification status, and registration date.
 - **Scope:** Migration `0017_owner_admin_readonly.sql`, dedicated restricted `saved_resources_owner` / `saved_resources_test_owner` role with column-level `SELECT (id, email, email_verified, created_at) ON app.users` ONLY, fail-closed server-side config (`OWNER_ADMIN_ENABLED`, immutable `OWNER_USER_ID`, optional `OWNER_EXPECTED_EMAIL`), `GET /api/owner/overview` and `GET /api/owner/users`, responsive accessible `/app/owner` UI, ADR-0025, integration/E2E/scale verification.
 - **Explicit exclusions:** Account mutation/suspension/deletion, impersonation, CSV export, user content visibility, shadow deleted-account table, Stage 18.
-- **Completion status:** Implemented (pending independent review).
+- **Completion status:** Approved and merged into `main` (`d0beea0`, PR #17, feature `f1b9fe2`; migration `0017`).
 
 ### Stage 18 — Performance, Accessibility and Quality Audit
 
@@ -246,7 +242,7 @@
 - **Quality gates:** Targets met or gaps formally documented and accepted.
 - **Acceptance criteria:** Evidence-backed performance and accessibility posture.
 - **Exclusions:** Production cutover.
-- **Completion status:** Not started.
+- **Completion status:** Implemented locally (pending independent review).
 
 ### Stage 19 — Production Infrastructure, CI/CD and Observability
 

@@ -163,6 +163,8 @@ async function readBoundedText(
     }
   } catch {
     return { ok: false, errorCode: "PROVIDER_RESPONSE_READ_ERROR" };
+  } finally {
+    reader.releaseLock();
   }
   const merged = new Uint8Array(total);
   let offset = 0;

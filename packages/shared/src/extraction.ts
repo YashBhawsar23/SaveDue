@@ -79,7 +79,9 @@ export const EXTRACTION_LIMITS = {
   MAX_LANGUAGE_CHARS: 32,
   MAX_RETRY_AFTER_MS: 300_000,
   MAX_ATTEMPTS: 3,
-  MAX_INFLIGHT_DNS: 8,
+  // Stay within Node's default UV_THREADPOOL_SIZE=4 so stalled OS DNS lookups
+  // cannot starve unrelated file/crypto work on the libuv threadpool.
+  MAX_INFLIGHT_DNS: 3,
   EXTRACTION_CONCURRENCY: 1,
   USER_RATE_LIMIT_WINDOW_SECONDS: 60,
   USER_RATE_LIMIT_MAX: 20,
@@ -409,21 +411,20 @@ export function truncateTextBounded(
   maxChars: number,
   maxUtf8Bytes?: number,
 ): string {
-  const encoder = new TextEncoder();
   let chars = 0;
   let bytes = 0;
-  let endIndex = 0;
+  let idx = 0;
 
-  for (const ch of input) {
-    if (chars >= maxChars) break;
-    const chBytes = encoder.encode(ch).byteLength;
+  while (idx < input.length && chars < maxChars) {
+    const cp = input.codePointAt(idx)!;
+    const chBytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
     if (maxUtf8Bytes !== undefined && bytes + chBytes > maxUtf8Bytes) break;
     chars += 1;
     bytes += chBytes;
-    endIndex += ch.length;
+    idx += cp > 0xffff ? 2 : 1;
   }
 
-  return input.slice(0, endIndex).trim();
+  return input.slice(0, idx).trim();
 }
 
 export function describeExtractionErrorCode(code: string | null | undefined): string | null {
