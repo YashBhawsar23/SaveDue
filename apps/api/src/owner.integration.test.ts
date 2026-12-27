@@ -11,6 +11,7 @@ import {
   loadTestOwnerDatabaseConfig,
   parseEffectiveConnectionTarget,
   verifyConnectedDatabaseIdentity,
+  verifyOwnerDatabaseConnection,
   withVerifiedOwnerClient,
   type ExpectedOwnerDatabaseIdentity,
 } from "@saved-resources/database";
@@ -310,6 +311,21 @@ describe("Stage 17.1 & 17.1-R — Owner administration least-privilege, auth, pr
         grantSql: `GRANT CREATE ON SCHEMA app TO "${expectedOwner.username}"`,
         revokeSql: `REVOKE CREATE ON SCHEMA app FROM "${expectedOwner.username}"`,
       },
+      {
+        label: "USAGE on app.pgmigrations_id_seq",
+        grantSql: `GRANT USAGE ON SEQUENCE app.pgmigrations_id_seq TO "${expectedOwner.username}"`,
+        revokeSql: `REVOKE ALL ON SEQUENCE app.pgmigrations_id_seq FROM "${expectedOwner.username}"`,
+      },
+      {
+        label: "SELECT on app.pgmigrations_id_seq",
+        grantSql: `GRANT SELECT ON SEQUENCE app.pgmigrations_id_seq TO "${expectedOwner.username}"`,
+        revokeSql: `REVOKE ALL ON SEQUENCE app.pgmigrations_id_seq FROM "${expectedOwner.username}"`,
+      },
+      {
+        label: "UPDATE on app.pgmigrations_id_seq",
+        grantSql: `GRANT UPDATE ON SEQUENCE app.pgmigrations_id_seq TO "${expectedOwner.username}"`,
+        revokeSql: `REVOKE ALL ON SEQUENCE app.pgmigrations_id_seq FROM "${expectedOwner.username}"`,
+      },
     ];
 
     for (const check of prohibitedGrants) {
@@ -323,6 +339,60 @@ describe("Stage 17.1 & 17.1-R — Owner administration least-privilege, auth, pr
       } finally {
         await migrationPool.query(check.revokeSql);
       }
+    }
+
+    // Regression: mixed pg_class catalog objects (tables, indexes incl. pgmigrations_pkey,
+    // views, and sequences) must never trigger planner-reordering errors in has_sequence_privilege()
+    // or relation-type-specific privilege checks under any scan strategy.
+    const tmpSeq = `s171_seq_${PREFIX.replace(/[^a-z0-9]/gi, "_")}`;
+    const tmpView = `s171_view_${PREFIX.replace(/[^a-z0-9]/gi, "_")}`;
+    const tmpOtherTbl = `s171_other_${PREFIX.replace(/[^a-z0-9]/gi, "_")}`;
+    await migrationPool.query(`CREATE SEQUENCE app.${tmpSeq}`);
+    await migrationPool.query(`CREATE VIEW app.${tmpView} AS SELECT 1 AS ok`);
+    // Table with a column absent from app.users ensures any unguarded pg_attribute reorder throws.
+    await migrationPool.query(
+      `CREATE TABLE app.${tmpOtherTbl} (s171_non_users_only_col text, s171_drop_me text)`,
+    );
+    await migrationPool.query(`ALTER TABLE app.${tmpOtherTbl} DROP COLUMN s171_drop_me`);
+    try {
+      const testClient = await ownerPool.connect();
+      try {
+        for (const planGuc of [
+          "SET LOCAL enable_seqscan = on; SET LOCAL enable_indexscan = off;",
+          "SET LOCAL enable_seqscan = off; SET LOCAL enable_indexscan = on;",
+        ]) {
+          await testClient.query("BEGIN");
+          try {
+            await testClient.query(planGuc);
+            const verified = await verifyOwnerDatabaseConnection(testClient, ownerIdentity);
+            expect(verified.database).toBe(ownerIdentity.expectedDatabase);
+            expect(verified.role).toBe(ownerIdentity.expectedRole);
+          } finally {
+            await testClient.query("ROLLBACK").catch(() => {});
+          }
+        }
+      } finally {
+        testClient.release();
+      }
+
+      // Unauthorized sequence privilege on a newly created sequence in app MUST fail closed.
+      await migrationPool.query(
+        `GRANT USAGE ON SEQUENCE app.${tmpSeq} TO "${expectedOwner.username}"`,
+      );
+      try {
+        await expect(
+          withVerifiedOwnerClient(ownerPool, ownerIdentity, dirFn),
+        ).rejects.toBeInstanceOf(OwnerDatabaseIdentityError);
+        expect(dirFn).not.toHaveBeenCalled();
+      } finally {
+        await migrationPool.query(
+          `REVOKE ALL ON SEQUENCE app.${tmpSeq} FROM "${expectedOwner.username}"`,
+        );
+      }
+    } finally {
+      await migrationPool.query(`DROP VIEW IF EXISTS app.${tmpView}`);
+      await migrationPool.query(`DROP TABLE IF EXISTS app.${tmpOtherTbl}`);
+      await migrationPool.query(`DROP SEQUENCE IF EXISTS app.${tmpSeq}`);
     }
 
     // After restoring clean least-privilege grants, exact same ownerPool passes cleanly

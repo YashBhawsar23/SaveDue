@@ -260,7 +260,11 @@ async function verifyBackupIdentityAndPrivileges(client, target) {
                JOIN pg_namespace n ON n.oid = c.relnamespace
                WHERE n.nspname = 'app'
                  AND c.relkind IN ('r', 'p')
-                 AND NOT has_table_privilege(current_user, c.oid, 'SELECT')) AS missing_select_count`,
+                 AND CASE
+                   WHEN n.nspname = 'app' AND c.relkind IN ('r', 'p')
+                     THEN NOT has_table_privilege(current_user, c.oid, 'SELECT')
+                   ELSE false
+                 END) AS missing_select_count`,
     );
     const privRow = privRes.rows[0];
     if (!privRow || !privRow.has_app_usage || Number(privRow.missing_select_count) > 0) {

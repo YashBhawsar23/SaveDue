@@ -45,3 +45,33 @@ Execute `docs/deployment/private-beta/remediation/sql/02-verify-privileges-and-r
 ## 4. TLS Requirement
 
 `validateProductionDatabaseUrl()` (called by `packages/database/src/pool.ts` and `apps/api/src/index.ts`) rejects production URLs without exactly one `sslmode=verify-full`, forbids ambiguous `ssl` parameters or `uselibpqcompat`, and enforces `rejectUnauthorized: true` + `minVersion: "TLSv1.2"`.
+
+## 5. Actual Live Neon Provisioning Record & Managed PG 18 Compatibility Findings
+
+Completed on **Neon Free** (organisation `org-sweet-star-37385443`, project `royal-bread-71564478`, branch `production`, database `neondb`, AWS Asia Pacific — Singapore, PostgreSQL `18.7`, direct non-pooled endpoint, TLS `1.3`). No credentials, passwords, or connection URLs are recorded.
+
+### Verified Outcome
+
+- All `4` restricted roles provisioned (`LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT NOREPLICATION`), `0` role memberships in `pg_auth_members`.
+- Schema `app` owned by `saved_resources_migrator`; `PUBLIC` revoked on database `neondb`, schema `public`, and schema `app`.
+- All `18` migrations (`0001`–`0018`, latest `0018_stage18_performance_indexes`) applied cleanly; `0` pending.
+- Post-migration grants (`01b-post-migration-owner-grants.sql`) applied as `saved_resources_migrator`.
+- All `15` `FORCE RLS` tables enabled and forced, `0` `SECURITY DEFINER` functions executable by `PUBLIC`, `0` excessive `saved_resources_owner` table/column/function/sequence privileges, readiness marker `'stage-12'`, and `9/9` Stage 18 performance indexes verified (`STEP 9B & ALL RUNTIME ROLE CHECKS PASSED`).
+- Separate TLS runtime connections verified read-only for `saved_resources_app`, `saved_resources_worker`, and `saved_resources_owner` (expected `42501` denials confirmed).
+
+### Managed PostgreSQL 18 Compatibility Findings & Resolutions
+
+1. **Separated role vs. schema provisioning (`createrole_self_grant` restriction):**
+   - On Neon, `neondb_owner` is a non-superuser role without `SET ROLE` on newly created roles, so `CREATE SCHEMA app AUTHORIZATION saved_resources_migrator` fails with `ERROR: must be able to SET ROLE "saved_resources_migrator"`.
+   - **Verified procedure:** Create the `4` restricted roles as `NOLOGIN`, revoke `PUBLIC`, and grant database-level privileges as `neondb_owner` → set passwords & enable `LOGIN` → connect **directly** as `saved_resources_migrator` to execute `CREATE SCHEMA app`, schema grants, `ALTER DEFAULT PRIVILEGES`, `db:migrate:prod`, `01b-post-migration-owner-grants.sql`, and `02-verify-privileges-and-rls.sql`.
+   - Never grant `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, or `neon_superuser` to any SaveDue role.
+2. **Neon rejects `psql` pre-hashed `\password` (`HTTP 400: Neon only supports being given plaintext passwords`):**
+   - **Verified procedure:** Initialize existing `NOLOGIN` roles over TLS `verify-full` stdin using ephemeral in-memory CSPRNG temporary passwords (zero echo, zero CLI args, zero disk writes), immediately reset all `4` passwords via **Neon Console → Roles → Reset password** (never "Create role"), reverify attributes/`0` memberships/DB privileges before enabling `LOGIN`, and URL-encode provider-generated passwords (`[Uri]::EscapeDataString`).
+3. **Windows `psql` CA bundle & `channel_binding` note:**
+   - Pass `-X` to `psql` to ignore local startup files, and set `PGSSLROOTCERT` (plus `NODE_EXTRA_CA_CERTS` for Node.js `db:migrate:prod`), `PGSSLMODE=verify-full`, and `PGCHANNELBINDING=require`.
+   - `psql` (`libpq 18.6`) enforces both `sslmode=verify-full` and `channel_binding=require`; `pg@8.23.1` enforces `sslmode=verify-full` + TLS 1.2+ via `validateProductionDatabaseUrl()` (channel binding in `pg` is controlled by the JS client option `enableChannelBinding`).
+4. **PostgreSQL query-planner predicate reordering on privilege checks:**
+   - Live Neon PG `18.7` threw `ERROR: "pgmigrations_pkey" is not a sequence` when the planner evaluated `has_sequence_privilege(current_user, c.oid, ...)` before `c.relkind = 'S'`.
+   - **Fix:** Wrapped relation-type-specific and attribute-specific privilege checks in relation-identity `CASE WHEN ... THEN ... ELSE false END` guards in `packages/database/src/config.ts` (`verifyOwnerDatabaseConnection`), `docs/deployment/private-beta/remediation/sql/02-verify-privileges-and-rls.sql`, and `scripts/db-prod-backup.mjs`, with scan-strategy and non-`app.users` column/dropped-column/sequence regression coverage in `apps/api/src/owner.integration.test.ts`.
+5. **Checking `PUBLIC` database privileges:**
+   - `has_database_privilege('public', ...)` does not accept `'public'` in PostgreSQL; inspect `pg_database.datacl` via `aclexplode(coalesce(d.datacl, acldefault('d', d.datdba)))` where `grantee = 0`.
