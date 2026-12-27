@@ -341,23 +341,76 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
     await makeDue(alice.userId, r2.activeReminder.id, 300);
     await makeDue(alice.userId, r3.activeReminder.id, 60);
 
-    // Concurrent discovery with batchSize=1 never duplicates and processes r1 first.
+    // Concurrent discovery with batchSize=1 across three reminders owned by the same user:
+    // Phase 1 reads candidates without locks, then Phase 2 acquires FOR UPDATE SKIP LOCKED on
+    // app.users in canonical lock order. Overlapping calls can both pick r1 and let the second
+    // skip cleanly (combined total 1), or serialize and pick r1 then r2 (combined total 2).
     const [d1, d2] = await Promise.all([
       discoverDueReminders(workerPool, { batchSize: 1, emailEnabled: true }),
       discoverDueReminders(workerPool, { batchSize: 1, emailEnabled: true }),
     ]);
-    expect(d1.discoveredInApp + d2.discoveredInApp).toBe(2);
-    expect(d1.discoveredEmail + d2.discoveredEmail).toBe(2);
+    for (const d of [d1, d2]) {
+      expect(d.discoveredInApp).toBeGreaterThanOrEqual(0);
+      expect(d.discoveredInApp).toBeLessThanOrEqual(1);
+      expect(d.discoveredEmail).toBeGreaterThanOrEqual(0);
+      expect(d.discoveredEmail).toBeLessThanOrEqual(1);
+      expect(d.discoveredEmail).toBe(d.discoveredInApp);
+    }
+    const firstTotal = d1.discoveredInApp + d2.discoveredInApp;
+    expect(firstTotal).toBeGreaterThanOrEqual(1);
+    expect(firstTotal).toBeLessThanOrEqual(2);
+    expect(d1.discoveredEmail + d2.discoveredEmail).toBe(firstTotal);
 
-    // Next batch discovers r3 without starving behind already-discovered r1/r2!
+    // Next batch discovers the exact remaining reminders without starving behind already-discovered ones.
     const d3 = await discoverDueReminders(workerPool, { batchSize: 10, emailEnabled: true });
-    expect(d3.discoveredInApp).toBe(1);
-    expect(d3.discoveredEmail).toBe(1);
+    expect(d3.discoveredInApp).toBe(3 - firstTotal);
+    expect(d3.discoveredEmail).toBe(3 - firstTotal);
 
     // Repeated discovery finds 0 new work.
     const d4 = await discoverDueReminders(workerPool, { batchSize: 10, emailEnabled: true });
     expect(d4.discoveredInApp).toBe(0);
     expect(d4.discoveredEmail).toBe(0);
+
+    // All 3 reminder occurrences must produce exactly 1 delivery and 1 job per eligible channel.
+    const deliveryCounts = await migPool.query<{
+      reminder_id: string;
+      channel: string;
+      cnt: string;
+    }>(
+      `SELECT reminder_id, channel, count(*)::text AS cnt
+       FROM app.notification_deliveries
+       WHERE user_id = $1
+       GROUP BY reminder_id, channel`,
+      [alice.userId],
+    );
+    expect(deliveryCounts.rows).toHaveLength(6);
+    for (const remId of [r1.activeReminder.id, r2.activeReminder.id, r3.activeReminder.id]) {
+      for (const channel of ["in_app", "email"]) {
+        const row = deliveryCounts.rows.find(
+          (x) => x.reminder_id === remId && x.channel === channel,
+        );
+        expect(row?.cnt).toBe("1");
+      }
+    }
+    const jobCounts = await migPool.query<{
+      resource_id: string;
+      job_type: string;
+      cnt: string;
+    }>(
+      `SELECT resource_id, job_type, count(*)::text AS cnt
+       FROM app.background_jobs
+       WHERE user_id = $1
+         AND job_type IN ($2, $3)
+       GROUP BY resource_id, job_type`,
+      [alice.userId, NOTIFICATION_IN_APP_JOB_TYPE, NOTIFICATION_EMAIL_JOB_TYPE],
+    );
+    expect(jobCounts.rows).toHaveLength(6);
+    for (const resId of [r1.id, r2.id, r3.id]) {
+      for (const jobType of [NOTIFICATION_IN_APP_JOB_TYPE, NOTIFICATION_EMAIL_JOB_TYPE]) {
+        const row = jobCounts.rows.find((x) => x.resource_id === resId && x.job_type === jobType);
+        expect(row?.cnt).toBe("1");
+      }
+    }
 
     // Concurrent worker claims never double-claim the same job.
     const [c1, c2] = await Promise.all([
@@ -375,6 +428,7 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
       }),
     ]);
     const claimedIds = [...c1, ...c2].map((j) => j.id);
+    expect(claimedIds).toHaveLength(3);
     expect(new Set(claimedIds).size).toBe(3);
 
     // Deliver all 3 in-app jobs & complete them.
@@ -460,6 +514,127 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
     ).json();
     expect(markRes.updatedCount).toBe(1);
     expect(markRes.unreadCount).toBe(2);
+  });
+
+  it("skips a canonically locked user row without blocking during reminder discovery and discovers oldest-first after lock release", async () => {
+    await clearData();
+    const alice = await registerVerifySignIn("Alice Lock", "s12-lock@example.invalid", PASS_A);
+    await app.inject({
+      method: "PATCH",
+      url: "/api/notifications/preferences",
+      headers: { cookie: alice.cookie, origin: ORIGIN },
+      payload: { emailRemindersEnabled: true },
+    });
+
+    const r1 = (
+      await app.inject({
+        method: "POST",
+        url: "/api/resources",
+        headers: { cookie: alice.cookie, origin: ORIGIN },
+        payload: { url: "https://example.com/s12-l1", title: "Oldest", reminder: futureLocal(2) },
+      })
+    ).json();
+    const r2 = (
+      await app.inject({
+        method: "POST",
+        url: "/api/resources",
+        headers: { cookie: alice.cookie, origin: ORIGIN },
+        payload: { url: "https://example.com/s12-l2", title: "Middle", reminder: futureLocal(3) },
+      })
+    ).json();
+    const r3 = (
+      await app.inject({
+        method: "POST",
+        url: "/api/resources",
+        headers: { cookie: alice.cookie, origin: ORIGIN },
+        payload: { url: "https://example.com/s12-l3", title: "Newest", reminder: futureLocal(4) },
+      })
+    ).json();
+    await makeDue(alice.userId, r1.activeReminder.id, 600);
+    await makeDue(alice.userId, r2.activeReminder.id, 300);
+    await makeDue(alice.userId, r3.activeReminder.id, 60);
+
+    const listDiscoveredDeliveries = async () => {
+      const res = await migPool.query<{ reminder_id: string; channel: string }>(
+        `SELECT reminder_id, channel
+         FROM app.notification_deliveries
+         WHERE user_id = $1
+         ORDER BY reminder_id ASC, channel ASC`,
+        [alice.userId],
+      );
+      return res.rows;
+    };
+
+    // Hold a real FOR UPDATE lock on Alice's app.users row (the canonical lock root
+    // acquired with FOR UPDATE SKIP LOCKED in app.discover_due_reminders Phase 2).
+    const lockClient = await pool.connect();
+    try {
+      await lockClient.query("BEGIN");
+      await lockClient.query("SELECT set_config('app.current_user_id', $1, true)", [alice.userId]);
+      const locked = await lockClient.query(`SELECT id FROM app.users WHERE id = $1 FOR UPDATE`, [
+        alice.userId,
+      ]);
+      expect(locked.rowCount).toBe(1);
+
+      // Must skip cleanly without blocking, timing out, or creating partial rows.
+      const skipped = await discoverDueReminders(workerPool, {
+        batchSize: 1,
+        emailEnabled: true,
+        timeoutMs: 2_000,
+      });
+      expect(skipped).toEqual({
+        discoveredInApp: 0,
+        discoveredEmail: 0,
+        reopenedSuppressed: 0,
+      });
+      expect(await listDiscoveredDeliveries()).toHaveLength(0);
+    } finally {
+      await lockClient.query("ROLLBACK").catch(() => undefined);
+      lockClient.release();
+    }
+
+    // After lock release, batchSize=1 must discover strictly oldest-first (r1 -> r2 -> r3)
+    // with exactly one in-app and one email delivery per reminder occurrence.
+    const expectedByStep = [
+      [r1.activeReminder.id],
+      [r1.activeReminder.id, r2.activeReminder.id],
+      [r1.activeReminder.id, r2.activeReminder.id, r3.activeReminder.id],
+    ];
+    for (const expectedReminderIds of expectedByStep) {
+      const step = await discoverDueReminders(workerPool, { batchSize: 1, emailEnabled: true });
+      expect(step).toEqual({
+        discoveredInApp: 1,
+        discoveredEmail: 1,
+        reopenedSuppressed: 0,
+      });
+      const rows = await listDiscoveredDeliveries();
+      const expectedRows = expectedReminderIds
+        .flatMap((id) => [
+          { reminder_id: id, channel: "email" },
+          { reminder_id: id, channel: "in_app" },
+        ])
+        .sort(
+          (a, b) =>
+            a.reminder_id.localeCompare(b.reminder_id) || a.channel.localeCompare(b.channel),
+        );
+      expect(rows).toEqual(expectedRows);
+    }
+
+    // Final sweep creates zero duplicates; background_jobs matches 1 per (resource, job_type).
+    const repeat = await discoverDueReminders(workerPool, { batchSize: 10, emailEnabled: true });
+    expect(repeat).toEqual({
+      discoveredInApp: 0,
+      discoveredEmail: 0,
+      reopenedSuppressed: 0,
+    });
+    const jobRes = await migPool.query<{ cnt: string }>(
+      `SELECT count(*)::text AS cnt
+       FROM app.background_jobs
+       WHERE user_id = $1
+         AND job_type IN ($2, $3)`,
+      [alice.userId, NOTIFICATION_IN_APP_JOB_TYPE, NOTIFICATION_EMAIL_JOB_TYPE],
+    );
+    expect(Number(jobRes.rows[0]!.cnt)).toBe(6);
   });
 
   it("enforces stale suppression, opt-out unsubscribe security, quotas, least-privilege DB roles, and cross-account isolation", async () => {
