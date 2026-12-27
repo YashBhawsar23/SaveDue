@@ -19,6 +19,7 @@ export interface WorkerLogger {
 export function createWorkerLogger(
   minLevel: LogLevel,
   writeLine: (line: string) => void = (line) => console.log(line),
+  alwaysEmitEvents?: ReadonlySet<string>,
 ): WorkerLogger {
   const threshold = LOG_PRIORITY[minLevel];
 
@@ -27,7 +28,8 @@ export function createWorkerLogger(
     event: string,
     fields?: Record<string, unknown>,
   ) => {
-    if (LOG_PRIORITY[level] < threshold) {
+    const forceControl = alwaysEmitEvents?.has(event) ?? false;
+    if (!forceControl && LOG_PRIORITY[level] < threshold) {
       return;
     }
 

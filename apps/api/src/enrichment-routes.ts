@@ -102,7 +102,10 @@ export function registerEnrichmentRoutes(
   const { config, databasePool, requireVerifiedAuth, enforceOriginCheck, enforceRateLimit } =
     options;
   const serverAiAvailable =
-    options.serverAiAvailable ?? process.env.AI_ENRICHMENT_ENABLED === "true";
+    options.serverAiAvailable ??
+    (config.NODE_ENV === "production" || config.AI_ENRICHMENT_CONFIGURED
+      ? config.AI_ENRICHMENT_ENABLED
+      : process.env.AI_ENRICHMENT_ENABLED === "true");
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   const readRateRule = {

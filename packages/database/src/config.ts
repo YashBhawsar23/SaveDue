@@ -894,6 +894,69 @@ export function loadTestWorkerDatabaseConfig(
 }
 
 /**
+ * Normalizes Neon pooled vs direct endpoints (e.g. `ep-abc-pooler.region.aws.neon.tech`
+ * and `ep-abc.region.aws.neon.tech`) to the same logical endpoint root so compatible
+ * pooled/direct connections pass cross-role target checks while cross-project or
+ * cross-environment mismatches fail closed.
+ */
+export function normalizeManagedHostRoot(canonicalHost: string): string {
+  const lower = canonicalHost.toLowerCase();
+  const neonMatch = /^([a-z0-9-]+)-pooler(\.[a-z0-9.-]+\.neon\.tech)$/.exec(lower);
+  if (neonMatch && neonMatch[1] && neonMatch[2]) {
+    return `${neonMatch[1]}${neonMatch[2]}`;
+  }
+  return lower;
+}
+
+/**
+ * Validates that configured runtime, worker, and owner database URLs target the
+ * same logical database/environment (allowing legitimate Neon pooled vs direct
+ * endpoints for the same project) while using strictly distinct role usernames.
+ */
+export function assertCompatibleManagedDatabaseTargets(urls: {
+  runtimeUrl: string;
+  workerUrl?: string | undefined;
+  ownerUrl?: string | undefined;
+}): void {
+  const runtimeTarget = parseEffectiveConnectionTarget(urls.runtimeUrl);
+  const runtimeRoot = normalizeManagedHostRoot(runtimeTarget.canonicalHost);
+  const seenRoles = new Map<string, string>();
+  if (runtimeTarget.username) {
+    seenRoles.set(runtimeTarget.username, "DATABASE_URL");
+  }
+
+  const checkRole = (label: string, rawUrl: string | undefined) => {
+    if (!rawUrl?.trim()) return;
+    const t = parseEffectiveConnectionTarget(rawUrl.trim());
+    const root = normalizeManagedHostRoot(t.canonicalHost);
+    if (
+      t.database !== runtimeTarget.database ||
+      t.port !== runtimeTarget.port ||
+      root !== runtimeRoot
+    ) {
+      throw new Error(
+        `Invalid database target configuration: ${label} must target the same logical database and environment as DATABASE_URL.`,
+      );
+    }
+    if (!t.username) {
+      throw new Error(
+        `Invalid database target configuration: ${label} must include an explicit restricted username.`,
+      );
+    }
+    const existingLabel = seenRoles.get(t.username);
+    if (existingLabel) {
+      throw new Error(
+        `Invalid database target configuration: ${label} must use a distinct role from ${existingLabel}.`,
+      );
+    }
+    seenRoles.set(t.username, label);
+  };
+
+  checkRole("DATABASE_WORKER_URL", urls.workerUrl);
+  checkRole("DATABASE_OWNER_URL", urls.ownerUrl);
+}
+
+/**
  * Ensures the test runtime URL and test migration URL target the exact same
  * effective database while using distinct role identities.
  */

@@ -1109,6 +1109,28 @@ export async function runWorkerBatch({
           setNonFatalStatus("budget_exhausted");
           return;
         }
+        // FIX-S19R-01: Do not claim a job when insufficient execution time remains.
+        // - Always respects explicit `WORKER_MIN_CLAIM_BUDGET_MS` (including before the 1st claim).
+        // - After at least one job has already run in the batch, require a full
+        //   `WORKER_HANDLER_TIMEOUT_MS` remaining so a tail job isn't started only to be cut off.
+        const remainingBeforeClaimMs = batchDeadlineMs - nowMs();
+        const explicitMinClaimMs = config.WORKER_MIN_CLAIM_BUDGET_MS ?? 0;
+        const requiredClaimBudgetMs =
+          summary.claimed > 0
+            ? Math.max(explicitMinClaimMs, config.WORKER_HANDLER_TIMEOUT_MS)
+            : explicitMinClaimMs;
+        if (requiredClaimBudgetMs > 0 && remainingBeforeClaimMs < requiredClaimBudgetMs) {
+          batchControl.noMoreClaims = true;
+          if (summary.claimed === 0) {
+            setNonFatalStatus("budget_exhausted");
+          }
+          logger.info("worker.claim_skipped_insufficient_budget", {
+            remainingMs: Math.max(0, Math.floor(remainingBeforeClaimMs)),
+            requiredMs: requiredClaimBudgetMs,
+            alreadyClaimed: summary.claimed,
+          });
+          return;
+        }
         if (totalReserved >= config.WORKER_BATCH_SIZE) {
           return;
         }
@@ -1287,7 +1309,10 @@ export async function runWorkerBatch({
   } finally {
     signal?.removeEventListener("abort", onBatchShutdown);
     summary.durationMs = Math.max(0, Math.round(nowMs() - startedAt));
-    logger.info("worker.batch_complete", { ...summary });
+    logger.info("worker.batch_complete", {
+      ...summary,
+      rssMb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(2)),
+    });
   }
 }
 

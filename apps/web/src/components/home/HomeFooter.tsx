@@ -74,6 +74,15 @@ export function HomeFooter() {
               </Link>
             </>
           )}
+          <Link to="/privacy" className="font-semibold text-[#211915] hover:underline">
+            Privacy
+          </Link>
+          <Link to="/terms" className="font-semibold text-[#211915] hover:underline">
+            Terms
+          </Link>
+          <Link to="/contact" className="font-semibold text-[#211915] hover:underline">
+            Contact
+          </Link>
         </nav>
 
         <p className="text-xs font-medium text-[#524640]">© 2026 {APP_DISPLAY_NAME}.</p>

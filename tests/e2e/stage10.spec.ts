@@ -165,6 +165,7 @@ test.beforeAll(async () => {
       EMAIL_TRANSPORT: "local-outbox",
       EMAIL_OUTBOX_DIR: outboxDir,
       AI_ENRICHMENT_ENABLED: "true",
+      AI_PROVIDER: "test-deterministic",
       AUTH_RATE_LIMIT_SIGN_IN_MAX: "40",
       AUTH_RATE_LIMIT_REGISTER_MAX: "40",
       AUTH_RATE_LIMIT_EMAIL_MAX: "20",

@@ -6,30 +6,30 @@
 
 ## Stage Summary
 
-| Stage | Title                                                     | Status                                                     |
-| ----- | --------------------------------------------------------- | ---------------------------------------------------------- |
-| 01    | Product Planning, Architecture and Engineering Foundation | **Approved (`95c2ac6`)**                                   |
-| 02    | Backend Foundation and Database Infrastructure            | **Approved (`2e70f24`)**                                   |
-| 03    | Authentication, Accounts and Data Isolation               | **Approved (`2804644`, feature `907c302`)**                |
-| 04    | Core Link and Resource Management                         | **Approved (`88478c6`)**                                   |
-| 05    | Categories, Tags, Notes and Resource Organisation         | **Approved (`50108da`, feature `0c180a7`)**                |
-| 06    | Core Application UI and Design System                     | **Approved (`65cb8c0`, feature `79d9d78`)**                |
-| 07    | Search, Filters, Sorting and Pagination                   | **Approved (`9000965`, feature `3e7cdbe`)**                |
-| 08    | Durable Background Job Infrastructure                     | **Approved (`bc0246a`, PR #8)**                            |
-| 09    | Secure Webpage Extraction                                 | **Approved (`6540d51`, PR #9)**                            |
-| 10    | AI Enrichment and Intelligent Categorisation              | **Approved (`720b6f5`, PR #10)**                           |
-| 11    | Reminders and Resource Lifecycle                          | **Approved (`6a1b538`, PR #11)**                           |
-| 12    | Notification and Email Delivery                           | **Approved (`0f17b8b`, PR #12)**                           |
-| 13    | Dashboard and Integrated User Experience                  | **Approved (`d8dc78e`, PR #13)**                           |
-| 13.1  | Official Interactive Homepage                             | **Approved (`d04bae7`, PR #14)**                           |
-| 14    | Import, Export and Data Portability                       | **DEFERRED** (future release)                              |
-| 15    | Browser Extension                                         | **DEFERRED** (future release)                              |
-| 16    | Advanced Intelligence and Semantic Search                 | **Approved (`a5b5bf0`, PR #15)**; semantic search deferred |
-| 17    | Privacy, Security and Abuse Prevention Audit              | **Approved (`66703bf`, PR #16, feature `d780d81`)**        |
-| 17.1  | Owner Administration and Privacy-Preserving Accounts      | **Approved (`d0beea0`, PR #17, feature `f1b9fe2`)**        |
-| 18    | Performance, Accessibility and Quality Audit              | Implemented locally (pending independent review)           |
-| 19    | Production Infrastructure, CI/CD and Observability        | Not started                                                |
-| 20    | Final Acceptance, Deployment and Launch                   | Not started                                                |
+| Stage | Title                                                     | Status                                                                                   |
+| ----- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| 01    | Product Planning, Architecture and Engineering Foundation | **Approved (`95c2ac6`)**                                                                 |
+| 02    | Backend Foundation and Database Infrastructure            | **Approved (`2e70f24`)**                                                                 |
+| 03    | Authentication, Accounts and Data Isolation               | **Approved (`2804644`, feature `907c302`)**                                              |
+| 04    | Core Link and Resource Management                         | **Approved (`88478c6`)**                                                                 |
+| 05    | Categories, Tags, Notes and Resource Organisation         | **Approved (`50108da`, feature `0c180a7`)**                                              |
+| 06    | Core Application UI and Design System                     | **Approved (`65cb8c0`, feature `79d9d78`)**                                              |
+| 07    | Search, Filters, Sorting and Pagination                   | **Approved (`9000965`, feature `3e7cdbe`)**                                              |
+| 08    | Durable Background Job Infrastructure                     | **Approved (`bc0246a`, PR #8)**                                                          |
+| 09    | Secure Webpage Extraction                                 | **Approved (`6540d51`, PR #9)**                                                          |
+| 10    | AI Enrichment and Intelligent Categorisation              | **Approved (`720b6f5`, PR #10)**                                                         |
+| 11    | Reminders and Resource Lifecycle                          | **Approved (`6a1b538`, PR #11)**                                                         |
+| 12    | Notification and Email Delivery                           | **Approved (`0f17b8b`, PR #12)**                                                         |
+| 13    | Dashboard and Integrated User Experience                  | **Approved (`d8dc78e`, PR #13)**                                                         |
+| 13.1  | Official Interactive Homepage                             | **Approved (`d04bae7`, PR #14)**                                                         |
+| 14    | Import, Export and Data Portability                       | **DEFERRED** (future release)                                                            |
+| 15    | Browser Extension                                         | **DEFERRED** (future release)                                                            |
+| 16    | Advanced Intelligence and Semantic Search                 | **Approved (`a5b5bf0`, PR #15)**; semantic search deferred                               |
+| 17    | Privacy, Security and Abuse Prevention Audit              | **Approved (`66703bf`, PR #16, feature `d780d81`)**                                      |
+| 17.1  | Owner Administration and Privacy-Preserving Accounts      | **Approved (`d0beea0`, PR #17, feature `f1b9fe2`)**                                      |
+| 18    | Performance, Accessibility and Quality Audit              | **Approved (`3ea9a07`, PR #18, feature `8d25a54`)**                                      |
+| 19    | Production Infrastructure, CI/CD and Observability        | Gate A/B prepared locally (pending independent review; Gate C cloud setup pending owner) |
+| 20    | Final Acceptance, Deployment and Launch                   | Not started                                                                              |
 
 ---
 
@@ -242,7 +242,7 @@
 - **Quality gates:** Targets met or gaps formally documented and accepted.
 - **Acceptance criteria:** Evidence-backed performance and accessibility posture.
 - **Exclusions:** Production cutover.
-- **Completion status:** Implemented locally (pending independent review).
+- **Completion status:** Approved and merged into `main` (`3ea9a07`, PR #18, feature `8d25a54`; migration `0018`).
 
 ### Stage 19 — Production Infrastructure, CI/CD and Observability
 
@@ -253,7 +253,7 @@
 - **Quality gates:** Verified restore drill, zero hardcoded secrets, least-privilege IAM.
 - **Acceptance criteria:** Staging mirrors production reliably with tested rollback.
 - **Exclusions:** Public launch announcement.
-- **Completion status:** Not started.
+- **Completion status:** Gate A/B prepared locally pending independent review (`docs/stages/stage-19/`; Gate C live cloud provisioning awaits owner external accounts).
 
 ### Stage 20 — Final Acceptance, Deployment and Launch
 

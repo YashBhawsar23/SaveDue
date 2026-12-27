@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import {
   checkDatabaseReadiness,
   cleanupExpiredAiUsageLedger,
@@ -21,6 +22,7 @@ import { loadAiWorkerConfig } from "./ai/config.js";
 import { createEnrichmentHandler, ENRICHMENT_JOB_TYPE } from "./ai/handler.js";
 import { createAiAdapterFromConfig } from "./ai/registry.js";
 import { loadWorkerConfig } from "./config.js";
+import { computeEffectiveBatchConfig, computeRemainingStageBudgetMs } from "./deadline-budget.js";
 import { createExtractionHandler, EXTRACTION_JOB_TYPE } from "./extraction/handler.js";
 import { createWorkerLogger } from "./logger.js";
 import { loadNotificationWorkerConfig } from "./notifications/config.js";
@@ -35,6 +37,37 @@ import { createJobHandlerRegistry } from "./registry.js";
 import { superviseWorkerRun } from "./supervisor.js";
 import { runWorkerSmoke } from "./worker.js";
 
+/**
+ * Machine-readable control/outcome events that MUST ALWAYS be emitted on stdout
+ * regardless of configured human-readable `LOG_LEVEL` (FIX-S19R2-04).
+ */
+const ALWAYS_EMIT_CONTROL_EVENTS = new Set([
+  "worker.batch_complete",
+  "worker.cleanup_complete",
+  "worker.reminders_discovered",
+  "worker.reminder_discovery_error",
+  "worker.reminder_discovery_skipped_budget",
+  "worker.auto_enrichment_reconciled",
+  "worker.auto_enrichment_reconcile_error",
+  "worker.auto_enrichment_reconcile_skipped_budget",
+  "extraction.completed",
+  "extraction.fetch_failed",
+  "extraction.parse_failed",
+  "extraction.terminal_record_error",
+  "enrichment.completed",
+  "enrichment.budget_denied",
+  "enrichment.provider_failed",
+  "enrichment.invalid_output",
+  "enrichment.terminal_record_error",
+  "notification.email_accepted",
+  "notification.email_quota_deferred",
+  "notification.email_max_attempts_exhausted",
+  "notification.email_retryable_failure",
+  "notification.email_permanent_failure",
+  "notification.email_ambiguous",
+  "notification.email_ambiguous_halted",
+]);
+
 function parseModeFlag(argv: readonly string[]): string | undefined {
   for (const arg of argv) {
     if (arg.startsWith("--mode=")) {
@@ -44,8 +77,28 @@ function parseModeFlag(argv: readonly string[]): string | undefined {
   return undefined;
 }
 
-async function openVerifiedWorkerPool(): Promise<Pool> {
-  const dbConfig = loadWorkerDatabaseConfig(process.env);
+async function openVerifiedWorkerPool(monotonicDeadlineMs?: number): Promise<Pool> {
+  const baseDbConfig = loadWorkerDatabaseConfig(process.env);
+  const initBudgetMs = computeRemainingStageBudgetMs({
+    monotonicDeadlineMs,
+    nowMs: performance.now(),
+    stageCapMs: Math.max(baseDbConfig.connectTimeoutMs, 10_000),
+  });
+  if (monotonicDeadlineMs !== undefined && initBudgetMs < 500) {
+    throw new Error("Worker database is not ready: insufficient end-to-end execution budget.");
+  }
+  const dbConfig =
+    monotonicDeadlineMs !== undefined
+      ? {
+          ...baseDbConfig,
+          connectTimeoutMs: Math.max(500, Math.min(baseDbConfig.connectTimeoutMs, initBudgetMs)),
+          readinessTimeoutMs: Math.max(
+            250,
+            Math.min(baseDbConfig.readinessTimeoutMs, initBudgetMs),
+          ),
+        }
+      : baseDbConfig;
+
   const expectedTarget = parseEffectiveConnectionTarget(dbConfig.connectionString);
   const pool = createDatabasePool(dbConfig, { applicationName: "saved-resources-worker" });
   try {
@@ -54,8 +107,16 @@ async function openVerifiedWorkerPool(): Promise<Pool> {
       expectedRole: expectedTarget.username,
       requireRestricted: true,
     });
+    const readinessBudgetMs = computeRemainingStageBudgetMs({
+      monotonicDeadlineMs,
+      nowMs: performance.now(),
+      stageCapMs: dbConfig.readinessTimeoutMs,
+    });
+    if (monotonicDeadlineMs !== undefined && readinessBudgetMs < 250) {
+      throw new Error("Worker database is not ready: insufficient end-to-end execution budget.");
+    }
     const readiness = await checkDatabaseReadiness(pool, {
-      timeoutMs: dbConfig.readinessTimeoutMs,
+      timeoutMs: Math.max(250, readinessBudgetMs || dbConfig.readinessTimeoutMs),
       requiredStageVersion: "stage-12",
     });
     if (!readiness.ready) {
@@ -91,7 +152,16 @@ async function start(): Promise<void> {
 
   const modeOverride = parseModeFlag(process.argv.slice(2));
   const config = loadWorkerConfig(process.env, { ...(modeOverride ? { modeOverride } : {}) });
-  const logger = createWorkerLogger(config.LOG_LEVEL);
+  // Convert optional parent epoch deadline into a monotonic deadline immediately.
+  const monotonicDeadlineMs =
+    config.WORKER_DEADLINE_AT_MS !== undefined
+      ? performance.now() + Math.max(0, config.WORKER_DEADLINE_AT_MS - Date.now())
+      : undefined;
+  const logger = createWorkerLogger(
+    config.LOG_LEVEL,
+    (line) => console.log(line),
+    ALWAYS_EMIT_CONTROL_EVENTS,
+  );
   const controller = new AbortController();
   let signalCount = 0;
 
@@ -101,7 +171,6 @@ async function start(): Promise<void> {
     if (!controller.signal.aborted) {
       controller.abort();
     } else if (signalCount >= 2) {
-      // Second signal escalates cleanly in the CLI supervisor entrypoint.
       logger.error("worker.forced_exit_repeated_signal", { signal });
       process.exit(130);
     }
@@ -117,7 +186,7 @@ async function start(): Promise<void> {
   try {
     if (config.WORKER_MODE === "smoke") {
       if (process.env.DATABASE_WORKER_URL?.trim()) {
-        pool = await openVerifiedWorkerPool();
+        pool = await openVerifiedWorkerPool(monotonicDeadlineMs);
       }
       const res = await runWorkerSmoke({
         config,
@@ -130,7 +199,7 @@ async function start(): Promise<void> {
     }
 
     // Batch, continuous, inspect, and cleanup modes strictly require explicit DATABASE_WORKER_URL.
-    pool = await openVerifiedWorkerPool();
+    pool = await openVerifiedWorkerPool(monotonicDeadlineMs);
     const aiConfig = loadAiWorkerConfig(process.env);
     const aiAdapter = createAiAdapterFromConfig(aiConfig);
     const notifConfig = loadNotificationWorkerConfig(process.env);
@@ -224,43 +293,67 @@ async function start(): Promise<void> {
         deletedUnsubTokens,
         olderThanMs: config.WORKER_RETENTION_MAX_AGE_MS,
         batchSize: config.WORKER_CLEANUP_BATCH_SIZE,
+        rssMb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(2)),
       });
       process.exitCode = 0;
       return;
     }
 
-    // Bounded crash recovery for any newly extracted rows whose worker crashed
-    // between persisting extraction and calling `scheduleAutoEnrichment()`.
-    // Does NOT backfill historical rows (`auto_enrichment_pending = false`).
-    try {
-      const recovery = await reconcilePendingAutoEnrichments(
-        pool,
-        { serverAiAvailable: aiAdapter.isEnabled },
-        { timeoutMs: 10_000, signal: controller.signal },
-      );
-      if (
-        recovery.scheduled > 0 ||
-        recovery.deferred > 0 ||
-        recovery.failed > 0 ||
-        recovery.aborted
-      ) {
-        logger.info("worker.auto_enrichment_reconciled", { ...recovery });
+    // FIX-S19R2-02: Bound pre-batch crash recovery strictly within remaining end-to-end budget.
+    const reconcileTimeoutMs = computeRemainingStageBudgetMs({
+      monotonicDeadlineMs,
+      nowMs: performance.now(),
+      stageCapMs: 8_000,
+      minUsableMs: 500,
+    });
+    if (reconcileTimeoutMs > 0) {
+      try {
+        const recovery = await reconcilePendingAutoEnrichments(
+          pool,
+          { serverAiAvailable: aiAdapter.isEnabled },
+          { timeoutMs: reconcileTimeoutMs, signal: controller.signal },
+        );
+        if (
+          recovery.scheduled > 0 ||
+          recovery.deferred > 0 ||
+          recovery.failed > 0 ||
+          recovery.aborted
+        ) {
+          logger.info("worker.auto_enrichment_reconciled", { ...recovery });
+        }
+      } catch (err) {
+        logger.warn("worker.auto_enrichment_reconcile_error", { ...toSafeErrorMeta(err) });
       }
-    } catch (err) {
-      logger.warn("worker.auto_enrichment_reconcile_error", { ...toSafeErrorMeta(err) });
+    } else {
+      logger.warn("worker.auto_enrichment_reconcile_skipped_budget", {
+        remainingMs: computeRemainingStageBudgetMs({
+          monotonicDeadlineMs,
+          nowMs: performance.now(),
+          stageCapMs: 8_000,
+        }),
+      });
     }
 
-    // Bounded due-reminder discovery before claiming jobs so missed reminders after
-    // restarts or hosting suspension are recovered atomically without per-reminder timers.
+    // FIX-S19R2-02: Bound due-reminder discovery strictly within remaining end-to-end budget.
     let discoveryInFlight = false;
     const runDiscovery = async () => {
       if (discoveryInFlight) return;
+      const discTimeoutMs = computeRemainingStageBudgetMs({
+        monotonicDeadlineMs: config.WORKER_MODE === "continuous" ? undefined : monotonicDeadlineMs,
+        nowMs: performance.now(),
+        stageCapMs: 8_000,
+        minUsableMs: 500,
+      });
+      if (discTimeoutMs === 0) {
+        logger.warn("worker.reminder_discovery_skipped_budget", { remainingMs: 0 });
+        return;
+      }
       discoveryInFlight = true;
       try {
         const discovered = await discoverDueReminders(pool!, {
           batchSize: notifConfig.discoveryBatchSize,
           emailEnabled: reminderEmailAdapter.isEnabled,
-          timeoutMs: 10_000,
+          timeoutMs: discTimeoutMs,
           signal: controller.signal,
         });
         if (
@@ -280,8 +373,43 @@ async function start(): Promise<void> {
     await runDiscovery();
 
     // `dispatch` runs one bounded discovery + batch cycle (same engine semantics as `batch`).
-    const effectiveConfig =
+    const baseEffectiveConfig =
       config.WORKER_MODE === "dispatch" ? { ...config, WORKER_MODE: "batch" as const } : config;
+
+    let effectiveConfig = baseEffectiveConfig;
+    if (baseEffectiveConfig.WORKER_MODE === "batch" && monotonicDeadlineMs !== undefined) {
+      const budgetResult = computeEffectiveBatchConfig({
+        baseConfig: baseEffectiveConfig,
+        monotonicDeadlineMs,
+        nowMs: performance.now(),
+      });
+      if (!budgetResult.canRun) {
+        // Emit explicit machine-readable summary so parent dispatch never mistakes skipped run for success.
+        logger.info("worker.batch_complete", {
+          status: "budget_exhausted",
+          claimed: 0,
+          succeeded: 0,
+          retried: 0,
+          deadLettered: 0,
+          timedOut: 0,
+          leaseLost: 0,
+          skippedStaleBeforeStart: 0,
+          reclaimedExpired: 0,
+          reclaimedDeadLettered: 0,
+          abandonedOnBudget: 0,
+          abandonedOnShutdown: 0,
+          unresolvedNonCooperative: 0,
+          hasUnresolvedWork: false,
+          maxConcurrentHandlers: 0,
+          maxOutstandingClaims: 0,
+          durationMs: 0,
+          rssMb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(2)),
+        });
+        process.exitCode = 0;
+        return;
+      }
+      effectiveConfig = budgetResult.effectiveConfig;
+    }
 
     let discoveryTimer: NodeJS.Timeout | undefined;
     if (effectiveConfig.WORKER_MODE === "continuous") {
@@ -296,6 +424,12 @@ async function start(): Promise<void> {
       discoveryTimer.unref();
     }
 
+    const boundedPoolClose = (p: Pool, maxWaitMs: number) =>
+      closePoolBounded(
+        p,
+        monotonicDeadlineMs !== undefined ? Math.min(maxWaitMs, 1_500) : maxWaitMs,
+      );
+
     let runResult;
     try {
       runResult = await superviseWorkerRun({
@@ -304,7 +438,7 @@ async function start(): Promise<void> {
         registry,
         logger,
         signal: controller.signal,
-        closePool: closePoolBounded,
+        closePool: boundedPoolClose,
       });
     } finally {
       if (discoveryTimer) clearInterval(discoveryTimer);
@@ -315,7 +449,8 @@ async function start(): Promise<void> {
     process.off("SIGINT", onSigInt);
     process.off("SIGTERM", onSigTerm);
     if (pool) {
-      await closePoolBounded(pool, 3000);
+      const cap = monotonicDeadlineMs !== undefined ? 1_500 : 3_000;
+      await closePoolBounded(pool, Math.min(cap, Math.max(500, config.WORKER_SHUTDOWN_GRACE_MS)));
     }
   }
 }

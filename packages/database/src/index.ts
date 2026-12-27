@@ -1,5 +1,6 @@
 export {
   OwnerDatabaseIdentityError,
+  assertCompatibleManagedDatabaseTargets,
   assertSafeTestDatabaseUrl,
   assertSameTestDatabaseTarget,
   getDatabaseNameFromUrl,
@@ -15,6 +16,7 @@ export {
   loadTestWorkerDatabaseConfig,
   loadWorkerDatabaseConfig,
   normalizeHost,
+  normalizeManagedHostRoot,
   parseEffectiveConnectionTarget,
   redactDatabaseUrl,
   validateProductionDatabaseUrl,

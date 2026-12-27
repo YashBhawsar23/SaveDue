@@ -44,6 +44,10 @@ const AccountDeletedPage = lazy(() =>
 const UnsubscribePage = lazy(() =>
   import("./pages/UnsubscribePage.js").then((m) => ({ default: m.UnsubscribePage })),
 );
+const loadLegalPages = () => import("./pages/LegalPages.js");
+const PrivacyPage = lazy(() => loadLegalPages().then((m) => ({ default: m.PrivacyPage })));
+const TermsPage = lazy(() => loadLegalPages().then((m) => ({ default: m.TermsPage })));
+const ContactPage = lazy(() => loadLegalPages().then((m) => ({ default: m.ContactPage })));
 
 const loadProtectedShell = () => import("./components/layout/ProtectedShell.js");
 const ProtectedShell = lazy(loadProtectedShell);
@@ -234,6 +238,9 @@ function getPageTitle(pathname: string): string {
   if (pathname === "/settings/profile") return `Profile · ${APP_DISPLAY_NAME}`;
   if (pathname === "/settings/password") return `Password · ${APP_DISPLAY_NAME}`;
   if (pathname === "/settings/sessions") return `Sessions · ${APP_DISPLAY_NAME}`;
+  if (pathname === "/privacy") return `Privacy Policy · ${APP_DISPLAY_NAME}`;
+  if (pathname === "/terms") return `Terms of Use · ${APP_DISPLAY_NAME}`;
+  if (pathname === "/contact") return `Contact · ${APP_DISPLAY_NAME}`;
   if (pathname === "/settings/delete-account") return `Delete account · ${APP_DISPLAY_NAME}`;
   return `Not found · ${APP_DISPLAY_NAME}`;
 }
@@ -290,6 +297,24 @@ function AppRoutes() {
       return (
         <LazyPublicRoute pathname={pathname}>
           <AccountDeletedPage />
+        </LazyPublicRoute>
+      );
+    case "/privacy":
+      return (
+        <LazyPublicRoute pathname={pathname} minHeightClass="min-h-[520px]">
+          <PrivacyPage />
+        </LazyPublicRoute>
+      );
+    case "/terms":
+      return (
+        <LazyPublicRoute pathname={pathname} minHeightClass="min-h-[460px]">
+          <TermsPage />
+        </LazyPublicRoute>
+      );
+    case "/contact":
+      return (
+        <LazyPublicRoute pathname={pathname} minHeightClass="min-h-[360px]">
+          <ContactPage />
         </LazyPublicRoute>
       );
     case "/app/dashboard":
