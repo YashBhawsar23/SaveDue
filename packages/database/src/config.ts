@@ -595,7 +595,14 @@ export async function verifyOwnerDatabaseConnection(
            AND a.attnum > 0
            AND NOT a.attisdropped
            AND a.attname NOT IN ('id', 'email', 'email_verified', 'created_at')
-           AND has_column_privilege(current_user, 'app.users'::regclass, a.attname, 'SELECT')
+           AND CASE
+             WHEN a.attrelid = 'app.users'::regclass
+               AND a.attnum > 0
+               AND NOT a.attisdropped
+               AND a.attname NOT IN ('id', 'email', 'email_verified', 'created_at')
+               THEN has_column_privilege(current_user, 'app.users'::regclass, a.attname, 'SELECT')
+             ELSE false
+           END
        ) AS extra_users_select_count,
        (
          has_any_column_privilege(current_user, 'app.users'::regclass, 'INSERT, UPDATE, REFERENCES') OR
@@ -613,10 +620,16 @@ export async function verifyOwnerDatabaseConnection(
          WHERE n.nspname = 'app'
            AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
            AND c.relname <> 'users'
-           AND (
-             has_any_column_privilege(current_user, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES') OR
-             has_table_privilege(current_user, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
-           )
+           AND CASE
+             WHEN n.nspname = 'app'
+               AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+               AND c.relname <> 'users'
+               THEN (
+                 has_any_column_privilege(current_user, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES') OR
+                 has_table_privilege(current_user, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+               )
+             ELSE false
+           END
        ) AS other_table_priv_count,
        (
          SELECT count(*)::int
@@ -631,7 +644,11 @@ export async function verifyOwnerDatabaseConnection(
          JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE n.nspname = 'app'
            AND c.relkind = 'S'
-           AND has_sequence_privilege(current_user, c.oid, 'USAGE, SELECT, UPDATE')
+           AND CASE
+             WHEN n.nspname = 'app' AND c.relkind = 'S'
+               THEN has_sequence_privilege(current_user, c.oid, 'USAGE, SELECT, UPDATE')
+             ELSE false
+           END
        ) AS app_seq_priv_count,
        (
          has_database_privilege(current_user, current_database(), 'CREATE') OR

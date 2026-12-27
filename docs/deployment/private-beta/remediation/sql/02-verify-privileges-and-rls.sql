@@ -76,7 +76,14 @@ SELECT
       AND a.attnum > 0
       AND NOT a.attisdropped
       AND a.attname NOT IN ('id', 'email', 'email_verified', 'created_at')
-      AND has_column_privilege('saved_resources_owner', 'app.users'::regclass, a.attname, 'SELECT')
+      AND CASE
+        WHEN a.attrelid = 'app.users'::regclass
+          AND a.attnum > 0
+          AND NOT a.attisdropped
+          AND a.attname NOT IN ('id', 'email', 'email_verified', 'created_at')
+          THEN has_column_privilege('saved_resources_owner', 'app.users'::regclass, a.attname, 'SELECT')
+        ELSE false
+      END
   ) AS extra_users_columns_readable,
   has_any_column_privilege('saved_resources_owner', 'app.users'::regclass, 'INSERT, UPDATE, REFERENCES') AS owner_users_write_priv,
   (
@@ -86,10 +93,16 @@ SELECT
     WHERE n.nspname = 'app'
       AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
       AND c.relname <> 'users'
-      AND (
-        has_any_column_privilege('saved_resources_owner', c.oid, 'SELECT, INSERT, UPDATE, REFERENCES') OR
-        has_table_privilege('saved_resources_owner', c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
-      )
+      AND CASE
+        WHEN n.nspname = 'app'
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND c.relname <> 'users'
+          THEN (
+            has_any_column_privilege('saved_resources_owner', c.oid, 'SELECT, INSERT, UPDATE, REFERENCES') OR
+            has_table_privilege('saved_resources_owner', c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+          )
+        ELSE false
+      END
   ) AS owner_other_table_privs;
 
 -- 7. Confirm app.foundation_metadata readiness marker equals 'stage-12' (latest stage marker in migrations 0001–0018).
