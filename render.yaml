@@ -1,0 +1,131 @@
+# Reviewable Render Blueprint for SaveDue restricted private beta (NFR-COST-001: $0/month).
+# DO NOT deploy automatically during initial provisioning (autoDeploy: false).
+# Provide all `sync: false` secrets strictly via the Render Dashboard — never commit real values.
+
+services:
+  - type: web
+    name: savedue-private-beta
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    autoDeploy: false
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "26.15.1"
+      - key: LOG_LEVEL
+        value: info
+      - key: API_HOST
+        value: 0.0.0.0
+      - key: API_DOCS_ENABLED
+        value: "false"
+      - key: SERVE_STATIC_WEB
+        value: "true"
+      - key: DATABASE_POOL_MAX
+        value: "5"
+      - key: WORKER_DB_POOL_MAX
+        value: "2"
+      - key: OWNER_DB_POOL_MAX
+        value: "2"
+      - key: DATABASE_CONNECT_TIMEOUT_MS
+        value: "5000"
+      - key: DATABASE_QUERY_TIMEOUT_MS
+        value: "5000"
+      - key: DATABASE_IDLE_TIMEOUT_MS
+        value: "30000"
+      - key: DATABASE_READINESS_TIMEOUT_MS
+        value: "2000"
+      - key: AUTH_TRUST_PROXY
+        value: "false"
+      # Note: Set TRUSTED_PROXY_CIDRS only if exact upstream proxy CIDRs are known & verified.
+      - key: AUTH_RATE_LIMIT_ENABLED
+        value: "true"
+      - key: AUTH_HASH_CONCURRENCY_MAX
+        value: "2"
+      - key: AUTH_HASH_QUEUE_MAX
+        value: "4"
+      - key: EMAIL_TRANSPORT
+        value: brevo
+      - key: EMAIL_FROM_NAME
+        value: SaveDue
+      - key: EMAIL_REQUEST_TIMEOUT_MS
+        value: "5000"
+      # Keep Brevo reminder volume capped at 100/day so >= 200/day remains reserved for auth emails.
+      - key: REMINDER_EMAIL_TRANSPORT
+        value: brevo
+      - key: REMINDER_EMAIL_FROM_NAME
+        value: SaveDue
+      - key: REMINDER_EMAIL_GLOBAL_DAILY_LIMIT
+        value: "100"
+      - key: REMINDER_EMAIL_GLOBAL_HOURLY_LIMIT
+        value: "25"
+      - key: REMINDER_EMAIL_PER_USER_DAILY_LIMIT
+        value: "10"
+      # Optional AI enrichment (keep BOTH disabled until Groq ZDR + free-tier quotas are verified).
+      - key: AI_PROVIDER
+        value: disabled
+      - key: AI_ENRICHMENT_ENABLED
+        value: "false"
+      # Restricted private-beta allowlist (never open public registration without owner approval).
+      - key: BETA_ALLOWLIST_ENABLED
+        value: "true"
+      # Authenticated bounded scheduled worker dispatch (`POST /internal/worker/dispatch`).
+      # Default 55s accommodates DB init + discovery + 15s fetch + 5s parse (or 12s AI) + shutdown.
+      - key: WORKER_DISPATCH_ENABLED
+        value: "true"
+      - key: WORKER_DISPATCH_TIMEOUT_MS
+        value: "55000"
+      - key: WORKER_DISPATCH_MIN_INTERVAL_MS
+        value: "60000"
+      - key: WORKER_MAX_OLD_SPACE_MB
+        value: "160"
+      - key: WORKER_CONCURRENCY
+        value: "1"
+      - key: EXTRACTION_CONCURRENCY
+        value: "1"
+      # Protected aggregate-only operational metrics (`GET /internal/ops/metrics`).
+      - key: OPS_METRICS_ENABLED
+        value: "true"
+      # Read-only owner administration (MANDATORY Gate C verification item once owner registers).
+      - key: OWNER_ADMIN_ENABLED
+        value: "false"
+      # Owner-supplied secrets & environment-specific origins (set in Render Dashboard only):
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_WORKER_URL
+        sync: false
+      - key: DATABASE_OWNER_URL
+        sync: false
+      - key: BETTER_AUTH_SECRET
+        sync: false
+      - key: WORKER_DISPATCH_SECRET
+        sync: false
+      - key: OPS_METRICS_SECRET
+        sync: false
+      - key: APP_PUBLIC_ORIGIN
+        sync: false
+      - key: API_PUBLIC_ORIGIN
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM_ADDRESS
+        sync: false
+      - key: REMINDER_BREVO_API_KEY
+        sync: false
+      - key: REMINDER_EMAIL_FROM_ADDRESS
+        sync: false
+      - key: AI_MODEL
+        sync: false
+      - key: AI_API_KEY
+        sync: false
+      - key: BETA_ALLOWED_EMAILS
+        sync: false
+      - key: OWNER_USER_ID
+        sync: false
+      - key: OWNER_EXPECTED_EMAIL
+        sync: false

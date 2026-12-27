@@ -1,4 +1,5 @@
 import {
+  assertCompatibleManagedDatabaseTargets,
   closeDatabasePool,
   createDatabasePool,
   loadDatabaseRuntimeConfig,
@@ -14,6 +15,7 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { buildApp } from "./app.js";
 import { loadApiConfig } from "./config.js";
+import { validateWorkerDispatchDbSeparation } from "./worker-dispatch.js";
 
 async function start(): Promise<void> {
   // Never auto-load local `.env` files in production; production credentials
@@ -25,6 +27,7 @@ async function start(): Promise<void> {
 
   let dbConfig: DatabaseRuntimeConfig | undefined;
   let databasePool: Pool | undefined;
+  let workerPool: Pool | undefined;
   let ownerPool: Pool | undefined;
   let expectedOwnerIdentity: ExpectedOwnerDatabaseIdentity | undefined;
   let app: FastifyInstance | undefined;
@@ -73,8 +76,58 @@ async function start(): Promise<void> {
       }
     }
 
+    if (config.WORKER_DISPATCH_ENABLED) {
+      validateWorkerDispatchDbSeparation(
+        dbConfig?.connectionString,
+        process.env.DATABASE_WORKER_URL,
+      );
+      if (dbConfig?.connectionString) {
+        assertCompatibleManagedDatabaseTargets({
+          runtimeUrl: dbConfig.connectionString,
+          workerUrl: process.env.DATABASE_WORKER_URL,
+          ownerUrl: config.OWNER_ADMIN_ENABLED ? process.env.DATABASE_OWNER_URL : undefined,
+        });
+      }
+      if (config.NODE_ENV === "production") {
+        // Re-validate TLS requirement for the worker connection URL in production.
+        const { validateProductionDatabaseUrl } = await import("@saved-resources/database");
+        validateProductionDatabaseUrl(process.env.DATABASE_WORKER_URL!);
+      }
+      if (config.OPS_METRICS_ENABLED) {
+        const { loadWorkerDatabaseConfig, verifyConnectedDatabaseIdentity } =
+          await import("@saved-resources/database");
+        const workerDbConfig = loadWorkerDatabaseConfig({
+          ...process.env,
+          WORKER_DB_POOL_MAX: "1",
+        });
+        const workerTarget = parseEffectiveConnectionTarget(workerDbConfig.connectionString);
+        workerPool = createDatabasePool(workerDbConfig, {
+          applicationName: "saved-resources-ops-queue-read",
+          onIdleError: (meta) => {
+            app?.log.error(meta, "Unexpected idle worker-stats PostgreSQL client error");
+          },
+        });
+        const workerStartupClient = await workerPool.connect();
+        try {
+          await verifyConnectedDatabaseIdentity(workerStartupClient, {
+            expectedDatabase: workerTarget.database,
+            expectedRole: workerTarget.username,
+            requireRestricted: true,
+          });
+        } finally {
+          workerStartupClient.release();
+        }
+      }
+    } else if (config.OWNER_ADMIN_ENABLED && dbConfig?.connectionString) {
+      assertCompatibleManagedDatabaseTargets({
+        runtimeUrl: dbConfig.connectionString,
+        ownerUrl: process.env.DATABASE_OWNER_URL,
+      });
+    }
+
     app = await buildApp(config, {
       ...(databasePool ? { databasePool } : {}),
+      ...(workerPool ? { workerPool } : {}),
       ...(ownerPool ? { ownerPool } : {}),
       ...(expectedOwnerIdentity ? { expectedOwnerIdentity } : {}),
       ...(dbConfig ? { readinessTimeoutMs: dbConfig.readinessTimeoutMs } : {}),
@@ -106,6 +159,17 @@ async function start(): Promise<void> {
         app?.log.error(toSafeErrorMeta(error), "Error during API server shutdown");
         exitCode = 1;
       }
+      if (workerPool) {
+        try {
+          await closeDatabasePool(workerPool);
+        } catch (error) {
+          app?.log.error(
+            toSafeErrorMeta(error),
+            "Error closing worker-stats PostgreSQL connection pool",
+          );
+          exitCode = 1;
+        }
+      }
       if (ownerPool) {
         try {
           await closeDatabasePool(ownerPool);
@@ -132,11 +196,30 @@ async function start(): Promise<void> {
       host: config.API_HOST,
       port: config.API_PORT,
     });
+    app.log.info(
+      {
+        event: "api.startup_complete",
+        rssMb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(2)),
+        serveStaticWeb: config.SERVE_STATIC_WEB,
+        betaAllowlistEnabled: config.BETA_ALLOWLIST_ENABLED,
+        ownerAdminEnabled: config.OWNER_ADMIN_ENABLED,
+        workerDispatchEnabled: config.WORKER_DISPATCH_ENABLED,
+        opsMetricsEnabled: config.OPS_METRICS_ENABLED,
+      },
+      "API server listening",
+    );
   } catch (error) {
-    // Ensure partial startup cleans up HTTP server and both database pools.
+    // Ensure partial startup cleans up HTTP server and all database pools.
     if (app) {
       try {
         await app.close();
+      } catch {
+        // Original error takes precedence.
+      }
+    }
+    if (workerPool) {
+      try {
+        await closeDatabasePool(workerPool);
       } catch {
         // Original error takes precedence.
       }
@@ -165,6 +248,10 @@ start().catch((error: unknown) => {
     (error.message.startsWith("Invalid API configuration:") ||
       error.message.startsWith("Invalid DATABASE_URL configuration:") ||
       error.message.startsWith("Invalid DATABASE_OWNER_URL configuration:") ||
+      error.message.startsWith("Invalid DATABASE_WORKER_URL configuration:") ||
+      error.message.startsWith("Invalid database target configuration:") ||
+      error.message.startsWith("Invalid production DATABASE_URL:") ||
+      error.message.startsWith("Invalid static web configuration:") ||
       error.message.startsWith("Invalid database pool configuration:") ||
       error.name === "OwnerDatabaseIdentityError");
   console.error(

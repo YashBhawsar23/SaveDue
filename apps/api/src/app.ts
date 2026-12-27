@@ -93,8 +93,14 @@ import {
 } from "./auth.js";
 import type { ApiConfig } from "./config.js";
 import { createEmailAdapter, type AuthEmailAdapter } from "./email.js";
+import { createApiMetricsCollector } from "./metrics.js";
 import { isOwnerIdentity, registerOwnerRoutes } from "./owner-routes.js";
 import { registerResourceRoutes } from "./resources-routes.js";
+import { registerStaticWeb, resolveDefaultWebDistDir } from "./static-web.js";
+import {
+  registerWorkerDispatchRoutes,
+  type RegisterWorkerDispatchOptions,
+} from "./worker-dispatch.js";
 
 export interface AuthenticatedContext {
   userId: string;
@@ -116,6 +122,7 @@ export interface BuildAppOptions {
   logger?: FastifyServerOptions["logger"];
   disableRequestLogging?: boolean;
   databasePool?: Pool;
+  workerPool?: Pool;
   ownerPool?: Pool;
   expectedOwnerIdentity?: ExpectedOwnerDatabaseIdentity;
   readinessTimeoutMs?: number;
@@ -124,6 +131,10 @@ export interface BuildAppOptions {
   emailAdapter?: AuthEmailAdapter;
   authInstance?: AppAuth;
   authWorkLimiter?: AuthWorkLimiter;
+  workerDispatch?: Pick<
+    RegisterWorkerDispatchOptions,
+    "runWorkerFn" | "inspectQueueFn" | "sourceEnv" | "workerEntryPath" | "nowMs"
+  >;
 }
 
 const REDACTED_LOG_PATHS = [
@@ -156,10 +167,34 @@ const GENERIC_REGISTRATION_RESPONSE = {
     "If this email address is eligible, check your inbox for a verification link to activate your account.",
 };
 
+const GENERIC_BETA_REGISTRATION_RESPONSE = {
+  status: true,
+  message:
+    "Registration is currently restricted to authorised private-beta accounts. If this email address is eligible, check your inbox for a verification link to activate your account.",
+};
+
 const GENERIC_RESET_RESPONSE = {
   status: true,
   message: "If this email exists in our system, check your email for the reset link.",
 };
+
+const PRODUCTION_HTML_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "object-src 'none'",
+].join("; ");
+
+function isBetaEmailAllowed(email: string, config: ApiConfig): boolean {
+  if (!config.BETA_ALLOWLIST_ENABLED) return true;
+  return config.BETA_ALLOWED_EMAILS.has(normalizeEmail(email));
+}
 
 /**
  * Builds the Fastify API application without binding a network port.
@@ -217,13 +252,40 @@ export async function buildApp(
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
+  const metrics = createApiMetricsCollector();
+  const requestStartTimes = new WeakMap<FastifyRequest, number>();
+
+  app.addHook("onRequest", async (request) => {
+    requestStartTimes.set(request, performance.now());
+    metrics.onRequestStart();
+  });
+
+  app.addHook("onResponse", async (request, reply) => {
+    const start = requestStartTimes.get(request);
+    const durationMs = start !== undefined ? performance.now() - start : 0;
+    metrics.onRequestFinish(reply.statusCode, durationMs);
+  });
+
   app.addHook("onSend", async (request, reply, payload) => {
     reply.header("x-content-type-options", "nosniff");
     reply.header("x-frame-options", "DENY");
+    reply.header("referrer-policy", "no-referrer");
+    reply.header(
+      "permissions-policy",
+      "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()",
+    );
+    if (isProduction) {
+      reply.header("strict-transport-security", "max-age=31536000; includeSubDomains");
+    }
     const pathname = stripUrlQuery(request.url);
     const isApiRoute = pathname === "/api" || pathname.startsWith("/api/");
+    const isInternalRoute = pathname === "/internal" || pathname.startsWith("/internal/");
     if (isApiRoute) {
       applyAuthSecurityHeaders(reply);
+    } else if (isInternalRoute) {
+      reply.header("cache-control", "no-store");
+    } else if (!pathname.startsWith("/docs") && pathname !== "/openapi.json") {
+      reply.header("content-security-policy", PRODUCTION_HTML_CSP);
     }
     return payload;
   });
@@ -238,18 +300,9 @@ export async function buildApp(
           version: "0.5.0",
         },
         tags: [
-          {
-            name: "Operations",
-            description: "Process liveness and database readiness",
-          },
-          {
-            name: "Account",
-            description: "Authenticated self-scoped profile and lifecycle",
-          },
-          {
-            name: "Sessions",
-            description: "Safe active session listing and revocation",
-          },
+          { name: "Operations", description: "Process liveness and database readiness" },
+          { name: "Account", description: "Authenticated self-scoped profile and lifecycle" },
+          { name: "Sessions", description: "Safe active session listing and revocation" },
           {
             name: "Resources",
             description:
@@ -295,6 +348,10 @@ export async function buildApp(
           nodeEnv: config.NODE_ENV,
           mode: config.EMAIL_TRANSPORT,
           ...(config.EMAIL_OUTBOX_DIR ? { outboxDir: config.EMAIL_OUTBOX_DIR } : {}),
+          ...(config.BREVO_API_KEY ? { brevoApiKey: config.BREVO_API_KEY } : {}),
+          ...(config.EMAIL_FROM_ADDRESS ? { fromAddress: config.EMAIL_FROM_ADDRESS } : {}),
+          fromName: config.EMAIL_FROM_NAME,
+          requestTimeoutMs: config.EMAIL_REQUEST_TIMEOUT_MS,
         })
       : undefined);
 
@@ -441,6 +498,28 @@ export async function buildApp(
         error: {
           code: "EMAIL_NOT_VERIFIED",
           message: "Please verify your email address before accessing this resource.",
+        },
+        requestId: request.id,
+      });
+    }
+
+    // Enforce restricted private-beta allowlist on existing sessions so removed
+    // or unauthorised accounts immediately lose access to protected resources.
+    if (!isBetaEmailAllowed(sessionResult.user.email, config)) {
+      await revokeUserSessionById(databasePool, sessionResult.user.id, sessionResult.session.id);
+      clearAuthCookies(reply, isProduction);
+      request.log.info(
+        {
+          requestId: request.id,
+          userId: sessionResult.user.id,
+          event: "auth.beta_access_restricted",
+        },
+        "Auth security event",
+      );
+      return reply.status(403).send({
+        error: {
+          code: "BETA_ACCESS_RESTRICTED",
+          message: "Access to this private beta is restricted to authorised accounts.",
         },
         requestId: request.id,
       });
@@ -655,10 +734,7 @@ export async function buildApp(
 
             if (!expectedUserOk || !expectedSessionOk) {
               request.log.info(
-                {
-                  requestId: request.id,
-                  event: "auth.signout_context_mismatch",
-                },
+                { requestId: request.id, event: "auth.signout_context_mismatch" },
                 "Rejected sign-out request with mismatched expected session context",
               );
               return reply.status(409).send({
@@ -693,10 +769,7 @@ export async function buildApp(
         const rawEmail = typeof bodyObj?.email === "string" ? bodyObj.email : "";
         if (!isValidEmailFormat(rawEmail)) {
           return reply.status(400).send({
-            error: {
-              code: "VALIDATION_ERROR",
-              message: "Please enter a valid email address.",
-            },
+            error: { code: "VALIDATION_ERROR", message: "Please enter a valid email address." },
             requestId: request.id,
           });
         }
@@ -709,9 +782,17 @@ export async function buildApp(
             requestId: request.id,
           });
         }
+        const normalizedSignupEmail = normalizeEmail(rawEmail);
+        if (!isBetaEmailAllowed(normalizedSignupEmail, config)) {
+          request.log.info(
+            { requestId: request.id, event: "auth.beta_signup_restricted" },
+            "Auth security event",
+          );
+          return reply.status(200).send(GENERIC_BETA_REGISTRATION_RESPONSE);
+        }
         if (bodyObj) {
           bodyObj.name = nameRes.value;
-          bodyObj.email = normalizeEmail(rawEmail);
+          bodyObj.email = normalizedSignupEmail;
           bodyObj.callbackURL = sanitizeAuthCallbackUrl(
             typeof bodyObj.callbackURL === "string"
               ? bodyObj.callbackURL
@@ -744,6 +825,20 @@ export async function buildApp(
         ) {
           return;
         }
+        // Fail closed before scrypt password hashing for disallowed private-beta emails.
+        if (rawEmail && !isBetaEmailAllowed(rawEmail, config)) {
+          request.log.info(
+            { requestId: request.id, event: "auth.beta_signin_restricted" },
+            "Auth security event",
+          );
+          return reply.status(401).send({
+            error: {
+              code: "INVALID_CREDENTIALS",
+              message: "Invalid email address or password.",
+            },
+            requestId: request.id,
+          });
+        }
         if (bodyObj && rawEmail) {
           bodyObj.email = rawEmail;
           // JSON sign-in endpoint never redirects; strip client-supplied callbackURL.
@@ -768,6 +863,14 @@ export async function buildApp(
           }))
         ) {
           return;
+        }
+        // Prevent unauthorised resend requests from triggering external emails.
+        if (rawEmail && !isBetaEmailAllowed(rawEmail, config)) {
+          request.log.info(
+            { requestId: request.id, event: "auth.beta_verify_resend_restricted" },
+            "Auth security event",
+          );
+          return reply.status(200).send({ status: true });
         }
         if (bodyObj && rawEmail) {
           bodyObj.email = rawEmail;
@@ -797,6 +900,14 @@ export async function buildApp(
           }))
         ) {
           return;
+        }
+        // Prevent unauthorised recovery requests from triggering external emails.
+        if (rawEmail && !isBetaEmailAllowed(rawEmail, config)) {
+          request.log.info(
+            { requestId: request.id, event: "auth.beta_reset_req_restricted" },
+            "Auth security event",
+          );
+          return reply.status(200).send(GENERIC_RESET_RESPONSE);
         }
         if (bodyObj && rawEmail) {
           bodyObj.email = rawEmail;
@@ -842,6 +953,16 @@ export async function buildApp(
         if (!owner) {
           return reply.status(400).send(projectSafeAuthResponse(route, 400, ""));
         }
+        if (config.BETA_ALLOWLIST_ENABLED) {
+          const ownerProfile = await getUserProfileById(databasePool, owner.userId);
+          if (!ownerProfile || !isBetaEmailAllowed(ownerProfile.email, config)) {
+            request.log.info(
+              { requestId: request.id, event: "auth.beta_reset_restricted" },
+              "Auth security event",
+            );
+            return reply.status(400).send(projectSafeAuthResponse(route, 400, ""));
+          }
+        }
 
         let newHash: string;
         try {
@@ -863,11 +984,7 @@ export async function buildApp(
         }
 
         request.log.info(
-          {
-            requestId: request.id,
-            userId: owner.userId,
-            event: "auth.password_reset_completed",
-          },
+          { requestId: request.id, userId: owner.userId, event: "auth.password_reset_completed" },
           "Auth security event",
         );
         return reply.status(200).send({ status: true });
@@ -988,16 +1105,19 @@ export async function buildApp(
 
       // Endpoint-specific safe response projections (never expose unexpected fields/tokens).
       if (route === "/sign-up/email") {
+        const regResponse = config.BETA_ALLOWLIST_ENABLED
+          ? GENERIC_BETA_REGISTRATION_RESPONSE
+          : GENERIC_REGISTRATION_RESPONSE;
         const text = await response.text();
         if (response.status >= 200 && response.status < 300) {
-          return reply.status(200).send(GENERIC_REGISTRATION_RESPONSE);
+          return reply.status(200).send(regResponse);
         }
         if (response.status === 422 || text.includes("USER_ALREADY_EXISTS")) {
           request.log.info(
             { requestId: request.id, event: "auth.signup_conflict_masked" },
             "Auth security event",
           );
-          return reply.status(200).send(GENERIC_REGISTRATION_RESPONSE);
+          return reply.status(200).send(regResponse);
         }
         return reply
           .status(response.status)
@@ -1090,11 +1210,6 @@ export async function buildApp(
       }
 
       return reply.status(200).send({
-        isOwner: isOwnerIdentity(config, {
-          userId: profile.id,
-          email: profile.email,
-          emailVerified: profile.emailVerified,
-        }),
         user: {
           id: profile.id,
           name: profile.name,
@@ -1113,6 +1228,11 @@ export async function buildApp(
           updatedAt: ctx.sessionUpdatedAt.toISOString(),
           expiresAt: ctx.sessionExpiresAt.toISOString(),
         },
+        isOwner: isOwnerIdentity(config, {
+          userId: profile.id,
+          email: profile.email,
+          emailVerified: profile.emailVerified,
+        }),
       });
     },
   );
@@ -1168,11 +1288,6 @@ export async function buildApp(
       }
 
       return reply.status(200).send({
-        isOwner: isOwnerIdentity(config, {
-          userId: updatedProfile.id,
-          email: updatedProfile.email,
-          emailVerified: updatedProfile.emailVerified,
-        }),
         user: {
           id: updatedProfile.id,
           name: updatedProfile.name,
@@ -1191,6 +1306,11 @@ export async function buildApp(
           updatedAt: ctx.sessionUpdatedAt.toISOString(),
           expiresAt: ctx.sessionExpiresAt.toISOString(),
         },
+        isOwner: isOwnerIdentity(config, {
+          userId: updatedProfile.id,
+          email: updatedProfile.email,
+          emailVerified: updatedProfile.emailVerified,
+        }),
       });
     },
   );
@@ -1280,11 +1400,7 @@ export async function buildApp(
         clearAuthCookies(reply, isProduction);
       }
       request.log.info(
-        {
-          requestId: request.id,
-          userId: ctx.userId,
-          event: "auth.session_revoked",
-        },
+        { requestId: request.id, userId: ctx.userId, event: "auth.session_revoked" },
         "Auth security event",
       );
       return reply.status(200).send({ status: "ok" as const });
@@ -1394,11 +1510,7 @@ export async function buildApp(
         );
         if (!validCurrent) {
           request.log.info(
-            {
-              requestId: request.id,
-              userId: ctx.userId,
-              event: "auth.password_change_failed",
-            },
+            { requestId: request.id, userId: ctx.userId, event: "auth.password_change_failed" },
             "Auth security event",
           );
           return reply.status(400).send({
@@ -1560,11 +1672,7 @@ export async function buildApp(
 
       if (!validCurrent) {
         request.log.info(
-          {
-            requestId: request.id,
-            userId: ctx.userId,
-            event: "auth.account_delete_denied",
-          },
+          { requestId: request.id, userId: ctx.userId, event: "auth.account_delete_denied" },
           "Auth security event",
         );
         return reply.status(400).send({
@@ -1608,11 +1716,7 @@ export async function buildApp(
       clearAuthCookies(reply, isProduction);
 
       request.log.info(
-        {
-          requestId: request.id,
-          userId: ctx.userId,
-          event: "auth.account_deleted",
-        },
+        { requestId: request.id, userId: ctx.userId, event: "auth.account_deleted" },
         "Auth security event",
       );
       return reply.status(200).send({ deleted: true as const });
@@ -1637,17 +1741,32 @@ export async function buildApp(
     enforceRateLimit,
   });
 
-  app.setNotFoundHandler((request, reply) => {
-    return reply.status(404).send(
-      errorResponseSchema.parse({
-        error: {
-          code: "NOT_FOUND",
-          message: "Route not found",
-        },
-        requestId: request.id,
-      }),
-    );
+  // --- Stage 19 authenticated worker dispatch & aggregate-only ops metrics (`/internal/*`) ---
+  registerWorkerDispatchRoutes(app, {
+    config,
+    metrics,
+    ...(options.databasePool ? { databasePool: options.databasePool } : {}),
+    ...(options.workerPool ? { workerPool: options.workerPool } : {}),
+    ...(options.workerDispatch ?? {}),
   });
+
+  if (config.SERVE_STATIC_WEB) {
+    registerStaticWeb(app, {
+      webDistDir: config.WEB_DIST_DIR ?? resolveDefaultWebDistDir(),
+    });
+  } else {
+    app.setNotFoundHandler((request, reply) => {
+      return reply.status(404).send(
+        errorResponseSchema.parse({
+          error: {
+            code: "NOT_FOUND",
+            message: "Route not found",
+          },
+          requestId: request.id,
+        }),
+      );
+    });
+  }
 
   app.setErrorHandler((error, request, reply) => {
     const pathname = stripUrlQuery(request.url);
@@ -1664,11 +1783,7 @@ export async function buildApp(
       (error.code === "55P03" || error.code === "40P01")
     ) {
       request.log.warn(
-        {
-          requestId: request.id,
-          event: "organisation.lock_contention",
-          sqlState: error.code,
-        },
+        { requestId: request.id, event: "organisation.lock_contention", sqlState: error.code },
         "Organisation operation hit temporary lock contention",
       );
       return reply

@@ -10,9 +10,12 @@ import { parseTrustedProxyCidr, type ParsedCidr } from "./proxy-ip.js";
 
 const booleanStringSchema = z.enum(["true", "false"]).transform((value) => value === "true");
 
-const emailTransportSchema = z.enum(["local-outbox", "memory", "unconfigured"]);
+const emailTransportSchema = z.enum(["local-outbox", "memory", "brevo", "unconfigured"]);
+const aiProviderSchema = z.enum(["disabled", "groq", "test-deterministic"]);
+const reminderEmailTransportSchema = z.enum(["disabled", "local-outbox", "memory", "brevo"]);
 
 export type EmailTransportMode = z.infer<typeof emailTransportSchema>;
+export type ApiAiProviderMode = z.infer<typeof aiProviderSchema>;
 
 const FORBIDDEN_PLACEHOLDER_SECRETS = new Set([
   "changeme",
@@ -58,13 +61,21 @@ const apiConfigSchema = z
   .object({
     NODE_ENV: nodeEnvSchema.default("development"),
     LOG_LEVEL: logLevelSchema.default("info"),
-    API_HOST: z.string().trim().min(1, "Must not be empty").default("127.0.0.1"),
+    API_HOST: z.string().trim().min(1, "Must not be empty").optional(),
     API_PORT: z.coerce
       .number()
       .int("Must be an integer")
       .min(1, "Must be between 1 and 65535")
       .max(65535, "Must be between 1 and 65535")
-      .default(3001),
+      .optional(),
+    PORT: z.coerce
+      .number()
+      .int("Must be an integer")
+      .min(1, "Must be between 1 and 65535")
+      .max(65535, "Must be between 1 and 65535")
+      .optional(),
+    SERVE_STATIC_WEB: booleanStringSchema.optional(),
+    WEB_DIST_DIR: z.string().trim().min(1).max(512).optional(),
     API_DOCS_ENABLED: booleanStringSchema.optional(),
     BETTER_AUTH_SECRET: z.string().min(32, "Must be at least 32 characters").max(512).optional(),
     APP_PUBLIC_ORIGIN: z.string().trim().min(1).optional(),
@@ -76,6 +87,29 @@ const apiConfigSchema = z
     AUTH_HASH_QUEUE_MAX: z.coerce.number().int().min(0).max(64).default(4),
     EMAIL_TRANSPORT: emailTransportSchema.optional(),
     EMAIL_OUTBOX_DIR: z.string().trim().min(1).max(260).optional(),
+    BREVO_API_KEY: z.string().trim().min(16, "Must be at least 16 characters").max(512).optional(),
+    EMAIL_FROM_ADDRESS: z.string().trim().max(254).optional(),
+    EMAIL_FROM_NAME: z.string().trim().min(1).max(80).optional(),
+    EMAIL_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(500).max(15000).default(5000),
+    BETA_ALLOWLIST_ENABLED: booleanStringSchema.default(false),
+    BETA_ALLOWED_EMAILS: z.string().optional(),
+    WORKER_DISPATCH_ENABLED: booleanStringSchema.default(false),
+    WORKER_DISPATCH_SECRET: z
+      .string()
+      .min(32, "Must be at least 32 characters")
+      .max(512)
+      .optional(),
+    WORKER_DISPATCH_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(55000),
+    WORKER_DISPATCH_MIN_INTERVAL_MS: z.coerce.number().int().min(0).max(3600000).default(60000),
+    WORKER_MAX_OLD_SPACE_MB: z.coerce.number().int().min(64).max(256).default(160),
+    OPS_METRICS_ENABLED: booleanStringSchema.default(false),
+    OPS_METRICS_SECRET: z.string().min(32, "Must be at least 32 characters").max(512).optional(),
+    AI_PROVIDER: aiProviderSchema.optional(),
+    AI_ENRICHMENT_ENABLED: booleanStringSchema.optional(),
+    AI_API_KEY: z.string().trim().min(1).max(256).optional(),
+    REMINDER_EMAIL_TRANSPORT: reminderEmailTransportSchema.optional(),
+    REMINDER_BREVO_API_KEY: z.string().trim().min(16).max(512).optional(),
+    REMINDER_EMAIL_FROM_ADDRESS: z.string().trim().max(254).optional(),
     OWNER_ADMIN_ENABLED: booleanStringSchema.default(false),
     OWNER_USER_ID: z.string().trim().min(1).max(128).optional(),
     OWNER_EXPECTED_EMAIL: z.string().trim().max(254).optional(),
@@ -209,6 +243,193 @@ const apiConfigSchema = z
       }
     }
 
+    if (data.PORT !== undefined && data.API_PORT !== undefined && data.PORT !== data.API_PORT) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["API_PORT"],
+        message: "Conflicts with PORT; specify only one or ensure both match exactly",
+      });
+    }
+
+    if (data.EMAIL_FROM_ADDRESS && !isValidEmailFormat(data.EMAIL_FROM_ADDRESS)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["EMAIL_FROM_ADDRESS"],
+        message: "Must be a valid email address",
+      });
+    }
+
+    if (data.EMAIL_FROM_NAME && hasControlChars(data.EMAIL_FROM_NAME)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["EMAIL_FROM_NAME"],
+        message: "Must not contain control characters",
+      });
+    }
+
+    const effectiveTransportPreview: EmailTransportMode =
+      data.EMAIL_TRANSPORT ??
+      (data.NODE_ENV === "test"
+        ? "memory"
+        : data.NODE_ENV === "production"
+          ? "unconfigured"
+          : "local-outbox");
+
+    if (effectiveTransportPreview === "brevo") {
+      if (!data.BREVO_API_KEY) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["BREVO_API_KEY"],
+          message: "Required when EMAIL_TRANSPORT=brevo",
+        });
+      }
+      if (!data.EMAIL_FROM_ADDRESS || !isValidEmailFormat(data.EMAIL_FROM_ADDRESS)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["EMAIL_FROM_ADDRESS"],
+          message: "A valid verified sender email is required when EMAIL_TRANSPORT=brevo",
+        });
+      }
+    }
+
+    if (data.BETA_ALLOWLIST_ENABLED) {
+      const rawList = data.BETA_ALLOWED_EMAILS?.trim() ?? "";
+      if (!rawList) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["BETA_ALLOWED_EMAILS"],
+          message: "Must contain at least one valid email when BETA_ALLOWLIST_ENABLED=true",
+        });
+      } else {
+        const entries = rawList.split(",");
+        for (const entry of entries) {
+          const normalized = normalizeEmail(entry);
+          if (!normalized || !isValidEmailFormat(normalized)) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["BETA_ALLOWED_EMAILS"],
+              message: "Contains an empty or malformed email address entry",
+            });
+            break;
+          }
+        }
+      }
+    }
+
+    if (data.WORKER_DISPATCH_ENABLED) {
+      if (!data.WORKER_DISPATCH_SECRET) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["WORKER_DISPATCH_SECRET"],
+          message: "Required when WORKER_DISPATCH_ENABLED=true (minimum 32 characters)",
+        });
+      }
+      if (data.BETTER_AUTH_SECRET && data.WORKER_DISPATCH_SECRET === data.BETTER_AUTH_SECRET) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["WORKER_DISPATCH_SECRET"],
+          message: "Must be distinct from BETTER_AUTH_SECRET",
+        });
+      }
+    }
+
+    if (data.OPS_METRICS_ENABLED) {
+      if (!data.OPS_METRICS_SECRET) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["OPS_METRICS_SECRET"],
+          message: "Required when OPS_METRICS_ENABLED=true (minimum 32 characters)",
+        });
+      }
+      if (data.BETTER_AUTH_SECRET && data.OPS_METRICS_SECRET === data.BETTER_AUTH_SECRET) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["OPS_METRICS_SECRET"],
+          message: "Must be distinct from BETTER_AUTH_SECRET",
+        });
+      }
+    }
+
+    // FIX-S19R-06: All three internal/auth secrets must be pairwise distinct.
+    if (
+      data.WORKER_DISPATCH_ENABLED &&
+      data.OPS_METRICS_ENABLED &&
+      data.WORKER_DISPATCH_SECRET &&
+      data.OPS_METRICS_SECRET &&
+      data.WORKER_DISPATCH_SECRET === data.OPS_METRICS_SECRET
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["OPS_METRICS_SECRET"],
+        message: "Must be distinct from WORKER_DISPATCH_SECRET",
+      });
+    }
+
+    // FIX-S19R-04: Reconcile AI_PROVIDER and AI_ENRICHMENT_ENABLED with zero contradictions.
+    const explicitProvider = data.AI_PROVIDER;
+    const explicitAiFlag = data.AI_ENRICHMENT_ENABLED;
+    const effectiveProvider: ApiAiProviderMode = explicitProvider ?? "disabled";
+    if (data.NODE_ENV === "production" && effectiveProvider === "test-deterministic") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["AI_PROVIDER"],
+        message: "test-deterministic provider is strictly forbidden in production",
+      });
+    }
+    if (explicitAiFlag === true && effectiveProvider === "disabled") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["AI_ENRICHMENT_ENABLED"],
+        message: "Cannot be true when AI_PROVIDER is disabled or unset",
+      });
+    }
+    if (explicitAiFlag === false && effectiveProvider !== "disabled") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["AI_ENRICHMENT_ENABLED"],
+        message: "Cannot be false when an active AI_PROVIDER is configured",
+      });
+    }
+    if (effectiveProvider === "groq" && !data.AI_API_KEY) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["AI_API_KEY"],
+        message: "AI_API_KEY is required when AI_PROVIDER=groq",
+      });
+    }
+
+    // FIX-S19R-06: Validate enabled worker reminder-email settings before accepting prod traffic.
+    if (data.NODE_ENV === "production" && data.WORKER_DISPATCH_ENABLED) {
+      const remTransport = data.REMINDER_EMAIL_TRANSPORT ?? "disabled";
+      if (remTransport === "local-outbox" || remTransport === "memory") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["REMINDER_EMAIL_TRANSPORT"],
+          message: "Development and test reminder email transports are forbidden in production",
+        });
+      }
+      if (remTransport === "brevo") {
+        if (!data.REMINDER_BREVO_API_KEY) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["REMINDER_BREVO_API_KEY"],
+            message: "Required when REMINDER_EMAIL_TRANSPORT=brevo",
+          });
+        }
+        if (
+          !data.REMINDER_EMAIL_FROM_ADDRESS ||
+          !isValidEmailFormat(normalizeEmail(data.REMINDER_EMAIL_FROM_ADDRESS))
+        ) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["REMINDER_EMAIL_FROM_ADDRESS"],
+            message:
+              "A valid verified sender email is required when REMINDER_EMAIL_TRANSPORT=brevo",
+          });
+        }
+      }
+    }
+
     if (data.OWNER_ADMIN_ENABLED) {
       if (!data.OWNER_USER_ID || hasControlChars(data.OWNER_USER_ID)) {
         ctx.addIssue({
@@ -331,11 +552,26 @@ const apiConfigSchema = z
           .filter(Boolean)
       : [];
 
+    const betaAllowedEmails = data.BETA_ALLOWLIST_ENABLED
+      ? new Set(
+          (data.BETA_ALLOWED_EMAILS ?? "")
+            .split(",")
+            .map((entry) => normalizeEmail(entry))
+            .filter((entry) => entry.length > 0),
+        )
+      : new Set<string>();
+
+    const effectiveHost =
+      data.API_HOST ?? (data.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1");
+    const effectivePort = data.PORT ?? data.API_PORT ?? 3001;
+
     return {
       NODE_ENV: data.NODE_ENV,
       LOG_LEVEL: data.LOG_LEVEL,
-      API_HOST: data.API_HOST,
-      API_PORT: data.API_PORT,
+      API_HOST: effectiveHost,
+      API_PORT: effectivePort,
+      SERVE_STATIC_WEB: data.SERVE_STATIC_WEB ?? data.NODE_ENV === "production",
+      WEB_DIST_DIR: data.WEB_DIST_DIR,
       API_DOCS_ENABLED: data.API_DOCS_ENABLED ?? data.NODE_ENV !== "production",
       BETTER_AUTH_SECRET: data.BETTER_AUTH_SECRET,
       APP_PUBLIC_ORIGIN: appOrigin,
@@ -347,6 +583,28 @@ const apiConfigSchema = z
       AUTH_HASH_QUEUE_MAX: data.AUTH_HASH_QUEUE_MAX,
       EMAIL_TRANSPORT: emailTransport,
       EMAIL_OUTBOX_DIR: data.EMAIL_OUTBOX_DIR,
+      BREVO_API_KEY: data.BREVO_API_KEY,
+      EMAIL_FROM_ADDRESS: data.EMAIL_FROM_ADDRESS
+        ? normalizeEmail(data.EMAIL_FROM_ADDRESS)
+        : undefined,
+      EMAIL_FROM_NAME: data.EMAIL_FROM_NAME ?? "SaveDue",
+      EMAIL_REQUEST_TIMEOUT_MS: data.EMAIL_REQUEST_TIMEOUT_MS,
+      BETA_ALLOWLIST_ENABLED: data.BETA_ALLOWLIST_ENABLED,
+      BETA_ALLOWED_EMAILS: betaAllowedEmails,
+      WORKER_DISPATCH_ENABLED: data.WORKER_DISPATCH_ENABLED,
+      WORKER_DISPATCH_SECRET: data.WORKER_DISPATCH_ENABLED
+        ? data.WORKER_DISPATCH_SECRET
+        : undefined,
+      WORKER_DISPATCH_TIMEOUT_MS: data.WORKER_DISPATCH_TIMEOUT_MS,
+      WORKER_DISPATCH_MIN_INTERVAL_MS: data.WORKER_DISPATCH_MIN_INTERVAL_MS,
+      WORKER_MAX_OLD_SPACE_MB: data.WORKER_MAX_OLD_SPACE_MB,
+      OPS_METRICS_ENABLED: data.OPS_METRICS_ENABLED,
+      OPS_METRICS_SECRET: data.OPS_METRICS_ENABLED ? data.OPS_METRICS_SECRET : undefined,
+      AI_PROVIDER: data.AI_PROVIDER ?? ("disabled" as ApiAiProviderMode),
+      AI_ENRICHMENT_CONFIGURED:
+        data.AI_PROVIDER !== undefined || data.AI_ENRICHMENT_ENABLED !== undefined,
+      AI_ENRICHMENT_ENABLED:
+        data.AI_PROVIDER !== undefined ? data.AI_PROVIDER !== "disabled" : false,
       OWNER_ADMIN_ENABLED: data.OWNER_ADMIN_ENABLED,
       OWNER_USER_ID: data.OWNER_ADMIN_ENABLED ? data.OWNER_USER_ID : undefined,
       OWNER_EXPECTED_EMAIL:
@@ -388,6 +646,9 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     LOG_LEVEL: env.LOG_LEVEL || undefined,
     API_HOST: env.API_HOST || undefined,
     API_PORT: env.API_PORT || undefined,
+    PORT: env.PORT || undefined,
+    SERVE_STATIC_WEB: env.SERVE_STATIC_WEB || undefined,
+    WEB_DIST_DIR: env.WEB_DIST_DIR || undefined,
     API_DOCS_ENABLED: env.API_DOCS_ENABLED || undefined,
     BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET || undefined,
     APP_PUBLIC_ORIGIN: env.APP_PUBLIC_ORIGIN || undefined,
@@ -399,6 +660,25 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     AUTH_HASH_QUEUE_MAX: env.AUTH_HASH_QUEUE_MAX || undefined,
     EMAIL_TRANSPORT: env.EMAIL_TRANSPORT || undefined,
     EMAIL_OUTBOX_DIR: env.EMAIL_OUTBOX_DIR || undefined,
+    BREVO_API_KEY: env.BREVO_API_KEY || undefined,
+    EMAIL_FROM_ADDRESS: env.EMAIL_FROM_ADDRESS || undefined,
+    EMAIL_FROM_NAME: env.EMAIL_FROM_NAME || undefined,
+    EMAIL_REQUEST_TIMEOUT_MS: env.EMAIL_REQUEST_TIMEOUT_MS || undefined,
+    BETA_ALLOWLIST_ENABLED: env.BETA_ALLOWLIST_ENABLED || undefined,
+    BETA_ALLOWED_EMAILS: env.BETA_ALLOWED_EMAILS,
+    WORKER_DISPATCH_ENABLED: env.WORKER_DISPATCH_ENABLED || undefined,
+    WORKER_DISPATCH_SECRET: env.WORKER_DISPATCH_SECRET || undefined,
+    WORKER_DISPATCH_TIMEOUT_MS: env.WORKER_DISPATCH_TIMEOUT_MS || undefined,
+    WORKER_DISPATCH_MIN_INTERVAL_MS: env.WORKER_DISPATCH_MIN_INTERVAL_MS || undefined,
+    WORKER_MAX_OLD_SPACE_MB: env.WORKER_MAX_OLD_SPACE_MB || undefined,
+    OPS_METRICS_ENABLED: env.OPS_METRICS_ENABLED || undefined,
+    OPS_METRICS_SECRET: env.OPS_METRICS_SECRET || undefined,
+    AI_PROVIDER: env.AI_PROVIDER || undefined,
+    AI_ENRICHMENT_ENABLED: env.AI_ENRICHMENT_ENABLED || undefined,
+    AI_API_KEY: env.AI_API_KEY || undefined,
+    REMINDER_EMAIL_TRANSPORT: env.REMINDER_EMAIL_TRANSPORT || undefined,
+    REMINDER_BREVO_API_KEY: env.REMINDER_BREVO_API_KEY || undefined,
+    REMINDER_EMAIL_FROM_ADDRESS: env.REMINDER_EMAIL_FROM_ADDRESS || undefined,
     OWNER_ADMIN_ENABLED: env.OWNER_ADMIN_ENABLED || undefined,
     OWNER_USER_ID: env.OWNER_USER_ID || undefined,
     OWNER_EXPECTED_EMAIL: env.OWNER_EXPECTED_EMAIL || undefined,

@@ -47,11 +47,15 @@ function useHeroLayoutMode(): HeroLayoutMode {
     const mqWide = window.matchMedia("(min-width: 1280px)");
     const mqCompact = window.matchMedia("(min-width: 1024px)");
     const update = () => setMode(readHeroLayoutMode());
+    // Sync immediately in case the viewport crossed a breakpoint before effect subscription.
+    update();
     mqWide.addEventListener("change", update);
     mqCompact.addEventListener("change", update);
+    window.addEventListener("resize", update);
     return () => {
       mqWide.removeEventListener("change", update);
       mqCompact.removeEventListener("change", update);
+      window.removeEventListener("resize", update);
     };
   }, []);
 
@@ -116,8 +120,9 @@ export function HeroSection() {
     activeAnimationsRef.current = [];
   }, []);
 
-  // Cancel in-flight animations and discard stale snapshots on breakpoint change or unmount.
-  useEffect(() => {
+  // Cancel in-flight animations and discard stale snapshots synchronously before paint
+  // on breakpoint change (and on unmount) so interrupted animations cannot distort new grids.
+  useLayoutEffect(() => {
     cancelActiveAnimations();
     prevSnapshotsRef.current = null;
     return () => cancelActiveAnimations();
@@ -416,6 +421,7 @@ export function HeroSection() {
             {isOrganised ? (
               <div
                 data-hero-canvas="organised"
+                data-hero-layout={layoutMode}
                 className="rounded-[20px] border-2 border-[#211915]/20 bg-white/75 p-3 shadow-sm sm:p-4"
               >
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -516,6 +522,7 @@ export function HeroSection() {
                 />
                 <div
                   data-hero-canvas="scattered"
+                  data-hero-layout={layoutMode}
                   className={
                     isWideScattered
                       ? "relative h-[470px] w-full overflow-x-clip"

@@ -1,0 +1,97 @@
+{
+  "capturedAt": "2026-12-27T12:21:32.711Z",
+  "classification": "test-mode laboratory simulation",
+  "environment": {
+    "node": "v26.15.1",
+    "platform": "win32",
+    "note": "Local Windows laboratory test-mode simulation (AI_PROVIDER=test-deterministic, REMINDER_EMAIL_TRANSPORT=local-outbox, controlled fixture fetchFn keeping SSRF intact). Real Linux 512 MB Render Free cgroup RSS is NOT VERIFIED until Gate C. WORKER_MAX_OLD_SPACE_MB=160 caps ONLY V8 old-gen heap, NOT total worker RSS."
+  },
+  "coldStartReadyMs": 3089.66,
+  "directlyMeasuredRssMb": {
+    "renderFreeLimitMb": 512,
+    "peakApiProcessRssMb": 124.67,
+    "extractionWorkerPeakSelfRssMb": 91.63,
+    "dispatchWorkerSelfReportedRssMb": 80.55
+  },
+  "sampledLowerBoundMb": {
+    "phase1Samples": 2,
+    "phase2Samples": 5,
+    "totalSamples": 7,
+    "phase2PeakCombinedApiAndDispatchTreeRssMb": 204.37,
+    "maxProcessesInPhase2Tree": 2,
+    "note": "Periodic polling (~100 ms) captures a sampled lower bound; short-lived spikes between ticks may exceed sampled values."
+  },
+  "estimatedBudgetMb": {
+    "estimatedSequentialWorstCaseApiPlusWorkerMb": 216.3,
+    "estimatedHeadroomTo512Mb": 295.7,
+    "note": "Estimate adds peak API RSS + max(extraction worker peak self RSS, dispatch worker self RSS). Must be replaced with live Linux cgroup measurement in Gate C."
+  },
+  "concurrentApiLatencyMs": {
+    "p50": 77.02,
+    "p95": 700.69,
+    "sampleCount": 12
+  },
+  "workloadsVerified": {
+    "extractionWorkerPath": {
+      "event": "s19r2.extract_probe_done",
+      "claimed": 1,
+      "succeeded": 1,
+      "extractionOk": true,
+      "peakSelfRssMb": 91.63
+    },
+    "dispatchBatch": {
+      "status": "completed",
+      "durationMs": 2013.65,
+      "jobs": {
+        "batchStatus": "completed",
+        "cleanupComplete": false,
+        "discoveryFailed": false,
+        "claimed": 4,
+        "succeeded": 4,
+        "retried": 0,
+        "deadLettered": 0,
+        "timedOut": 0,
+        "interrupted": 0,
+        "workerRssMb": 80.55,
+        "hasJobFailures": false
+      },
+      "reminderEmailsWrittenToLocalOutbox": 1
+    },
+    "opsMetricsSummary": {
+      "totalRequests": 20,
+      "status5xx": 0,
+      "workerDispatchRuns": 1,
+      "workerDispatchOutcome": "completed",
+      "workerEvents": {
+        "extractionSucceeded": 0,
+        "extractionFailed": 0,
+        "aiSucceeded": 2,
+        "aiProviderFailed": 0,
+        "aiQuotaExhausted": 0,
+        "emailSent": 1,
+        "emailFailed": 0,
+        "emailQuotaDeferred": 0,
+        "emailExhausted": 0,
+        "remindersDiscoveredInApp": 1,
+        "remindersDiscoveredEmail": 1,
+        "remindersReopenedSuppressed": 0,
+        "jobsClaimed": 4,
+        "jobsSucceeded": 4,
+        "jobsRetried": 0,
+        "jobsDeadLettered": 0,
+        "jobsTimedOut": 0,
+        "jobsInterrupted": 0,
+        "cleanupDeletedJobs": 0,
+        "droppedLogLines": 0,
+        "lastWorkerRssMb": 80.55,
+        "peakWorkerRssMb": 80.55
+      },
+      "queueStatsPresent": true
+    }
+  },
+  "shutdown": {
+    "exitCode": null,
+    "durationMs": 34.15,
+    "note": "Node emits exitCode=null on win32 SIGTERM termination; POSIX clean exit=0 is verified in unit/process-tree tests."
+  }
+}

@@ -94,8 +94,20 @@ jobs:
           npm run db:migrate:test
           npm run test:integration
 
-      - name: Build production assets
-        run: npm run build
+      - name: Run dependency security audit
+        run: npm audit --audit-level=low
+
+      - name: Build production assets and verify zero bundle leaks
+        run: |
+          npm run build
+          node -e "const fs=require('fs'),path=require('path');const d='apps/web/dist/assets';const files=fs.readdirSync(d).filter(f=>f.endsWith('.js'));const bad=[];let ownerChunk='';for(const f of files){const t=fs.readFileSync(path.join(d,f),'utf8');for(const p of ['node:fs','node:path','node:crypto','node:http','node:url','node:process','ZodError','jsxDEV','saved_resources_owner','DATABASE_OWNER_URL']){if(t.includes(p))bad.push({f,p});}if(t.includes('Registered accounts'))ownerChunk=f;}const idx=files.find(f=>/^index-.*\.js$/.test(f));if(bad.length||!idx||ownerChunk===idx){console.error(JSON.stringify({idx,ownerChunk,bad}));process.exit(1);}console.log(JSON.stringify({entry:idx,bytes:fs.statSync(path.join(d,idx)).size,ownerChunk,totalChunks:files.length}));"
+
+      - name: Verify migration history (0001-0018, reversible 0018+0017, 0016 refusal, row preservation)
+        env:
+          CI: "true"
+          ALLOW_CI_DB_BOOTSTRAP: "true"
+          ADMIN_DATABASE_URL: postgresql://postgres:ci_ephemeral_admin_password@127.0.0.1:5432/postgres
+        run: node scripts/verify-migration-history.mjs
 
       - name: Verify worker smoke, inspect, and empty batch modes against disposable dev DB
         env:

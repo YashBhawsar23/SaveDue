@@ -27,6 +27,173 @@ export interface AuthEmailAdapter {
 }
 
 /**
+ * Fixed official Brevo transactional email HTTPS endpoint.
+ * Intentionally NOT configurable in production so credentials can never be
+ * redirected to an arbitrary or compromised endpoint.
+ */
+export const BREVO_TRANSACTIONAL_EMAIL_ENDPOINT = "https://api.brevo.com/v3/smtp/email";
+
+export type EmailDeliveryErrorCode =
+  | "invalid_credentials"
+  | "invalid_sender"
+  | "quota_exceeded"
+  | "rate_limited"
+  | "provider_error"
+  | "unexpected_redirect"
+  | "timeout"
+  | "network_error"
+  | "malformed_response";
+
+/**
+ * Strictly sanitised email delivery error.
+ * NEVER carries raw provider response bodies, API keys, recipient addresses,
+ * message contents, or sensitive authentication action URLs.
+ */
+export class EmailDeliveryError extends Error {
+  readonly code: EmailDeliveryErrorCode;
+  readonly statusCode?: number;
+
+  constructor(code: EmailDeliveryErrorCode, statusCode?: number) {
+    super(`Email delivery failed (${code})`);
+    this.name = "EmailDeliveryError";
+    this.code = code;
+    if (statusCode !== undefined) {
+      this.statusCode = statusCode;
+    }
+  }
+}
+
+export interface BrevoEmailAdapterOptions {
+  apiKey: string;
+  fromAddress: string;
+  fromName: string;
+  timeoutMs?: number;
+  /** Injected fetch implementation for isolated automated testing only. */
+  fetchFn?: typeof fetch;
+}
+
+/**
+ * Production transactional email adapter using Brevo's fixed HTTPS API v3.
+ *
+ * Security & reliability invariants:
+ * - Sends plain-text content (`textContent`) only — avoids HTML open-tracking pixels.
+ * - Server-only `api-key` header (never placed in URL query strings).
+ * - Uses `redirect: "error"` so unexpected HTTP redirects fail closed.
+ * - Bounded request timeout via `AbortController`.
+ * - Zero blind retries on ambiguous timeouts, network failures, or 5xx errors.
+ * - Provider acceptance (`200`/`201`/`202` + `messageId`) is NOT treated as inbox delivery proof.
+ * - Never exposes or logs raw provider bodies, secrets, recipients, or action URLs.
+ */
+export class BrevoEmailAdapter implements AuthEmailAdapter {
+  readonly mode: EmailTransportMode = "brevo";
+  private readonly apiKey: string;
+  private readonly fromAddress: string;
+  private readonly fromName: string;
+  private readonly timeoutMs: number;
+  private readonly fetchFn: typeof fetch;
+
+  constructor(options: BrevoEmailAdapterOptions) {
+    if (!options.apiKey || options.apiKey.trim().length < 16) {
+      throw new Error("Invalid API configuration: BREVO_API_KEY is required for Brevo transport.");
+    }
+    if (!options.fromAddress || !options.fromAddress.includes("@")) {
+      throw new Error(
+        "Invalid API configuration: EMAIL_FROM_ADDRESS is required for Brevo transport.",
+      );
+    }
+    this.apiKey = options.apiKey.trim();
+    this.fromAddress = options.fromAddress.trim();
+    this.fromName = (options.fromName || "SaveDue").trim();
+    this.timeoutMs = options.timeoutMs ?? 5000;
+    this.fetchFn = options.fetchFn ?? globalThis.fetch;
+  }
+
+  async send(message: AuthEmailMessage): Promise<void> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+    }, this.timeoutMs);
+
+    let response: Response;
+    try {
+      response = await this.fetchFn(BREVO_TRANSACTIONAL_EMAIL_ENDPOINT, {
+        method: "POST",
+        redirect: "error",
+        signal: controller.signal,
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+          "api-key": this.apiKey,
+        },
+        body: JSON.stringify({
+          sender: {
+            name: this.fromName,
+            email: this.fromAddress,
+          },
+          to: [{ email: message.to }],
+          subject: message.subject,
+          textContent: message.text,
+        }),
+      });
+    } catch (err) {
+      clearTimeout(timer);
+      if (controller.signal.aborted) {
+        throw new EmailDeliveryError("timeout");
+      }
+      if (err instanceof TypeError && /redirect/i.test(err.message)) {
+        throw new EmailDeliveryError("unexpected_redirect");
+      }
+      throw new EmailDeliveryError("network_error");
+    }
+
+    try {
+      if (response.status >= 300 && response.status < 400) {
+        throw new EmailDeliveryError("unexpected_redirect", response.status);
+      }
+      if (response.status === 401 || response.status === 403) {
+        throw new EmailDeliveryError("invalid_credentials", response.status);
+      }
+      if (response.status === 400) {
+        // Check safely for sender-related code without forwarding raw body text.
+        const raw = await response.text().catch(() => "");
+        if (/sender/i.test(raw)) {
+          throw new EmailDeliveryError("invalid_sender", response.status);
+        }
+        throw new EmailDeliveryError("provider_error", response.status);
+      }
+      if (response.status === 402) {
+        throw new EmailDeliveryError("quota_exceeded", response.status);
+      }
+      if (response.status === 429) {
+        throw new EmailDeliveryError("rate_limited", response.status);
+      }
+      if (!response.ok) {
+        throw new EmailDeliveryError("provider_error", response.status);
+      }
+
+      // Expect valid JSON response containing a non-empty string `messageId`.
+      let parsed: unknown;
+      try {
+        parsed = await response.json();
+      } catch {
+        throw new EmailDeliveryError("malformed_response", response.status);
+      }
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        !("messageId" in parsed) ||
+        typeof (parsed as { messageId: unknown }).messageId !== "string" ||
+        (parsed as { messageId: string }).messageId.trim().length === 0
+      ) {
+        throw new EmailDeliveryError("malformed_response", response.status);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+/**
  * Isolated in-memory email transport for automated tests.
  * Never touches the filesystem or external networks.
  */
@@ -90,13 +257,30 @@ export class LocalOutboxEmailAdapter implements AuthEmailAdapter {
 }
 
 /**
- * Fail-closed adapter factory. Refuses dev/test transports in production.
+ * Fail-closed adapter factory. Refuses dev/test/unconfigured transports in production.
  */
 export function createEmailAdapter(options: {
   nodeEnv: "development" | "test" | "production";
   mode: EmailTransportMode;
   outboxDir?: string;
+  brevoApiKey?: string;
+  fromAddress?: string;
+  fromName?: string;
+  requestTimeoutMs?: number;
 }): AuthEmailAdapter {
+  if (options.mode === "brevo") {
+    if (!options.brevoApiKey || !options.fromAddress) {
+      throw new Error(
+        "Invalid API configuration: BREVO_API_KEY and EMAIL_FROM_ADDRESS are required when EMAIL_TRANSPORT=brevo.",
+      );
+    }
+    return new BrevoEmailAdapter({
+      apiKey: options.brevoApiKey,
+      fromAddress: options.fromAddress,
+      fromName: options.fromName ?? "SaveDue",
+      ...(options.requestTimeoutMs !== undefined ? { timeoutMs: options.requestTimeoutMs } : {}),
+    });
+  }
   if (options.nodeEnv === "production") {
     throw new Error(
       "Invalid API configuration: Production email provider is not configured; refusing to fall back to local-outbox or memory transport.",
@@ -109,6 +293,6 @@ export function createEmailAdapter(options: {
     return new LocalOutboxEmailAdapter(options.outboxDir);
   }
   throw new Error(
-    "Invalid API configuration: EMAIL_TRANSPORT is unconfigured. Use 'local-outbox' in development or 'memory' in tests.",
+    "Invalid API configuration: EMAIL_TRANSPORT is unconfigured. Use 'local-outbox' in development, 'memory' in tests, or 'brevo' in production.",
   );
 }

@@ -1,0 +1,425 @@
+import { describe, expect, it, vi } from "vitest";
+import scheduler, {
+  BATCH_CRON,
+  BATCH_FALLBACK_CRON,
+  CLEANUP_PRIMARY_CRON,
+  CLEANUP_RECOVERY_CRON,
+  MAX_RESPONSE_BYTES,
+  MAX_RETRY_AFTER_SLEEP_MS,
+  resolveModeForCron,
+  runScheduledDispatch,
+  validateDispatchUrl,
+} from "./src/index.mjs";
+
+const VALID_URL = "https://savedue-private-beta.onrender.com/internal/worker/dispatch";
+const VALID_SECRET = "scheduler_secret_value_with_entropy_1234567890";
+
+function makeLogger() {
+  return {
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  };
+}
+
+function makeResponse(status, body, headers = {}) {
+  return new Response(body !== undefined ? JSON.stringify(body) : "", {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
+}
+
+function validBatchBody(overrides = {}) {
+  return {
+    status: "completed",
+    mode: "batch",
+    durationMs: 1200,
+    jobs: {
+      batchStatus: "completed",
+      cleanupComplete: false,
+      summaryValid: true,
+      invalidSummaryReason: null,
+      discoveryFailed: false,
+      reconcileFailed: false,
+      claimed: 1,
+      succeeded: 1,
+      retried: 0,
+      deadLettered: 0,
+      timedOut: 0,
+      leaseLost: 0,
+      skippedStaleBeforeStart: 0,
+      interrupted: 0,
+      workerRssMb: 79.2,
+      hasJobFailures: false,
+    },
+    ...overrides,
+  };
+}
+
+function validCleanupBody(overrides = {}) {
+  return {
+    status: "completed",
+    mode: "cleanup",
+    durationMs: 450,
+    jobs: {
+      batchStatus: null,
+      cleanupComplete: true,
+      summaryValid: true,
+      invalidSummaryReason: null,
+      discoveryFailed: false,
+      reconcileFailed: false,
+      claimed: 0,
+      succeeded: 0,
+      retried: 0,
+      deadLettered: 0,
+      timedOut: 0,
+      leaseLost: 0,
+      skippedStaleBeforeStart: 0,
+      interrupted: 0,
+      workerRssMb: 68.1,
+      hasJobFailures: false,
+    },
+    ...overrides,
+  };
+}
+
+describe("Cloudflare Worker Scheduler (FIX-S19R-03 & FIX-S19R2-03)", () => {
+  it("uses non-overlapping UTC cron schedules including functional 0,30 fallback and rejects unknown expressions", () => {
+    expect(resolveModeForCron(BATCH_CRON)).toBe("batch");
+    expect(resolveModeForCron(BATCH_FALLBACK_CRON)).toBe("batch");
+    expect(resolveModeForCron(CLEANUP_PRIMARY_CRON)).toBe("cleanup");
+    expect(resolveModeForCron(CLEANUP_RECOVERY_CRON)).toBe("cleanup");
+    expect(resolveModeForCron("0 3 * * *")).toBeNull();
+    expect(resolveModeForCron("*/20 * * * *")).toBeNull();
+
+    for (const batchExpr of [BATCH_CRON, BATCH_FALLBACK_CRON]) {
+      const batchMinutes = new Set(
+        batchExpr
+          .split(" ")[0]
+          .split(",")
+          .map((m) => Number(m)),
+      );
+      expect(batchMinutes.has(Number(CLEANUP_PRIMARY_CRON.split(" ")[0]))).toBe(false);
+      expect(batchMinutes.has(Number(CLEANUP_RECOVERY_CRON.split(" ")[0]))).toBe(false);
+    }
+  });
+
+  it("validates strict HTTPS dispatch endpoint URL and rejects HTTP/query/credentials", () => {
+    expect(validateDispatchUrl(VALID_URL)).toBe(VALID_URL);
+    expect(() => validateDispatchUrl("http://example.com/internal/worker/dispatch")).toThrow(
+      /INSECURE/,
+    );
+    expect(() => validateDispatchUrl(`${VALID_URL}?foo=1`)).toThrow(/UNSAFE/);
+    expect(() => validateDispatchUrl("https://u:p@example.com/internal/worker/dispatch")).toThrow(
+      /UNSAFE/,
+    );
+    expect(() => validateDispatchUrl("https://example.com/wrong/path")).toThrow(
+      /INVALID_DISPATCH_PATH/,
+    );
+  });
+
+  it("rejects direct HTTP fetch requests with 404 no-store", async () => {
+    const res = await scheduler.fetch();
+    expect(res.status).toBe(404);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("FIX-S19R2-03: rejects HTTP 200 HTML, empty {}, failed status, mode mismatch, contradictory status, and oversized bodies", async () => {
+    const env = { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET };
+
+    // HTML page with 200 OK
+    await expect(
+      runScheduledDispatch({ cron: BATCH_CRON }, env, {
+        fetchFn: vi.fn().mockResolvedValue(
+          new Response("<html><body>Warming up</body></html>", {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          }),
+        ),
+        logger: makeLogger(),
+      }),
+    ).rejects.toThrow(/NON_JSON_CONTENT_TYPE/);
+
+    // Empty `{}` JSON with 200 OK
+    await expect(
+      runScheduledDispatch({ cron: BATCH_CRON }, env, {
+        fetchFn: vi.fn().mockResolvedValue(makeResponse(200, {})),
+        logger: makeLogger(),
+      }),
+    ).rejects.toThrow(/UNEXPECTED_STATUS/);
+
+    // `{"status":"failed"}` with 200 OK
+    await expect(
+      runScheduledDispatch({ cron: BATCH_CRON }, env, {
+        fetchFn: vi.fn().mockResolvedValue(makeResponse(200, { status: "failed" })),
+        logger: makeLogger(),
+      }),
+    ).rejects.toThrow(/UNEXPECTED_STATUS/);
+
+    // Mode mismatch
+    await expect(
+      runScheduledDispatch({ cron: BATCH_CRON }, env, {
+        fetchFn: vi.fn().mockResolvedValue(makeResponse(200, validCleanupBody())),
+        logger: makeLogger(),
+      }),
+    ).rejects.toThrow(/MODE_MISMATCH/);
+
+    // Contradictory completed status with deadLettered > 0 (arithmetically consistent counts)
+    await expect(
+      runScheduledDispatch({ cron: BATCH_CRON }, env, {
+        fetchFn: vi.fn().mockResolvedValue(
+          makeResponse(
+            200,
+            validBatchBody({
+              status: "completed",
+              jobs: { ...validBatchBody().jobs, claimed: 1, succeeded: 0, deadLettered: 1 },
+            }),
+          ),
+        ),
+        logger: makeLogger(),
+      }),
+    ).rejects.toThrow(/CONTRADICTORY_COMPLETED_STATUS/);
+
+    // Contradictory job counts (succeeded + deadLettered > claimed)
+    await expect(
+      runScheduledDispatch({ cron: BATCH_CRON }, env, {
+        fetchFn: vi.fn().mockResolvedValue(
+          makeResponse(
+            200,
+            validBatchBody({
+              status: "completed_with_failures",
+              jobs: {
+                ...validBatchBody().jobs,
+                claimed: 1,
+                succeeded: 1,
+                deadLettered: 1,
+                hasJobFailures: true,
+              },
+            }),
+          ),
+        ),
+        logger: makeLogger(),
+      }),
+    ).rejects.toThrow(/CONTRADICTORY_JOB_COUNTS/);
+
+    // Oversized response body rejected without unbounded allocation
+    await expect(
+      runScheduledDispatch({ cron: BATCH_CRON }, env, {
+        fetchFn: vi.fn().mockResolvedValue(
+          new Response(JSON.stringify({ padding: "x".repeat(MAX_RESPONSE_BYTES + 200) }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        ),
+        logger: makeLogger(),
+      }),
+    ).rejects.toThrow(/RESPONSE_TOO_LARGE/);
+
+    // Missing leaseLost / summaryValid / reconcileFailed rejected
+    const missingLease = validBatchBody();
+    delete missingLease.jobs.leaseLost;
+    await expect(
+      runScheduledDispatch({ cron: BATCH_CRON }, env, {
+        fetchFn: vi.fn().mockResolvedValue(makeResponse(200, missingLease)),
+        logger: makeLogger(),
+      }),
+    ).rejects.toThrow(/INVALID_JOBS_LEASELOST/);
+
+    // Contradictory leaseLost + claimed counts rejected
+    await expect(
+      runScheduledDispatch({ cron: BATCH_CRON }, env, {
+        fetchFn: vi.fn().mockResolvedValue(
+          makeResponse(
+            200,
+            validBatchBody({
+              jobs: { ...validBatchBody().jobs, leaseLost: 1, skippedStaleBeforeStart: 2 },
+            }),
+          ),
+        ),
+        logger: makeLogger(),
+      }),
+    ).rejects.toThrow(/CONTRADICTORY_LEASE_COUNTERS/);
+
+    // Contradictory completed_with_failures without any failure flag rejected
+    await expect(
+      runScheduledDispatch({ cron: BATCH_CRON }, env, {
+        fetchFn: vi
+          .fn()
+          .mockResolvedValue(
+            makeResponse(200, validBatchBody({ status: "completed_with_failures" })),
+          ),
+        logger: makeLogger(),
+      }),
+    ).rejects.toThrow(/CONTRADICTORY_DEGRADED_STATUS/);
+
+    // Reconcile failure cannot report status=completed
+    await expect(
+      runScheduledDispatch({ cron: BATCH_CRON }, env, {
+        fetchFn: vi
+          .fn()
+          .mockResolvedValue(
+            makeResponse(
+              200,
+              validBatchBody({ jobs: { ...validBatchBody().jobs, reconcileFailed: true } }),
+            ),
+          ),
+        logger: makeLogger(),
+      }),
+    ).rejects.toThrow(/CONTRADICTORY_COMPLETED_STATUS/);
+  });
+
+  it("FIX-S19R2-03: rejects redirects without forwarding Authorization headers and enforces fetch deadline", async () => {
+    const fetchRedirect = vi
+      .fn()
+      .mockResolvedValue(
+        new Response("", { status: 302, headers: { location: "https://evil.example.invalid/" } }),
+      );
+    await expect(
+      runScheduledDispatch(
+        { cron: BATCH_FALLBACK_CRON },
+        { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+        { fetchFn: fetchRedirect, logger: makeLogger() },
+      ),
+    ).rejects.toThrow("SCHEDULER_REDIRECT_REJECTED");
+    expect(fetchRedirect).toHaveBeenCalledTimes(1);
+    expect(fetchRedirect.mock.calls[0][1].redirect).toBe("manual");
+
+    const fetchHang = vi.fn().mockImplementation(
+      (_url, opts) =>
+        new Promise((_resolve, reject) => {
+          opts.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        }),
+    );
+    const sleepFn = vi.fn().mockResolvedValue(undefined);
+    await expect(
+      runScheduledDispatch(
+        { cron: BATCH_FALLBACK_CRON },
+        { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+        { fetchFn: fetchHang, sleepFn, fetchTimeoutMs: 25, logger: makeLogger() },
+      ),
+    ).rejects.toThrow("SCHEDULER_NETWORK_FAILURE");
+    expect(fetchHang).toHaveBeenCalledTimes(2);
+  });
+
+  it("distinguishes 200 completed from 200 completed_with_failures and supports 0,30 fallback", async () => {
+    const logger = makeLogger();
+    const okRes = await runScheduledDispatch(
+      { cron: BATCH_FALLBACK_CRON },
+      { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+      { fetchFn: vi.fn().mockResolvedValue(makeResponse(200, validBatchBody())), logger },
+    );
+    expect(okRes).toEqual({ ok: true, outcome: "completed", attempts: 1, status: 200 });
+
+    const degradedRes = await runScheduledDispatch(
+      { cron: BATCH_CRON },
+      { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+      {
+        fetchFn: vi.fn().mockResolvedValue(
+          makeResponse(
+            200,
+            validBatchBody({
+              status: "completed_with_failures",
+              jobs: {
+                ...validBatchBody().jobs,
+                claimed: 2,
+                succeeded: 1,
+                deadLettered: 1,
+                hasJobFailures: true,
+              },
+            }),
+          ),
+        ),
+        logger,
+      },
+    );
+    expect(degradedRes.outcome).toBe("completed_with_failures");
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("does NOT silently classify 409 overlap as successful execution", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(makeResponse(409, { status: "terminating" }));
+    const result = await runScheduledDispatch(
+      { cron: BATCH_CRON },
+      { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+      { fetchFn, logger: makeLogger() },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.outcome).toBe("deferred_overlap");
+    expect(result.reason).toBe("terminating");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("honors bounded 429 Retry-After with at most 1 retry and defers when wait is too long", async () => {
+    const sleepFn = vi.fn().mockResolvedValue(undefined);
+    const fetchShort = vi
+      .fn()
+      .mockResolvedValueOnce(makeResponse(429, { status: "cooldown" }, { "retry-after": "5" }))
+      .mockResolvedValueOnce(makeResponse(200, validBatchBody()));
+
+    const shortRes = await runScheduledDispatch(
+      { cron: BATCH_CRON },
+      { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+      { fetchFn: fetchShort, sleepFn, logger: makeLogger() },
+    );
+    expect(shortRes.outcome).toBe("completed");
+    expect(shortRes.attempts).toBe(2);
+    expect(sleepFn).toHaveBeenCalledWith(5_000);
+
+    const sleepLong = vi.fn().mockResolvedValue(undefined);
+    const fetchLong = vi
+      .fn()
+      .mockResolvedValue(
+        makeResponse(
+          429,
+          { status: "cooldown" },
+          { "retry-after": String(Math.ceil((MAX_RETRY_AFTER_SLEEP_MS + 10_000) / 1000)) },
+        ),
+      );
+    const longRes = await runScheduledDispatch(
+      { cron: BATCH_CRON },
+      { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+      { fetchFn: fetchLong, sleepFn: sleepLong, logger: makeLogger() },
+    );
+    expect(longRes.ok).toBe(false);
+    expect(longRes.outcome).toBe("deferred_cooldown");
+    expect(sleepLong).not.toHaveBeenCalled();
+  });
+
+  it("performs exactly 1 bounded retry on transient 504/network failure and 0 retries on 401", async () => {
+    const sleepFn = vi.fn().mockResolvedValue(undefined);
+    const fetchColdStart = vi
+      .fn()
+      .mockResolvedValueOnce(makeResponse(504, { status: "timeout" }))
+      .mockResolvedValueOnce(makeResponse(200, validCleanupBody()));
+
+    const recovered = await runScheduledDispatch(
+      { cron: CLEANUP_PRIMARY_CRON },
+      { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+      { fetchFn: fetchColdStart, sleepFn, logger: makeLogger() },
+    );
+    expect(recovered.outcome).toBe("completed");
+    expect(recovered.attempts).toBe(2);
+
+    const fetchAuthFail = vi.fn().mockResolvedValue(makeResponse(401, { error: "unauthorized" }));
+    await expect(
+      runScheduledDispatch(
+        { cron: CLEANUP_PRIMARY_CRON },
+        { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+        { fetchFn: fetchAuthFail, sleepFn, logger: makeLogger() },
+      ),
+    ).rejects.toThrow("SCHEDULER_HTTP_401");
+    expect(fetchAuthFail).toHaveBeenCalledTimes(1);
+
+    const logger = makeLogger();
+    const fetchNetFail = vi.fn().mockRejectedValue(new Error("ECONNRESET"));
+    await expect(
+      runScheduledDispatch(
+        { cron: CLEANUP_RECOVERY_CRON },
+        { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+        { fetchFn: fetchNetFail, sleepFn, logger },
+      ),
+    ).rejects.toThrow("SCHEDULER_NETWORK_FAILURE");
+    expect(fetchNetFail).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(VALID_SECRET);
+  });
+});

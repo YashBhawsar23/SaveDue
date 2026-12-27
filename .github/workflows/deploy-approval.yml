@@ -1,0 +1,117 @@
+name: Controlled Production Deployment Check
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_ref:
+        description: "Exact approved commit SHA or tag on main to verify for production"
+        required: true
+        type: string
+
+# Least privilege: read contents for git ancestry verification and actions:read for ci.yml run/job status.
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: production-deploy-check
+  cancel-in-progress: false
+
+jobs:
+  approve-and-verify:
+    name: Verify Approved Main Commit Snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Zero-cost gate: does NOT depend on paid GitHub Environment required reviewers or wait
+    # timers (unavailable on private repositories under GitHub Free). Safety is enforced by:
+    # (1) execution strictly via workflow_dispatch on refs/heads/main,
+    # (2) exact ancestry on origin/main,
+    # (3) paginated latest .github/workflows/ci.yml run AND explicit successful completion of
+    #     "Format, Lint, Typecheck, Unit, PostgreSQL Integration & Build" for the exact SHA,
+    # (4) reproducible build, audit, and bundle leak scan, and
+    # (5) Render autoDeploy remaining disabled (`autoDeploy: false`).
+    steps:
+      - name: Check out exact requested ref with full main history
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.deploy_ref }}
+          fetch-depth: 0
+
+      - name: Verify trusted execution ref and origin/main ancestry
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ] || [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Deployment approval must run via workflow_dispatch on refs/heads/main (got ${GITHUB_EVENT_NAME} on ${GITHUB_REF})."
+            exit 1
+          fi
+          DEPLOY_SHA="$(git rev-parse HEAD)"
+          echo "DEPLOY_SHA=${DEPLOY_SHA}" >> "$GITHUB_ENV"
+          git fetch origin main
+          if ! git merge-base --is-ancestor "${DEPLOY_SHA}" origin/main; then
+            echo "::error::Requested ref (${DEPLOY_SHA}) is NOT reachable from approved origin/main history!"
+            exit 1
+          fi
+          echo "Confirmed ${DEPLOY_SHA} is on approved origin/main ancestry."
+
+      - name: Verify .github/workflows/ci.yml succeeded for exact commit SHA (paginated)
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const path = require("node:path");
+            const { pathToFileURL } = require("node:url");
+            const mod = await import(
+              pathToFileURL(path.resolve(process.cwd(), "scripts/verify-deploy-ci.mjs")).href
+            );
+            const deploySha = process.env.DEPLOY_SHA;
+            const workflowRuns = await github.paginate(
+              github.rest.actions.listWorkflowRunsForRepo,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                head_sha: deploySha,
+                branch: "main",
+                per_page: 100,
+              },
+            );
+            const result = await mod.verifyApprovedCiRun({
+              deploySha,
+              eventName: context.eventName,
+              executionRef: context.ref,
+              workflowRuns,
+              listJobsForRun: (runId) =>
+                github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  run_id: runId,
+                  per_page: 100,
+                }),
+            });
+            if (!result.ok) {
+              core.setFailed(result.reason);
+              return;
+            }
+            core.info(
+              `Verified ci.yml run #${result.runNumber} (attempt ${result.runAttempt}, id ${result.runId}, required job "${result.requiredJobName}", ${result.jobCount} total job(s)) succeeded for ${deploySha}.`,
+            );
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Verify reproducible build, security audit, and bundle leak scan
+        run: |
+          echo "Verified commit SHA: ${DEPLOY_SHA}"
+          npm ci
+          npm run format:check
+          npm run lint
+          npm run typecheck
+          npm audit --audit-level=low
+          npm run build
+          node -e "const fs=require('fs'),path=require('path');const d='apps/web/dist/assets';const files=fs.readdirSync(d).filter(f=>f.endsWith('.js'));const bad=[];let ownerChunk='';for(const f of files){const t=fs.readFileSync(path.join(d,f),'utf8');for(const p of ['node:fs','node:path','node:crypto','node:http','node:url','node:process','ZodError','jsxDEV','saved_resources_owner','DATABASE_OWNER_URL']){if(t.includes(p))bad.push({f,p});}if(t.includes('Registered accounts'))ownerChunk=f;}const idx=files.find(f=>/^index-.*\.js$/.test(f));if(bad.length||!idx||ownerChunk===idx){console.error(JSON.stringify({idx,ownerChunk,bad}));process.exit(1);}console.log(JSON.stringify({entry:idx,bytes:fs.statSync(path.join(d,idx)).size,ownerChunk,totalChunks:files.length}));"
+          git diff --check
+
+      - name: Deployment handover reminder
+        run: |
+          echo "Automatic deployment is intentionally disabled (Render autoDeploy: false)."
+          echo "Deploy manually in Render Dashboard ONLY for verified SHA: ${DEPLOY_SHA}"

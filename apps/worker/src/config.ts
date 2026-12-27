@@ -61,6 +61,8 @@ const workerConfigSchema = z
     WORKER_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().min(1_000).max(120_000).default(10_000),
     WORKER_HANDLER_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(300_000).default(60_000),
     WORKER_BATCH_BUDGET_MS: z.coerce.number().int().min(1_000).max(600_000).default(120_000),
+    WORKER_MIN_CLAIM_BUDGET_MS: z.coerce.number().int().min(0).max(300_000).default(0),
+    WORKER_DEADLINE_AT_MS: z.coerce.number().int().positive().optional(),
     WORKER_SHUTDOWN_GRACE_MS: z.coerce.number().int().min(500).max(60_000).default(10_000),
     WORKER_RETRY_BASE_DELAY_MS: z.coerce.number().int().min(100).max(300_000).default(5_000),
     WORKER_RETRY_MAX_DELAY_MS: z.coerce.number().int().min(100).max(3_600_000).default(300_000),
@@ -102,8 +104,13 @@ const workerConfigSchema = z
     }
   });
 
-export type WorkerConfig = Omit<z.infer<typeof workerConfigSchema>, "WORKER_ID"> & {
+export type WorkerConfig = Omit<
+  z.infer<typeof workerConfigSchema>,
+  "WORKER_ID" | "WORKER_MIN_CLAIM_BUDGET_MS" | "WORKER_DEADLINE_AT_MS"
+> & {
   WORKER_ID: string;
+  WORKER_MIN_CLAIM_BUDGET_MS?: number | undefined;
+  WORKER_DEADLINE_AT_MS?: number | undefined;
 };
 
 export interface LoadWorkerConfigOptions {
@@ -131,6 +138,8 @@ export function loadWorkerConfig(
     WORKER_HEARTBEAT_INTERVAL_MS: env.WORKER_HEARTBEAT_INTERVAL_MS || undefined,
     WORKER_HANDLER_TIMEOUT_MS: env.WORKER_HANDLER_TIMEOUT_MS || undefined,
     WORKER_BATCH_BUDGET_MS: env.WORKER_BATCH_BUDGET_MS || undefined,
+    WORKER_MIN_CLAIM_BUDGET_MS: env.WORKER_MIN_CLAIM_BUDGET_MS || undefined,
+    WORKER_DEADLINE_AT_MS: env.WORKER_DEADLINE_AT_MS || undefined,
     WORKER_SHUTDOWN_GRACE_MS: env.WORKER_SHUTDOWN_GRACE_MS || undefined,
     WORKER_RETRY_BASE_DELAY_MS: env.WORKER_RETRY_BASE_DELAY_MS || undefined,
     WORKER_RETRY_MAX_DELAY_MS: env.WORKER_RETRY_MAX_DELAY_MS || undefined,

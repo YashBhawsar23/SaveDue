@@ -1,0 +1,28 @@
+# SaveDue Cloudflare Workers Free Cron Scheduler (NFR-COST-001: $0/month)
+# DO NOT commit DISPATCH_URL with internal secrets or WORKER_DISPATCH_SECRET here.
+# Set secrets via:
+#   npx wrangler secret put DISPATCH_URL
+#   npx wrangler secret put WORKER_DISPATCH_SECRET
+#
+# Non-overlapping UTC cron schedules (uses 3 of 5 free-plan cron triggers):
+# - 0,20,40 * * * * : bounded worker batch (due reminders, extraction, enrichment, email)
+# - 10 3 * * *      : daily idempotent cleanup (10 min offset from :00 and :20 batch slots)
+# - 10 15 * * *     : secondary idempotent cleanup recovery slot (catches a missed 03:10 run)
+#
+# NOTE: Cloudflare Workers Free allows 5 cron triggers/account, 100k req/day, 10 ms CPU/run
+# (network wait inside `fetch()` does not count against CPU), and 50 subrequests/run.
+# There are NO built-in cron retries; transient cold-start/5xx failures receive 1 bounded retry.
+
+name = "savedue-scheduler"
+main = "src/index.mjs"
+compatibility_date = "2026-12-01"
+
+[triggers]
+crons = [
+  "0,20,40 * * * *",
+  "10 3 * * *",
+  "10 15 * * *",
+]
+
+[observability]
+enabled = true

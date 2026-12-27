@@ -39,11 +39,17 @@ export default defineConfig(({ command, mode }) => {
   }
 
   return {
-    envDir: repoRoot,
-    // Ensure root `.env` containing `NODE_ENV=development` never forces React's
-    // development runtime into `vite build` production bundles.
+    // Only read root `.env` during `vite serve` (dev). During `vite build`,
+    // root `.env` contains `NODE_ENV=development` (plus backend vars) which
+    // causes Vite 8 / Oxc JSX transform to emit `react/jsx-dev-runtime`
+    // (`jsxDEV`) and absolute source file paths into production bundles.
+    ...(command === "serve" ? { envDir: repoRoot } : { envDir: false }),
+    // Force production React runtime semantics in `vite build` bundles.
     ...(command === "build"
-      ? { define: { "process.env.NODE_ENV": JSON.stringify("production") } }
+      ? {
+          define: { "process.env.NODE_ENV": JSON.stringify("production") },
+          build: { sourcemap: false },
+        }
       : {}),
     plugins: [react(), tailwindcss()],
     server: {
