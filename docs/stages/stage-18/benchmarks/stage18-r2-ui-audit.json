@@ -1,0 +1,211 @@
+{
+  "capturedAt": "2026-12-27T06:38:38.746Z",
+  "totalRoutesAudited": 19,
+  "totalAxeScans": 19,
+  "totalOverflowChecks": 133,
+  "totalOverflowFailures": 0,
+  "allPopulatedVerified": true,
+  "totalAxeViolations": 0,
+  "totalOverflowRoutes": 0,
+  "totalPageErrors": 0,
+  "chunkRecoveryCheck": {
+    "recoveryAlertShown": true,
+    "unhandledPageErrors": 0
+  },
+  "crossBrowser": {
+    "chromium": {
+      "status": "PASS",
+      "homeAndRegisterLoaded": true,
+      "authenticatedDashboardAndOwnerVerified": true,
+      "overflow320": false,
+      "pageErrors": 0
+    },
+    "firefox": {
+      "status": "PASS",
+      "homeAndRegisterLoaded": true,
+      "authenticatedDashboardAndOwnerVerified": true,
+      "overflow320": false,
+      "pageErrors": 0
+    },
+    "webkit": {
+      "status": "PASS",
+      "homeAndRegisterLoaded": true,
+      "authenticatedDashboardAndOwnerVerified": true,
+      "overflow320": false,
+      "pageErrors": 0
+    }
+  },
+  "routes": [
+    {
+      "path": "/",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/register",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/sign-in",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/forgot-password",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/verify-email-pending",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/app/dashboard",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/app",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/app/resources/new",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/app/resources/68a72c71-d5b6-4980-bd4d-9a7d1b14bbab",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/app/reminders",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/app/notifications",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/app/categories",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/app/tags",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/settings",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/settings/profile",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/settings/password",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/settings/sessions",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/settings/delete-account",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    },
+    {
+      "path": "/app/owner",
+      "populatedContentVerified": true,
+      "unexpectedErrorText": false,
+      "pageErrors": 0,
+      "pageErrorSamples": [],
+      "axeViolations": [],
+      "overflows": {}
+    }
+  ]
+}

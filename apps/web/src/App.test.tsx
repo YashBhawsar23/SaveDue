@@ -34,13 +34,13 @@ describe("App foundation and SaveDue branding", () => {
     expect(screen.queryByText(/Final product name remains undecided/i)).not.toBeInTheDocument();
   });
 
-  it("renders registration form with accessible password toggle and autofill attributes", () => {
+  it("renders registration form with accessible password toggle and autofill attributes", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
     window.history.replaceState(null, "", "/register");
     render(<App />);
 
     expect(
-      screen.getByRole("heading", { level: 1, name: "Create your account" }),
+      await screen.findByRole("heading", { level: 1, name: "Create your account" }),
     ).toBeInTheDocument();
     expect(screen.getByLabelText(/Display name/)).toHaveAttribute("autocomplete", "name");
     expect(screen.getByLabelText(/Email address/)).toHaveAttribute("autocomplete", "email");
@@ -51,12 +51,12 @@ describe("App foundation and SaveDue branding", () => {
     );
   });
 
-  it("disables colour transitions on primary navigation links to prevent low-contrast intermediate states", () => {
+  it("disables colour transitions on primary navigation links to prevent low-contrast intermediate states", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
     window.history.replaceState(null, "", "/register");
     render(<App />);
 
-    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const nav = await screen.findByRole("navigation", { name: "Primary" });
     const createAccount = nav.querySelector('a[href="/register"]')!;
     const signIn = nav.querySelector('a[href="/sign-in"]')!;
 

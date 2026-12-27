@@ -65,7 +65,13 @@ async function readResponseTextBounded(
   } finally {
     reader.releaseLock();
   }
-  return { ok: true, text: Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8") };
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: new TextDecoder().decode(merged) };
 }
 
 /**
@@ -148,6 +154,7 @@ export function createGroqAiAdapter(options: GroqAdapterOptions): AiEnrichmentAd
         });
 
         if (res.status === 401 || res.status === 403) {
+          await res.body?.cancel().catch(() => {});
           return {
             ok: false,
             code: "PROVIDER_AUTH_ERROR",
@@ -158,6 +165,7 @@ export function createGroqAiAdapter(options: GroqAdapterOptions): AiEnrichmentAd
         }
         if (res.status === 429) {
           const retryAfterMs = parseBoundedRetryAfterMs(res.headers.get("retry-after"));
+          await res.body?.cancel().catch(() => {});
           return {
             ok: false,
             code: "PROVIDER_RATE_LIMITED",
@@ -169,6 +177,7 @@ export function createGroqAiAdapter(options: GroqAdapterOptions): AiEnrichmentAd
         }
         if (res.status >= 500) {
           const retryAfterMs = parseBoundedRetryAfterMs(res.headers.get("retry-after"));
+          await res.body?.cancel().catch(() => {});
           return {
             ok: false,
             code: "PROVIDER_UNAVAILABLE",
@@ -179,6 +188,7 @@ export function createGroqAiAdapter(options: GroqAdapterOptions): AiEnrichmentAd
           };
         }
         if (!res.ok) {
+          await res.body?.cancel().catch(() => {});
           return {
             ok: false,
             code: "PROVIDER_REQUEST_FAILED",

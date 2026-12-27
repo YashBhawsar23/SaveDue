@@ -1,6 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App } from "./App.js";
+
+beforeAll(async () => {
+  await Promise.all([
+    import("./components/layout/ProtectedShell.js"),
+    import("./pages/LibraryPage.js"),
+    import("./pages/PublicPages.js"),
+  ]);
+});
 import { setExpectedAuthContext, type MePayload } from "./api.js";
 import {
   deriveClientSearchScope,

@@ -182,11 +182,20 @@ export async function listRelatedResources(
       const candHostSql = buildHostnameSql("r.normalised_url");
 
       // Statement 2: Score active owned candidates against the exact same MVCC snapshot.
+      // Shared tags are pre-aggregated in one pass, and `tag_ids` array aggregation is
+      // deferred until after `WHERE total_score > 0` and `LIMIT $6`.
       const { rows } = await client.query<RawRelatedRow>(
         `WITH src_tags AS (
            SELECT tag_id
            FROM app.resource_tags
            WHERE user_id = $1 AND resource_id = $2
+         ),
+         shared_tag_counts AS (
+           SELECT rt.resource_id, count(*)::int AS shared_tag_count
+           FROM app.resource_tags rt
+           INNER JOIN src_tags st ON st.tag_id = rt.tag_id
+           WHERE rt.user_id = $1 AND rt.resource_id <> $2
+           GROUP BY rt.resource_id
          ),
          scored AS (
            SELECT
@@ -199,13 +208,7 @@ export async function listRelatedResources(
              r.status,
              r.progress_status,
              r.updated_at,
-             COALESCE(
-               (SELECT count(*)::int
-                FROM app.resource_tags rt
-                INNER JOIN src_tags st ON st.tag_id = rt.tag_id
-                WHERE rt.user_id = $1 AND rt.resource_id = r.id),
-               0
-             ) AS shared_tag_count,
+             COALESCE(stc.shared_tag_count, 0) AS shared_tag_count,
              ($4::uuid IS NOT NULL AND r.category_id = $4::uuid) AS same_category,
              ($3::text <> '' AND (${candHostSql}) = $3::text) AS same_domain,
              CASE
@@ -223,14 +226,10 @@ export async function listRelatedResources(
                  )
                )::double precision
                ELSE 0.0
-             END AS keyword_score,
-             COALESCE(
-               (SELECT array_agg(rt2.tag_id ORDER BY rt2.tag_id)
-                FROM app.resource_tags rt2
-                WHERE rt2.user_id = $1 AND rt2.resource_id = r.id),
-               ARRAY[]::uuid[]
-             ) AS tag_ids
+             END AS keyword_score
            FROM app.resources r
+           LEFT JOIN shared_tag_counts stc
+             ON stc.resource_id = r.id
            LEFT JOIN app.resource_extractions e
              ON e.user_id = r.user_id AND e.resource_id = r.id
            WHERE r.user_id = $1
@@ -247,27 +246,51 @@ export async function listRelatedResources(
                + keyword_score
              )::double precision AS total_score
            FROM scored
+         ),
+         top_n AS (
+           SELECT
+             id,
+             original_url,
+             normalised_url,
+             user_title,
+             category_id,
+             is_favourite,
+             status,
+             progress_status,
+             updated_at,
+             shared_tag_count,
+             same_category,
+             same_domain,
+             keyword_score,
+             total_score
+           FROM ranked
+           WHERE total_score > 0
+           ORDER BY total_score DESC, updated_at DESC, id DESC
+           LIMIT $6
          )
          SELECT
-           id,
-           original_url,
-           normalised_url,
-           user_title,
-           category_id,
-           tag_ids,
-           is_favourite,
-           status,
-           progress_status,
-           updated_at,
-           shared_tag_count,
-           same_category,
-           same_domain,
-           keyword_score,
-           total_score
-         FROM ranked
-         WHERE total_score > 0
-         ORDER BY total_score DESC, updated_at DESC, id DESC
-         LIMIT $6`,
+           t.id,
+           t.original_url,
+           t.normalised_url,
+           t.user_title,
+           t.category_id,
+           COALESCE(
+             (SELECT array_agg(rt2.tag_id ORDER BY rt2.tag_id)
+              FROM app.resource_tags rt2
+              WHERE rt2.user_id = $1 AND rt2.resource_id = t.id),
+             ARRAY[]::uuid[]
+           ) AS tag_ids,
+           t.is_favourite,
+           t.status,
+           t.progress_status,
+           t.updated_at,
+           t.shared_tag_count,
+           t.same_category,
+           t.same_domain,
+           t.keyword_score,
+           t.total_score
+         FROM top_n t
+         ORDER BY t.total_score DESC, t.updated_at DESC, t.id DESC`,
         [userId, sourceResourceId, sourceHostname, src.category_id, tsQueryText, safeLimit],
       );
 

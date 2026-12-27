@@ -73,14 +73,17 @@ function toResourceResponse(record: ResourceRecord): ResourceResponse {
   const eligDefault = evaluateExtractionUrlEligibility(record.normalisedUrl, {
     allowQueryParams: false,
   });
-  const eligWithConsent = evaluateExtractionUrlEligibility(record.normalisedUrl, {
-    allowQueryParams: true,
-  });
-  const ext = record.extraction;
   const requiresQueryConsent =
-    !eligDefault.eligible && eligDefault.requiresQueryConsent && eligWithConsent.eligible;
+    !eligDefault.eligible &&
+    eligDefault.requiresQueryConsent &&
+    evaluateExtractionUrlEligibility(record.normalisedUrl, {
+      allowQueryParams: true,
+    }).eligible;
+  const ext = record.extraction;
   const canRequestExtraction =
-    eligWithConsent.eligible && ext.status !== "queued" && ext.status !== "processing";
+    (eligDefault.eligible || requiresQueryConsent) &&
+    ext.status !== "queued" &&
+    ext.status !== "processing";
   const hasQueryParams = ext.sourceHadQuery || eligDefault.hasQueryParams;
 
   return {

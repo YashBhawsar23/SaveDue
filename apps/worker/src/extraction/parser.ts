@@ -134,7 +134,8 @@ export async function parseHtmlIsolated(
       if (!settled && !terminating) {
         finish({
           ok: false,
-          code: exitCode === 0 ? "PARSE_FAILED" : "PARSE_TIMEOUT",
+          // Non-zero exit outside an explicit timeout (e.g. OOM cap or crash) is a parse failure.
+          code: exitCode === 0 ? "PARSE_FAILED" : "PARSE_FAILED",
           durationMs: elapsed(),
         });
       }

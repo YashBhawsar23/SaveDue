@@ -412,16 +412,13 @@ export async function withDeadlineTransaction<T>(
     }
     const stmtMs = Math.max(1, Math.min(30_000, rem));
     await runClientQueryWithTimeout(
-      `SET LOCAL statement_timeout = ${stmtMs}`,
-      undefined,
+      `SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`,
+      [`${stmtMs}ms`],
       remainingMs(),
-      () => new QueueOperationDeadlineError("Queue deadline expired setting statement_timeout."),
-    );
-    await runClientQueryWithTimeout(
-      `SET LOCAL lock_timeout = ${stmtMs}`,
-      undefined,
-      remainingMs(),
-      () => new QueueOperationDeadlineError("Queue deadline expired setting lock_timeout."),
+      () =>
+        new QueueOperationDeadlineError(
+          "Queue deadline expired setting statement_timeout and lock_timeout.",
+        ),
     );
     return stmtMs;
   };

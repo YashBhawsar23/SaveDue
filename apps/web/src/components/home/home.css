@@ -65,6 +65,109 @@
   min-height: 0;
 }
 
+/* Align shared Tailwind design tokens inside `.sd-home` so auth forms, inputs,
+ * alerts, and buttons share the exact SaveDue homepage visual identity. */
+.sd-home {
+  --color-bg: #fdf5e9;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #f5ecdc;
+  --color-surface-hover: #efe2cb;
+  --color-surface-selected: #e7ecff;
+
+  --color-ink: #211915;
+  --color-ink-secondary: #4a3f39;
+  --color-ink-muted: #5e5049;
+
+  --color-border: #d9cfc0;
+  --color-border-strong: #211915;
+
+  --color-accent: #2441d5;
+  --color-accent-hover: #1c34ae;
+  --color-accent-subtle: #e7ecff;
+  --color-accent-ink: #ffffff;
+
+  --color-danger: #a61b1b;
+  --color-danger-hover: #831515;
+  --color-danger-subtle: #fef2f2;
+  --color-danger-border: #d88d8d;
+
+  --color-warning: #7a2e0b;
+  --color-warning-subtle: #fff2be;
+  --color-warning-border: #c99712;
+
+  --color-success: #14532d;
+  --color-success-subtle: #e2f3ea;
+  --color-success-border: #15803d;
+}
+
+.sd-auth-backdrop {
+  background-color: var(--sd-canvas);
+  background-image:
+    radial-gradient(circle at 12% 18%, rgba(235, 239, 245, 0.95) 0%, rgba(235, 239, 245, 0) 48%),
+    radial-gradient(circle at 88% 82%, rgba(255, 214, 65, 0.2) 0%, rgba(255, 214, 65, 0) 44%),
+    radial-gradient(circle at 80% 16%, rgba(217, 201, 245, 0.28) 0%, rgba(217, 201, 245, 0) 42%);
+}
+
+.sd-auth-card {
+  background-color: var(--sd-white);
+  border: 2px solid var(--sd-charcoal);
+  border-radius: 20px;
+  box-shadow: 6px 6px 0 0 #211915;
+}
+
+.sd-home input[type="text"],
+.sd-home input[type="email"],
+.sd-home input[type="password"] {
+  border-radius: 12px;
+  border-width: 1.5px;
+  border-color: rgba(33, 25, 21, 0.35);
+  padding-top: 0.6rem;
+  padding-bottom: 0.6rem;
+  color: var(--sd-charcoal);
+  background-color: #ffffff;
+}
+
+.sd-home input[type="text"]:focus,
+.sd-home input[type="email"]:focus,
+.sd-home input[type="password"]:focus {
+  border-color: var(--sd-primary);
+  outline: 2px solid var(--sd-primary);
+  outline-offset: 0;
+}
+
+.sd-auth-submit {
+  background-color: var(--sd-primary);
+  color: #ffffff;
+  border: 2px solid var(--sd-charcoal);
+  border-radius: 9999px;
+  box-shadow: var(--sd-shadow-brutal-sm);
+  min-height: 44px;
+  font-weight: 600;
+}
+
+.sd-auth-submit:hover:not(:disabled) {
+  background-color: var(--sd-primary-hover);
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 0 #211915;
+}
+
+.sd-auth-submit:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 0 #211915;
+}
+
+.sd-auth-submit:focus-visible {
+  outline: 2.5px solid var(--sd-primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sd-auth-submit {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+
 .sd-home :focus-visible {
   outline: 2.5px solid var(--sd-primary);
   outline-offset: 2px;

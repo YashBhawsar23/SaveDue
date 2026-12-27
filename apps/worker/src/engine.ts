@@ -1359,7 +1359,10 @@ export async function runWorkerContinuous(
         break;
       }
 
-      if (batch.claimed > 0 || batch.reclaimedExpired > 0) {
+      // Only skip poll backoff when work was actually claimed by this worker.
+      // Reclaiming expired leases alone must still back off so unsupported job
+      // types cannot trigger a tight zero-delay DB spin loop.
+      if (batch.claimed > 0) {
         currentDelayMs = config.WORKER_POLL_INTERVAL_MS;
         continue;
       }

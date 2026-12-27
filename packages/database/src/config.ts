@@ -775,7 +775,8 @@ export function loadWorkerDatabaseConfig(
 ): DatabaseRuntimeConfig {
   const result = workerUrlConfigSchema.safeParse({
     DATABASE_WORKER_URL: env.DATABASE_WORKER_URL,
-    poolMax: env.WORKER_DB_POOL_MAX || env.DATABASE_POOL_MAX || undefined,
+    // Never silently inherit the API's larger DATABASE_POOL_MAX into worker connections.
+    poolMax: env.WORKER_DB_POOL_MAX || undefined,
     connectTimeoutMs: env.DATABASE_CONNECT_TIMEOUT_MS || undefined,
     queryTimeoutMs: env.DATABASE_QUERY_TIMEOUT_MS || undefined,
     idleTimeoutMs: env.DATABASE_IDLE_TIMEOUT_MS || undefined,

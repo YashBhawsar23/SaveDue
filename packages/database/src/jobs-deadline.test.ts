@@ -74,11 +74,11 @@ describe("Stage 08-R3 — FIX-S8R3-01 withDeadlineTransaction", () => {
   it("does not inflate <250ms budgets and shares remaining monotonic time across sequential statements", async () => {
     let clock = 0;
     let releaseCalls = 0;
-    const executedSql: string[] = [];
+    const executedSql: Array<[string, readonly unknown[] | undefined]> = [];
 
     const fakeClient = {
-      query: async (sql: string) => {
-        executedSql.push(sql);
+      query: async (sql: string, params?: readonly unknown[]) => {
+        executedSql.push([sql, params]);
         if (sql === "SELECT 1") {
           // Consume 45ms of the 80ms budget during query 1.
           clock = 45;
@@ -108,16 +108,22 @@ describe("Stage 08-R3 — FIX-S8R3-01 withDeadlineTransaction", () => {
     expect(result).toBe("done");
     expect(releaseCalls).toBe(1);
     expect(executedSql).toEqual([
-      "BEGIN",
-      "SET LOCAL statement_timeout = 80",
-      "SET LOCAL lock_timeout = 80",
-      "SELECT 1",
-      "SET LOCAL statement_timeout = 35",
-      "SET LOCAL lock_timeout = 35",
-      "SELECT 2",
-      "SET LOCAL statement_timeout = 35",
-      "SET LOCAL lock_timeout = 35",
-      "COMMIT",
+      ["BEGIN", undefined],
+      [
+        "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)",
+        ["80ms"],
+      ],
+      ["SELECT 1", undefined],
+      [
+        "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)",
+        ["35ms"],
+      ],
+      ["SELECT 2", undefined],
+      [
+        "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)",
+        ["35ms"],
+      ],
+      ["COMMIT", undefined],
     ]);
   });
 

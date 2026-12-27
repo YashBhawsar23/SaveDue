@@ -1,47 +1,97 @@
 import { APP_DISPLAY_NAME } from "@saved-resources/shared/constants";
-import { useCallback, useEffect, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, type ReactNode } from "react";
 import { AuthProvider } from "./auth-context.js";
 import { useAuth } from "./auth-hooks.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { Layout } from "./components/Layout.js";
-import { AppShell } from "./components/layout/AppShell.js";
+import {
+  RouteBoundary,
+  RouteContentFocus,
+  RouteLoadingFallback,
+} from "./components/RouteBoundary.js";
 import { buttonClassName } from "./components/ui/button-styles.js";
 import { EmptyState } from "./components/ui/EmptyState.js";
 import { ToastProvider } from "./components/ui/Toast.js";
 import { useToast } from "./components/ui/toast-hooks.js";
 import { DirtyGuardProvider } from "./lib/dirty-guard.js";
 import { useDirtyGuard } from "./lib/dirty-guard-hooks.js";
-import { UserQueryProvider } from "./lib/query-client.js";
 import { deriveClientSearchScope } from "./lib/search-params.js";
-import {
-  AccountOverviewPage,
-  ChangePasswordPage,
-  DeleteAccountPage,
-  ProfileSettingsPage,
-  SessionsPage,
-} from "./pages/AccountPages.js";
-import { DashboardPage } from "./pages/DashboardPage.js";
-import { CategoriesPage, TagsPage } from "./pages/DictionaryPages.js";
-import { EditResourcePage } from "./pages/EditResourcePage.js";
 import { HomePage } from "./pages/HomePage.js";
-import { LibraryPage } from "./pages/LibraryPage.js";
-import { NotificationsPage } from "./pages/NotificationsPage.js";
-import { OwnerDashboardPage } from "./pages/OwnerDashboardPage.js";
-import { RemindersPage } from "./pages/RemindersPage.js";
-import { UnsubscribePage } from "./pages/UnsubscribePage.js";
-import {
-  AccountDeletedPage,
-  ForgotPasswordPage,
-  RegisterPage,
-  ResetPasswordPage,
-  SignInPage,
-  VerifyEmailPendingPage,
-  VerifyEmailResultPage,
-} from "./pages/PublicPages.js";
-import { ResourceDetailPage } from "./pages/ResourceDetailPage.js";
-import { SaveResourcePage } from "./pages/SaveResourcePage.js";
 import { Link, RouterProvider } from "./router.js";
 import { useRouter } from "./router-hooks.js";
+
+// Keep HomePage eager for zero-hop instant `/` rendering; lazily split all
+// authentication, unsubscribe, workspace shell (`@tanstack/react-query`),
+// authenticated pages, and strictly isolate owner administration code.
+const loadPublicPages = () => import("./pages/PublicPages.js");
+const RegisterPage = lazy(() => loadPublicPages().then((m) => ({ default: m.RegisterPage })));
+const SignInPage = lazy(() => loadPublicPages().then((m) => ({ default: m.SignInPage })));
+const VerifyEmailPendingPage = lazy(() =>
+  loadPublicPages().then((m) => ({ default: m.VerifyEmailPendingPage })),
+);
+const VerifyEmailResultPage = lazy(() =>
+  loadPublicPages().then((m) => ({ default: m.VerifyEmailResultPage })),
+);
+const ForgotPasswordPage = lazy(() =>
+  loadPublicPages().then((m) => ({ default: m.ForgotPasswordPage })),
+);
+const ResetPasswordPage = lazy(() =>
+  loadPublicPages().then((m) => ({ default: m.ResetPasswordPage })),
+);
+const AccountDeletedPage = lazy(() =>
+  loadPublicPages().then((m) => ({ default: m.AccountDeletedPage })),
+);
+const UnsubscribePage = lazy(() =>
+  import("./pages/UnsubscribePage.js").then((m) => ({ default: m.UnsubscribePage })),
+);
+
+const loadProtectedShell = () => import("./components/layout/ProtectedShell.js");
+const ProtectedShell = lazy(loadProtectedShell);
+const loadDashboardPage = () => import("./pages/DashboardPage.js");
+const DashboardPage = lazy(() => loadDashboardPage().then((m) => ({ default: m.DashboardPage })));
+const loadLibraryPage = () => import("./pages/LibraryPage.js");
+const LibraryPage = lazy(() => loadLibraryPage().then((m) => ({ default: m.LibraryPage })));
+const loadResourceDetailPage = () => import("./pages/ResourceDetailPage.js");
+const ResourceDetailPage = lazy(() =>
+  loadResourceDetailPage().then((m) => ({ default: m.ResourceDetailPage })),
+);
+const loadSaveResourcePage = () => import("./pages/SaveResourcePage.js");
+const SaveResourcePage = lazy(() =>
+  loadSaveResourcePage().then((m) => ({ default: m.SaveResourcePage })),
+);
+const loadEditResourcePage = () => import("./pages/EditResourcePage.js");
+const EditResourcePage = lazy(() =>
+  loadEditResourcePage().then((m) => ({ default: m.EditResourcePage })),
+);
+const loadRemindersPage = () => import("./pages/RemindersPage.js");
+const RemindersPage = lazy(() => loadRemindersPage().then((m) => ({ default: m.RemindersPage })));
+const loadNotificationsPage = () => import("./pages/NotificationsPage.js");
+const NotificationsPage = lazy(() =>
+  loadNotificationsPage().then((m) => ({ default: m.NotificationsPage })),
+);
+const loadDictionaryPages = () => import("./pages/DictionaryPages.js");
+const CategoriesPage = lazy(() =>
+  loadDictionaryPages().then((m) => ({ default: m.CategoriesPage })),
+);
+const TagsPage = lazy(() => loadDictionaryPages().then((m) => ({ default: m.TagsPage })));
+const loadAccountPages = () => import("./pages/AccountPages.js");
+const AccountOverviewPage = lazy(() =>
+  loadAccountPages().then((m) => ({ default: m.AccountOverviewPage })),
+);
+const ProfileSettingsPage = lazy(() =>
+  loadAccountPages().then((m) => ({ default: m.ProfileSettingsPage })),
+);
+const ChangePasswordPage = lazy(() =>
+  loadAccountPages().then((m) => ({ default: m.ChangePasswordPage })),
+);
+const SessionsPage = lazy(() => loadAccountPages().then((m) => ({ default: m.SessionsPage })));
+const DeleteAccountPage = lazy(() =>
+  loadAccountPages().then((m) => ({ default: m.DeleteAccountPage })),
+);
+const loadOwnerDashboardPage = () => import("./pages/OwnerDashboardPage.js");
+const OwnerDashboardPage = lazy(() =>
+  loadOwnerDashboardPage().then((m) => ({ default: m.OwnerDashboardPage })),
+);
 
 function safeDecodePathSegment(segment: string): string | null {
   try {
@@ -51,9 +101,49 @@ function safeDecodePathSegment(segment: string): string | null {
   }
 }
 
-function ProtectedWorkspace({ children }: { children: ReactNode }) {
+function LazyPublicRoute({
+  pathname,
+  minHeightClass = "min-h-[360px]",
+  children,
+}: {
+  pathname: string;
+  minHeightClass?: string;
+  children: ReactNode;
+}) {
+  return (
+    <Layout>
+      <RouteBoundary resetKey={pathname}>
+        <Suspense fallback={<RouteLoadingFallback minHeightClass={minHeightClass} />}>
+          <RouteContentFocus pathname={pathname}>{children}</RouteContentFocus>
+        </Suspense>
+      </RouteBoundary>
+    </Layout>
+  );
+}
+
+export function ProtectedWorkspace({
+  preload,
+  children,
+}: {
+  preload?: () => Promise<unknown>;
+  children: ReactNode;
+}) {
   const { status, account, sessionGeneration } = useAuth();
   const { location, navigate, setActiveSearchScope } = useRouter();
+
+  // Trigger shell + active route chunk downloads in parallel once authenticated
+  // (eliminating the sequential ProtectedShell -> Page dynamic-import waterfall).
+  // Attach rejection handlers so speculative preload failures (e.g. interrupted
+  // navigation or offline blip) never surface as unhandled promise rejections;
+  // genuine active-route import errors still propagate to RouteBoundary via React.lazy.
+  useEffect(() => {
+    if (status === "authenticated" && account) {
+      void loadProtectedShell().catch(() => {});
+      if (preload) {
+        void preload().catch(() => {});
+      }
+    }
+  }, [status, account, preload]);
 
   const currentSearchScope =
     status === "authenticated" && account
@@ -83,13 +173,7 @@ function ProtectedWorkspace({ children }: { children: ReactNode }) {
   if (status === "loading") {
     return (
       <Layout>
-        <div
-          role="status"
-          aria-live="polite"
-          className="py-16 text-center text-sm text-ink-secondary"
-        >
-          Verifying your session...
-        </div>
+        <RouteLoadingFallback label="Verifying your session..." />
       </Layout>
     );
   }
@@ -101,13 +185,27 @@ function ProtectedWorkspace({ children }: { children: ReactNode }) {
   const sessionKey = `${account.user.id}:${account.session.id}:${sessionGeneration}`;
 
   return (
-    <UserQueryProvider
-      sessionKey={sessionKey}
-      userId={account.user.id}
-      isOwner={account.isOwner === true}
-    >
-      <AppShell>{children}</AppShell>
-    </UserQueryProvider>
+    <RouteBoundary resetKey={location.pathname}>
+      <Suspense
+        fallback={
+          <Layout>
+            <RouteLoadingFallback label="Loading workspace..." />
+          </Layout>
+        }
+      >
+        <ProtectedShell
+          sessionKey={sessionKey}
+          userId={account.user.id}
+          isOwner={account.isOwner === true}
+        >
+          <RouteBoundary resetKey={location.pathname}>
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <RouteContentFocus pathname={location.pathname}>{children}</RouteContentFocus>
+            </Suspense>
+          </RouteBoundary>
+        </ProtectedShell>
+      </Suspense>
+    </RouteBoundary>
   );
 }
 
@@ -154,127 +252,127 @@ function AppRoutes() {
       return <HomePage />;
     case "/register":
       return (
-        <Layout>
+        <LazyPublicRoute pathname={pathname} minHeightClass="min-h-[580px]">
           <RegisterPage />
-        </Layout>
+        </LazyPublicRoute>
       );
     case "/sign-in":
       return (
-        <Layout>
+        <LazyPublicRoute pathname={pathname} minHeightClass="min-h-[520px]">
           <SignInPage />
-        </Layout>
+        </LazyPublicRoute>
       );
     case "/verify-email-pending":
       return (
-        <Layout>
+        <LazyPublicRoute pathname={pathname}>
           <VerifyEmailPendingPage />
-        </Layout>
+        </LazyPublicRoute>
       );
     case "/verify-email":
       return (
-        <Layout>
+        <LazyPublicRoute pathname={pathname}>
           <VerifyEmailResultPage />
-        </Layout>
+        </LazyPublicRoute>
       );
     case "/forgot-password":
       return (
-        <Layout>
+        <LazyPublicRoute pathname={pathname}>
           <ForgotPasswordPage />
-        </Layout>
+        </LazyPublicRoute>
       );
     case "/reset-password":
       return (
-        <Layout>
+        <LazyPublicRoute pathname={pathname}>
           <ResetPasswordPage />
-        </Layout>
+        </LazyPublicRoute>
       );
     case "/account-deleted":
       return (
-        <Layout>
+        <LazyPublicRoute pathname={pathname}>
           <AccountDeletedPage />
-        </Layout>
+        </LazyPublicRoute>
       );
     case "/app/dashboard":
       return (
-        <ProtectedWorkspace>
+        <ProtectedWorkspace preload={loadDashboardPage}>
           <DashboardPage />
         </ProtectedWorkspace>
       );
     case "/app/owner":
       return (
-        <ProtectedWorkspace>
+        <ProtectedWorkspace preload={loadOwnerDashboardPage}>
           <OwnerDashboardPage />
         </ProtectedWorkspace>
       );
     case "/app":
       return (
-        <ProtectedWorkspace>
+        <ProtectedWorkspace preload={loadLibraryPage}>
           <LibraryPage />
         </ProtectedWorkspace>
       );
     case "/unsubscribe":
       return (
-        <Layout>
+        <LazyPublicRoute pathname={pathname}>
           <UnsubscribePage />
-        </Layout>
+        </LazyPublicRoute>
       );
     case "/app/notifications":
       return (
-        <ProtectedWorkspace>
+        <ProtectedWorkspace preload={loadNotificationsPage}>
           <NotificationsPage />
         </ProtectedWorkspace>
       );
     case "/app/reminders":
       return (
-        <ProtectedWorkspace>
+        <ProtectedWorkspace preload={loadRemindersPage}>
           <RemindersPage />
         </ProtectedWorkspace>
       );
     case "/app/resources/new":
       return (
-        <ProtectedWorkspace>
+        <ProtectedWorkspace preload={loadSaveResourcePage}>
           <SaveResourcePage />
         </ProtectedWorkspace>
       );
     case "/app/categories":
       return (
-        <ProtectedWorkspace>
+        <ProtectedWorkspace preload={loadDictionaryPages}>
           <CategoriesPage />
         </ProtectedWorkspace>
       );
     case "/app/tags":
       return (
-        <ProtectedWorkspace>
+        <ProtectedWorkspace preload={loadDictionaryPages}>
           <TagsPage />
         </ProtectedWorkspace>
       );
     case "/settings":
       return (
-        <ProtectedWorkspace>
+        <ProtectedWorkspace preload={loadAccountPages}>
           <AccountOverviewPage />
         </ProtectedWorkspace>
       );
     case "/settings/profile":
       return (
-        <ProtectedWorkspace>
+        <ProtectedWorkspace preload={loadAccountPages}>
           <ProfileSettingsPage />
         </ProtectedWorkspace>
       );
     case "/settings/password":
       return (
-        <ProtectedWorkspace>
+        <ProtectedWorkspace preload={loadAccountPages}>
           <ChangePasswordPage />
         </ProtectedWorkspace>
       );
     case "/settings/sessions":
       return (
-        <ProtectedWorkspace>
+        <ProtectedWorkspace preload={loadAccountPages}>
           <SessionsPage />
         </ProtectedWorkspace>
       );
     case "/settings/delete-account":
       return (
-        <ProtectedWorkspace>
+        <ProtectedWorkspace preload={loadAccountPages}>
           <DeleteAccountPage />
         </ProtectedWorkspace>
       );
@@ -286,7 +384,7 @@ function AppRoutes() {
   if (editMatch) {
     const decoded = safeDecodePathSegment(editMatch[1]!);
     return (
-      <ProtectedWorkspace>
+      <ProtectedWorkspace preload={loadEditResourcePage}>
         <EditResourcePage resourceId={decoded ?? ""} />
       </ProtectedWorkspace>
     );
@@ -296,7 +394,7 @@ function AppRoutes() {
   if (detailMatch) {
     const decoded = safeDecodePathSegment(detailMatch[1]!);
     return (
-      <ProtectedWorkspace>
+      <ProtectedWorkspace preload={loadResourceDetailPage}>
         <ResourceDetailPage resourceId={decoded ?? ""} />
       </ProtectedWorkspace>
     );

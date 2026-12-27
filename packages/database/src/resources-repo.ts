@@ -183,10 +183,35 @@ const QUALIFIED_RESOURCE_COLUMNS = `
   resources.updated_at,
   resources.category_id
 `;
-const ACTIVE_REMINDER_JOIN_SQL = `LEFT JOIN app.reminders active_rem
-  ON active_rem.user_id = resources.user_id
- AND active_rem.resource_id = resources.id
- AND active_rem.status = 'scheduled'`;
+const ACTIVE_REMINDER_JOIN_SQL = `LEFT JOIN LATERAL (
+  SELECT ar_inner.*
+  FROM app.reminders ar_inner
+  WHERE ar_inner.user_id = resources.user_id
+    AND ar_inner.resource_id = resources.id
+    AND ar_inner.status = 'scheduled'
+  LIMIT 1
+) active_rem ON true
+LEFT JOIN LATERAL (
+  SELECT pn_inner.resource_id, pn_inner.body
+  FROM app.personal_notes pn_inner
+  WHERE pn_inner.user_id = resources.user_id
+    AND pn_inner.resource_id = resources.id
+  LIMIT 1
+) pn ON true
+LEFT JOIN LATERAL (
+  SELECT e_inner.*
+  FROM app.resource_extractions e_inner
+  WHERE e_inner.user_id = resources.user_id
+    AND e_inner.resource_id = resources.id
+  LIMIT 1
+) e ON true
+LEFT JOIN LATERAL (
+  SELECT j_inner.id, j_inner.status, j_inner.lease_expires_at, j_inner.last_error_code
+  FROM app.background_jobs j_inner
+  WHERE j_inner.user_id = e.user_id
+    AND j_inner.id = e.active_job_id
+  LIMIT 1
+) j ON true`;
 const ACTIVE_REMINDER_COLUMNS = `
   active_rem.id AS rem_id,
   active_rem.due_at AS rem_due_at,
@@ -207,31 +232,25 @@ const ACTIVE_REMINDER_COLUMNS = `
   date_trunc('milliseconds', now()) AS server_now`;
 const SUMMARY = `${QUALIFIED_RESOURCE_COLUMNS},
  ARRAY(SELECT tag_id FROM app.resource_tags t WHERE t.user_id=resources.user_id AND t.resource_id=resources.id ORDER BY tag_id) AS tag_ids,
- EXISTS(SELECT 1 FROM app.personal_notes n WHERE n.user_id=resources.user_id AND n.resource_id=resources.id) AS has_note,
- (SELECT ${EFFECTIVE_EXTRACTION_STATUS_FROM_JOIN_SQL}
-  FROM app.resource_extractions e
-  LEFT JOIN app.background_jobs j ON j.user_id=e.user_id AND j.id=e.active_job_id
-  WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_status,
- (SELECT ${EFFECTIVE_EXTRACTION_ERROR_FROM_JOIN_SQL}
-  FROM app.resource_extractions e
-  LEFT JOIN app.background_jobs j ON j.user_id=e.user_id AND j.id=e.active_job_id
-  WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_error_code,
- (SELECT e.source_host FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_source_host,
- (SELECT e.source_had_query FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_source_had_query,
- (SELECT e.site_name FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_site_name,
- (SELECT e.word_count FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_word_count,
- (SELECT e.extracted_at FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_extracted_at,
- (SELECT e.updated_at FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_updated_at,
+ (pn.resource_id IS NOT NULL) AS has_note,
+ ${EFFECTIVE_EXTRACTION_STATUS_FROM_JOIN_SQL} AS ext_status,
+ ${EFFECTIVE_EXTRACTION_ERROR_FROM_JOIN_SQL} AS ext_error_code,
+ e.source_host AS ext_source_host,
+ e.source_had_query AS ext_source_had_query,
+ e.site_name AS ext_site_name,
+ e.word_count AS ext_word_count,
+ e.extracted_at AS ext_extracted_at,
+ e.updated_at AS ext_updated_at,
  ${ACTIVE_REMINDER_COLUMNS}`;
 const DETAIL = `${SUMMARY},
- (SELECT body FROM app.personal_notes n WHERE n.user_id=resources.user_id AND n.resource_id=resources.id) AS note,
- (SELECT e.extracted_title FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_title,
- (SELECT e.extracted_description FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_description,
- (SELECT e.language FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_language,
- (SELECT e.readable_text FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_readable_text,
- (SELECT e.http_status FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_http_status,
- (SELECT e.requested_at FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_requested_at,
- (SELECT e.started_at FROM app.resource_extractions e WHERE e.user_id=resources.user_id AND e.resource_id=resources.id) AS ext_started_at`;
+ pn.body AS note,
+ e.extracted_title AS ext_title,
+ e.extracted_description AS ext_description,
+ e.language AS ext_language,
+ e.readable_text AS ext_readable_text,
+ e.http_status AS ext_http_status,
+ e.requested_at AS ext_requested_at,
+ e.started_at AS ext_started_at`;
 
 function mapRow(row: RawResourceRow, nowUtc: Date = new Date()): ResourceRecord {
   const activeReminder: ReminderRecord | null =
@@ -723,12 +742,7 @@ export async function listResources(
     }
     if (input.extractionStatus !== undefined) {
       const esParam = push(input.extractionStatus);
-      where.push(
-        `COALESCE((SELECT ${EFFECTIVE_EXTRACTION_STATUS_FROM_JOIN_SQL}
-          FROM app.resource_extractions e
-          LEFT JOIN app.background_jobs j ON j.user_id = e.user_id AND j.id = e.active_job_id
-          WHERE e.user_id = resources.user_id AND e.resource_id = resources.id), 'not_requested') = ${esParam}`,
-      );
+      where.push(`(${EFFECTIVE_EXTRACTION_STATUS_FROM_JOIN_SQL}) = ${esParam}`);
     }
 
     // 4. Saved-date range (inclusive start, exclusive next-day end).
