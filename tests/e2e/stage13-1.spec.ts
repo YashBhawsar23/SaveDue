@@ -70,14 +70,81 @@ async function expectNoHorizontalOverflow(page: Page, label: string) {
   expect(overflow, `Horizontal overflow at ${label}`).toBe(false);
 }
 
+function expectedHeroLayoutForWidth(width: number): {
+  layoutMode: "mobile" | "compact-desktop" | "wide-desktop";
+  cardCount: 6 | 10;
+} {
+  if (width >= 1280) return { layoutMode: "wide-desktop", cardCount: 10 };
+  if (width >= 1024) return { layoutMode: "compact-desktop", cardCount: 10 };
+  return { layoutMode: "mobile", cardCount: 6 };
+}
+
+/**
+ * Deterministically waits (without arbitrary sleeps) until React commits the expected
+ * responsive hero layout mode, exact card count (6 mobile / 10 desktop), and any in-flight
+ * WAAPI animations have settled.
+ */
+async function waitForHeroLayoutAndSettlement(
+  page: Page,
+  width: number,
+  label: string,
+  timeoutMs = 5_000,
+) {
+  const expected = expectedHeroLayoutForWidth(width);
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => {
+          const canvas = document.querySelector<HTMLElement>("[data-hero-canvas]");
+          if (!canvas) {
+            return { layoutMode: null, cardCount: 0, runningAnimations: -1 };
+          }
+          const cards = Array.from(canvas.querySelectorAll<HTMLElement>("[data-card-id]"));
+          const runningAnimations = cards.reduce(
+            (sum, card) =>
+              sum +
+              card
+                .getAnimations()
+                .filter((anim) => anim.playState === "running" || anim.playState === "pending")
+                .length,
+            0,
+          );
+          return {
+            layoutMode: canvas.dataset.heroLayout ?? null,
+            cardCount: cards.length,
+            runningAnimations,
+          };
+        }),
+      {
+        timeout: timeoutMs,
+        message: `Hero layout did not settle at ${label} (expected ${expected.layoutMode} with ${expected.cardCount} cards)`,
+      },
+    )
+    .toEqual({
+      layoutMode: expected.layoutMode,
+      cardCount: expected.cardCount,
+      runningAnimations: 0,
+    });
+}
+
 /** Verifies every hero card fits inside its canvas container without severe overlap. */
-async function expectHealthyHeroCardGeometry(page: Page, label: string) {
-  const report = await page.evaluate(() => {
+async function expectHealthyHeroCardGeometry(
+  page: Page,
+  label: string,
+  expectedCardCount?: number,
+) {
+  const report = await page.evaluate((expectedCount) => {
     const canvas = document.querySelector<HTMLElement>("[data-hero-canvas]");
     if (!canvas) return { ok: false, reason: "Missing [data-hero-canvas]" };
     const canvasRect = canvas.getBoundingClientRect();
     const cards = Array.from(canvas.querySelectorAll<HTMLElement>("[data-card-id]"));
     if (cards.length === 0) return { ok: false, reason: "No hero cards found" };
+    if (expectedCount !== undefined && cards.length !== expectedCount) {
+      return {
+        ok: false,
+        reason: `Expected ${expectedCount} hero cards, found ${cards.length} (layout=${canvas.dataset.heroLayout ?? "unknown"})`,
+      };
+    }
 
     const issues: string[] = [];
     const rects = cards.map((card) => ({
@@ -114,7 +181,7 @@ async function expectHealthyHeroCardGeometry(page: Page, label: string) {
     }
 
     return { ok: issues.length === 0, reason: issues.join("; ") };
-  });
+  }, expectedCardCount);
   expect(report.ok, `Hero card geometry failed at ${label}: ${report.reason}`).toBe(true);
 }
 
@@ -169,7 +236,8 @@ test.describe("Stage 13.1-R — Official interactive homepage E2E, geometry, axe
     await expect(page).toHaveTitle(/SaveDue — Save What Matters\. Revisit When It Counts\./);
 
     // 1. Desktop scattered hero (1440px) + full desktop page
-    await expectHealthyHeroCardGeometry(page, "desktop-1440-scattered");
+    await waitForHeroLayoutAndSettlement(page, 1440, "desktop-1440-scattered");
+    await expectHealthyHeroCardGeometry(page, "desktop-1440-scattered", 10);
     await expectNoSeriousAxe(page, "home-desktop-scattered");
     await page.screenshot({
       path: path.join(SCREENSHOTS_DIR, "01-desktop-hero-scattered.png"),
@@ -206,7 +274,8 @@ test.describe("Stage 13.1-R — Official interactive homepage E2E, geometry, axe
     // 3. Intermediate desktop hero (1024px) screenshot + geometry check
     await page.setViewportSize({ width: 1024, height: 768 });
     await page.evaluate(() => window.scrollTo(0, 0));
-    await expectHealthyHeroCardGeometry(page, "desktop-1024-scattered");
+    await waitForHeroLayoutAndSettlement(page, 1024, "desktop-1024-scattered");
+    await expectHealthyHeroCardGeometry(page, "desktop-1024-scattered", 10);
     await page.screenshot({
       path: path.join(SCREENSHOTS_DIR, "08-desktop-hero-1024.png"),
       fullPage: false,
@@ -237,14 +306,17 @@ test.describe("Stage 13.1-R — Official interactive homepage E2E, geometry, axe
 
     // 5. Responsive overflow & hero card geometry sweep across all 10 required widths + landscape
     for (const w of REQUIRED_WIDTHS) {
+      const expected = expectedHeroLayoutForWidth(w);
       await page.setViewportSize({ width: w, height: w <= 430 ? 844 : 900 });
       await page.evaluate(() => window.scrollTo(0, 0));
+      await waitForHeroLayoutAndSettlement(page, w, `width-${w}`);
       await expectNoHorizontalOverflow(page, `width-${w}`);
-      await expectHealthyHeroCardGeometry(page, `width-${w}`);
+      await expectHealthyHeroCardGeometry(page, `width-${w}`, expected.cardCount);
     }
     await page.setViewportSize({ width: 844, height: 390 });
+    await waitForHeroLayoutAndSettlement(page, 844, "landscape-844x390");
     await expectNoHorizontalOverflow(page, "landscape-844x390");
-    await expectHealthyHeroCardGeometry(page, "landscape-844x390");
+    await expectHealthyHeroCardGeometry(page, "landscape-844x390", 6);
 
     // 6. Fresh initial mobile state screenshots (full page, scattered, organised, drawer OPEN)
     const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -399,7 +471,22 @@ test.describe("Stage 13.1-R — Official interactive homepage E2E, geometry, axe
     expect(Math.abs(settledScattered!.left - restingScattered!.left)).toBeLessThan(2);
     expect(Math.abs(settledScattered!.top - restingScattered!.top)).toBeLessThan(2);
     expect(Math.abs(settledScattered!.width - restingScattered!.width)).toBeLessThan(2);
-    await expectHealthyHeroCardGeometry(r2Page, "post-interrupted-animation-1440");
+    await expectHealthyHeroCardGeometry(r2Page, "post-interrupted-animation-1440", 10);
+
+    // Rapid breakpoint changes interrupting an active FLIP animation must settle cleanly
+    await r2Page.getByRole("button", { name: "Organise my links" }).click();
+    for (const w of [1024, 320, 1440, 390, 1280]) {
+      await r2Page.setViewportSize({ width: w, height: w <= 430 ? 844 : 900 });
+    }
+    await waitForHeroLayoutAndSettlement(r2Page, 1280, "rapid-resize-interrupted-1280");
+    await expectNoHorizontalOverflow(r2Page, "rapid-resize-interrupted-1280");
+    await expectHealthyHeroCardGeometry(r2Page, "rapid-resize-interrupted-1280", 10);
+    await r2Page.setViewportSize({ width: 320, height: 844 });
+    await waitForHeroLayoutAndSettlement(r2Page, 320, "rapid-resize-interrupted-320");
+    await expectNoHorizontalOverflow(r2Page, "rapid-resize-interrupted-320");
+    await expectHealthyHeroCardGeometry(r2Page, "rapid-resize-interrupted-320", 6);
+    await r2Page.setViewportSize({ width: 1440, height: 900 });
+    await waitForHeroLayoutAndSettlement(r2Page, 1440, "rapid-resize-restore-1440");
 
     // FIX-S13.1R2-04: Valid 63-char hostname sample URL wraps safely at 320, 360, 390, 1440
     const longHost = `${"w".repeat(63)}.example`;
