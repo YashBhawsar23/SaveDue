@@ -33,7 +33,9 @@ export const SCHEDULE_MODE_MAP = Object.freeze({
 export const MAX_RETRY_AFTER_SLEEP_MS = 15_000;
 export const TRANSIENT_RETRY_DELAY_MS = 3_000;
 export const TRANSIENT_RETRY_DELAYS_MS = Object.freeze([5_000, 15_000, 25_000]);
+export const OVERLAP_RETRY_DELAYS_MS = Object.freeze([5_000, 10_000, 15_000]);
 export const MAX_TRANSIENT_ATTEMPTS = TRANSIENT_RETRY_DELAYS_MS.length + 1;
+export const MAX_OVERLAP_RETRIES = OVERLAP_RETRY_DELAYS_MS.length;
 export const FETCH_TIMEOUT_MS = 120_000;
 export const MAX_TOTAL_EXECUTION_MS = 150_000;
 export const MAX_RESPONSE_BYTES = 16_384;
@@ -353,6 +355,7 @@ export async function runScheduledDispatch(
     fetchTimeoutMs = FETCH_TIMEOUT_MS,
     maxTotalExecutionMs = MAX_TOTAL_EXECUTION_MS,
     retryDelaysMs = TRANSIENT_RETRY_DELAYS_MS,
+    overlapRetryDelaysMs = OVERLAP_RETRY_DELAYS_MS,
     nowFn = () => Date.now(),
   } = {},
 ) {
@@ -370,14 +373,17 @@ export async function runScheduledDispatch(
   }
 
   const startedAtMs = nowFn();
-  const maxAttempts = Math.max(1, retryDelaysMs.length + 1);
+  const maxTransientAttempts = Math.max(1, retryDelaysMs.length + 1);
+  const maxTotalAttempts = maxTransientAttempts + Math.max(0, overlapRetryDelaysMs.length);
   const minAttemptBudgetMs = Math.min(1_000, Math.max(1, fetchTimeoutMs));
   let attempts = 0;
+  let transientFailures = 0;
+  let overlapRetries = 0;
   let cooldownRetried = false;
 
   const remainingBudgetMs = () => maxTotalExecutionMs - (nowFn() - startedAtMs);
 
-  while (attempts < maxAttempts) {
+  while (attempts < maxTotalAttempts) {
     const remainingBeforeAttempt = remainingBudgetMs();
     if (attempts > 0 && remainingBeforeAttempt < minAttemptBudgetMs) {
       logger.error(
@@ -416,9 +422,12 @@ export async function runScheduledDispatch(
       });
     } catch {
       clearTimeout(timer);
-      const delayMs = retryDelaysMs[attempts - 1] ?? TRANSIENT_RETRY_DELAY_MS;
+      const delayMs = retryDelaysMs[transientFailures] ?? TRANSIENT_RETRY_DELAY_MS;
+      transientFailures += 1;
       const canRetry =
-        attempts < maxAttempts && remainingBudgetMs() >= delayMs + minAttemptBudgetMs;
+        transientFailures < maxTransientAttempts &&
+        attempts < maxTotalAttempts &&
+        remainingBudgetMs() >= delayMs + minAttemptBudgetMs;
       if (canRetry) {
         logger.warn(
           JSON.stringify({
@@ -518,19 +527,59 @@ export async function runScheduledDispatch(
 
     const body = parsedBody.ok ? parsedBody.value : null;
 
-    // 409 Conflict: worker is currently running or terminating — NOT a successful execution!
+    // 409 Conflict: active worker is running/terminating. Perform bounded overlap retries
+    // so immediate user processing cannot starve scheduled cleanup/maintenance.
+    // NEVER classifies unresolved 409 as successful execution!
     if (status === 409) {
       const conflictReason = body?.status === "terminating" ? "terminating" : "already_running";
-      logger.warn(
+      const priorityReserved = body?.priorityReserved === true;
+      const retryAfterMs = parseBoundedRetryAfterMs(res.headers.get("retry-after"));
+      if (overlapRetries < overlapRetryDelaysMs.length && attempts < maxTotalAttempts) {
+        const baseDelayMs = overlapRetryDelaysMs[overlapRetries] ?? 5_000;
+        const chosenDelayMs =
+          retryAfterMs !== null && retryAfterMs > 0
+            ? Math.min(Math.max(1_000, retryAfterMs), MAX_RETRY_AFTER_SLEEP_MS)
+            : baseDelayMs;
+        if (remainingBudgetMs() >= chosenDelayMs + minAttemptBudgetMs) {
+          overlapRetries += 1;
+          logger.warn(
+            JSON.stringify({
+              event: "scheduler.overlap_retry",
+              mode,
+              attempt: attempts,
+              overlapRetry: overlapRetries,
+              reason: conflictReason,
+              priorityReserved,
+              delayMs: chosenDelayMs,
+            }),
+          );
+          await sleepFn(chosenDelayMs);
+          continue;
+        }
+      }
+      const eventName =
+        mode === "cleanup" ? "scheduler.cleanup_missed" : "scheduler.deferred_overlap";
+      const logFn = mode === "cleanup" ? logger.error : logger.warn;
+      logFn(
         JSON.stringify({
-          event: "scheduler.deferred_overlap",
+          event: eventName,
           mode,
           attempt: attempts,
+          overlapRetries,
+          failureClass: "active_worker_overlap",
           reason: conflictReason,
+          priorityReserved,
           totalDurationMs: Math.max(0, nowFn() - startedAtMs),
         }),
       );
-      return { ok: false, outcome: "deferred_overlap", reason: conflictReason, attempts, status };
+      return {
+        ok: false,
+        outcome: "deferred_overlap",
+        reason: conflictReason,
+        priorityReserved,
+        attempts,
+        status,
+      };
     }
 
     // 429 Too Many Requests: honor bounded Retry-After at most once within total budget.
@@ -538,7 +587,7 @@ export async function runScheduledDispatch(
       const retryAfterMs = parseBoundedRetryAfterMs(res.headers.get("retry-after"));
       const canRetryCooldown =
         !cooldownRetried &&
-        attempts < maxAttempts &&
+        attempts < maxTotalAttempts &&
         retryAfterMs !== null &&
         retryAfterMs <= MAX_RETRY_AFTER_SLEEP_MS &&
         remainingBudgetMs() >= retryAfterMs + minAttemptBudgetMs;
@@ -570,8 +619,13 @@ export async function runScheduledDispatch(
     const classified = classifyErrorResponse(status, parsedBody, mode);
 
     // Retry ONLY transient upstream infrastructure failures with bounded backoff.
-    if (classified.retryable && attempts < maxAttempts) {
-      const baseDelayMs = retryDelaysMs[attempts - 1] ?? TRANSIENT_RETRY_DELAY_MS;
+    if (
+      classified.retryable &&
+      transientFailures + 1 < maxTransientAttempts &&
+      attempts < maxTotalAttempts
+    ) {
+      const baseDelayMs = retryDelaysMs[transientFailures] ?? TRANSIENT_RETRY_DELAY_MS;
+      transientFailures += 1;
       const retryAfterMs =
         status === 503 ? parseBoundedRetryAfterMs(res.headers.get("retry-after")) : null;
       const chosenDelayMs =

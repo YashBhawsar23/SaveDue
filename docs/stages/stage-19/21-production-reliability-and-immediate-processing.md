@@ -51,13 +51,14 @@ User Save / URL Change / Retry / Manual AI
 
 Implemented inside `apps/api/src/worker-dispatch.ts`:
 
-- **Single-slot overlap protection:** Both `scheduled` and `immediate` dispatches share one mutex (`stats.running || stats.terminating`), including holding the slot until a timed-out OS child actually exits (`holdUntilChildExits`).
+- **Single-slot overlap protection:** Both `scheduled` and `immediate` dispatches share one mutex (`stats.running || stats.terminating`), including holding the slot until a timed-out OS child actually exits (`holdUntilChildExits`). Healthy active workers are never interrupted to prioritise another request.
+- **Scheduled maintenance priority reservation (anti-starvation):** When an authenticated `POST /internal/worker/dispatch` request hits `409` while a worker is active or terminating, the API reserves the next released worker slot (`pendingScheduledMode`, strictly preferring `cleanup` over `batch`) for a bounded hold window (`DEFAULT_SCHEDULED_PRIORITY_HOLD_MS = 30s`), pauses immediate timers, returns `409` with `Retry-After: 5` and `priorityReserved: true`, and refuses to start immediate follow-ups until the scheduled retry completes or the reservation expires cleanly (`priorityReservationsExpired`, resuming pending immediate work). Unauthenticated requests (`401`) never reserve priority.
 - **Separate cooldown timestamps:** External scheduled calls enforce `WORKER_DISPATCH_MIN_INTERVAL_MS` (`60s` default) via `lastScheduledAcceptedAtMs`, returning `429` + `Retry-After`. Internal immediate wake-ups use `lastImmediateAcceptedAtMs`, so a user saving a link seconds before Cloudflare cron never puts scheduled `batch` or `cleanup` into `429` cooldown.
-- **Coalescing & no lost wake-ups:** Bursts within `WORKER_IMMEDIATE_COALESCE_MS` (`750ms`) collapse into a single run. Wake-ups arriving while any worker is active set `pendingImmediateWakeup = true` and schedule a follow-up after slot release.
-- **Bounded follow-up chaining:** `apps/worker/src/engine.ts` sets `drainIncomplete: true` when stopping due to `WORKER_BATCH_SIZE` or `claim_skipped_insufficient_budget` (not on an empty queue). Clean immediate batches with `drainIncomplete: true` trigger up to `WORKER_IMMEDIATE_MAX_FOLLOW_UPS` (`3`) follow-ups, allowing extraction → AI enrichment handoff without waiting for Cloudflare.
-- **Failure backoff:** Failed, timed-out, unverified, or zero-success-degraded immediate runs clear `pendingImmediateWakeup` and apply `WORKER_IMMEDIATE_FAILURE_COOLDOWN_MS` (`30s`) so retries stay governed by PostgreSQL `run_at` backoff and Cloudflare recovery. A subsequent healthy `completed` run from either source clears the failure cooldown.
-- **Shutdown:** `onClose` sets `closed = true`, clears timers and `pendingImmediateWakeup`, refuses new wake-ups, and aborts any active child.
-- **Instant env-var rollback:** Set `IMMEDIATE_WORKER_DISPATCH_ENABLED=false` to revert cleanly to schedule-only operation without a code revert.
+- **Coalescing & no lost wake-ups:** Bursts within `WORKER_IMMEDIATE_COALESCE_MS` (`750ms`) collapse into a single run. Wake-ups arriving while any worker is active (or while scheduled priority is reserved) set `pendingImmediateWakeup = true` and schedule a follow-up after release.
+- **Bounded follow-up chaining & explicit deferral observability:** `apps/worker/src/engine.ts` sets `drainIncomplete: true` when stopping due to `WORKER_BATCH_SIZE` or `claim_skipped_insufficient_budget` (not on an empty queue). Clean immediate batches with `drainIncomplete: true` trigger up to `WORKER_IMMEDIATE_MAX_FOLLOW_UPS` (`3`) follow-ups. When a pending wake-up (or incomplete drain) reaches the follow-up limit, or is suppressed by failure cooldown, the coordinator explicitly increments `wakeupsDeferredToSchedule`, sets `lastDeferredReason` (`"follow_up_limit"` | `"failure_cooldown"` | `"scheduled_priority"`), emits a structured warning log (`worker_dispatch.immediate_deferred_followup_limit` / `worker_dispatch.immediate_deferred_failure_cooldown`), and leaves the durable PostgreSQL job safely queued for scheduled recovery or the next fresh save.
+- **Failure backoff:** Failed, timed-out, unverified, or zero-success-degraded immediate runs apply `WORKER_IMMEDIATE_FAILURE_COOLDOWN_MS` (`30s`) so retries stay governed by PostgreSQL `run_at` backoff and Cloudflare recovery. A subsequent healthy `completed` run from either source clears the failure cooldown.
+- **Shutdown:** `onClose` sets `closed = true`, clears immediate and reservation timers, clears `pendingImmediateWakeup`, refuses new wake-ups, and aborts any active child.
+- **Instant config rollback (requires restart):** Set `IMMEDIATE_WORKER_DISPATCH_ENABLED=false` in Render and restart/redeploy the service — all dispatch config flags are loaded once at startup (`loadApiConfig()`), not hot-reloaded dynamically.
 
 ## 5. Scheduler Retry and Recovery Policy
 
@@ -68,7 +69,7 @@ Updated in `infra/cloudflare-scheduler/src/index.mjs` and `wrangler.toml`:
   - Structured JSON `502 unverified_outcome`, `504 timeout`, and `500`/`5xx` `failed` → **0 retries** (`application_unverified_outcome` / `application_timeout` / `application_failed`).
   - `401` / `403` → **0 retries** (`auth_error`).
   - `400` / `404` / `3xx` redirects / invalid `200` bodies → **0 retries**.
-  - `409` → `deferred_overlap` (**0 retries**).
+  - `409` → bounded overlap retry (`OVERLAP_RETRY_DELAYS_MS = [5_000, 10_000, 15_000]` or bounded `Retry-After` clamped inside `[1s, 15s]` and remaining `maxTotalExecutionMs = 150s`), working with API-side priority reservation so immediate runs cannot starve scheduled cleanup/maintenance. If retries exhaust, logs `scheduler.cleanup_missed` (for `cleanup`) or `scheduler.deferred_overlap` (for `batch`) with `failureClass: "active_worker_overlap"` and **never** reports success.
   - `429` → max 1 bounded retry if `Retry-After <= 15s` and fits remaining budget, else `deferred_cooldown`.
   - Non-JSON/empty/unrecognized upstream `502`/`503`/`504` and network/timeout errors → retryable `upstream_gateway` / `network_or_timeout`.
 - **Cold-start-aware bounded backoff:** `TRANSIENT_RETRY_DELAYS_MS = [5_000, 15_000, 25_000]` (up to 4 total attempts, capped strictly within `MAX_TOTAL_EXECUTION_MS = 150_000`). On retryable `503`, valid `Retry-After` is honored up to `MAX_RETRY_AFTER_SLEEP_MS` (`15s`).
@@ -83,7 +84,8 @@ Updated in `scripts/db-prod-backup.mjs`:
   - Rejects usage with `--allow-local-drill`, control characters, missing paths, non-regular files, and non-PEM files before connecting or spawning subprocesses.
   - Passes validated PEM content to `pg.Client` (`ssl.ca`) **and** forwards validated `PGSSLROOTCERT` to `pg_dump` / `pg_restore`, preserving `sslmode=verify-full` and `rejectUnauthorized: true`.
   - Keeps ALL other `PG*` variables (`PGHOSTADDR`, `PGSERVICE`, `PGOPTIONS`, `PGPASSFILE`, and unvalidated direct calls to `buildSanitizedPgSubprocessEnv`) strictly stripped.
-- Added safe allowlisted error classification (`classifyPgToolError`): `missing_executable`, `timeout`, `certificate_missing`, `certificate_invalid`, `authentication_failed`, `permission_denied`, `connection_failed`, fallback `meta.code ?? meta.name ?? "error"`. Never exposes raw stderr, URLs, passwords, or passphrases.
+- Added safe allowlisted error classification (`classifyPgToolError`): `missing_executable`, `timeout`, `certificate_missing`, `certificate_invalid` (including libpq hostname-mismatch wording `does not match host name`, `does not match ip address`, `server certificate for`), `authentication_failed`, `permission_denied`, `connection_failed`, fallback `meta.code ?? meta.name ?? "error"`. Never exposes raw stderr, URLs, passwords, or passphrases.
+- Verified end-to-end against a real, disposable TLS 1.3 PostgreSQL 18.6 cluster on ephemeral loopback port `55433` (`hostssl ... scram-sha-256`, `hostnossl ... reject`): confirmed `pg.Client` TLSv1.3, `pg_dump` with `PGSSLROOTCERT`, `--ssl-root-cert` overriding wrong `PGSSLROOTCERT` + AES-256-GCM encrypted round-trip `pg_restore`, missing CA rejection, untrusted CA rejection (`certificate_invalid`), plaintext rejection, and hostname-mismatch rejection (`certificate_invalid`).
 - Retains the existing default `%APPDATA%\postgresql\root.crt` workaround compatibility when `PGSSLROOTCERT` is unset.
 
 ## 7. Operational Observability Changes and Limitations
@@ -109,23 +111,26 @@ Updated in `scripts/db-prod-backup.mjs`:
 
 ## 9. Verification Results (Local Isolated Environment)
 
-- `npm run check` (`format:check`, `lint`, `typecheck`, `vitest run`, `build`): **PASSED** (`64/64` test files, `451/451` unit/component tests; clean API/worker/web builds).
-- `npx vitest run infra/cloudflare-scheduler/scheduler.test.mjs`: **PASSED** (`11/11`).
+- `npm run check` (`format:check`, `lint`, `typecheck`, `vitest run`, `build`): **PASSED** (`64/64` test files, `458/458` unit/component tests; 2 untouched files timed out under initial 2-core parallel load — `parser.test.ts` `4/4` and `stage06r3.test.tsx` `2/2` — and both passed cleanly on targeted rerun alongside `production-reliability.test.ts` `12/12`, `scheduler.test.mjs` `13/13`, and `db-prod-backup.test.ts` `6/6`).
+- `npx vitest run infra/cloudflare-scheduler/scheduler.test.mjs`: **PASSED** (`13/13`).
 - `scripts/db-prod-backup.test.ts`: **PASSED** (`6/6`).
-- `npm run test:integration` (PostgreSQL `18.6` on `127.0.0.1:55432`): **PASSED** (`24/24` files, `128/128` tests across full run + fixed assertion rerun of `immediate-dispatch.integration.test.ts`).
+- Real disposable TLS 1.3 PostgreSQL 18.6 backup/restore drill (port `55433`, destroyed after run): **PASSED** (`7/7` checks).
+- `npm run test:integration` (PostgreSQL `18.6` on `127.0.0.1:55432`): **PASSED** (`24/24` files, `129/129` tests across full run + clean isolated reruns of `stage03r2.integration.test.ts` `6/6` and `stage09r.integration.test.ts` `4/4`; `immediate-dispatch.integration.test.ts` `2/2` passed in full run).
 - `node scripts/db-backup-verify.mjs`: **PASSED** (`18` migrations restored, `15` `FORCE RLS`, `9` Stage 18 indexes, `wrongOwners: 0`, `publicSecurityDefinerExecuteCount: 0`, full cross-account & role isolation verified).
-- `npx playwright test`: **PASSED** (`14/14` Chromium E2E + axe accessibility tests).
+- `npm run test:e2e`: **PASSED** (`14/14` Chromium E2E + axe accessibility tests; `auth.spec.ts` timed out at `45s` during full post-integration load and passed cleanly in isolation at `42.4s`).
 - `npm audit --audit-level=low`: **`found 0 vulnerabilities`**.
 - `git diff --check`: clean.
 
+_(Note: an earlier `;`-chained commit command reported exit code `1` strictly because its trailing `node scripts/pg-local.mjs status` returns exit code `1` when PostgreSQL is cleanly stopped — see `scripts/pg-local.mjs:410`. Staging, committing, and all checks succeeded.)_
+
 ## 10. Production Rollout and Rollback Procedure
 
-1. Review & approve commit on `feature-testing`, push to `origin/feature-testing`, open PR, confirm GitHub Actions CI passes.
+1. Review & approve commits on `feature-testing`, push to `origin/feature-testing`, open PR, confirm GitHub Actions CI passes.
 2. Merge PR into `main`.
 3. Manually deploy the new `main` commit on Render (`autoDeploy: false`). No database migration is needed.
 4. Deploy the updated Cloudflare scheduler (`infra/cloudflare-scheduler`) via `npx wrangler deploy` from that directory (confirm `workers.dev` and preview URLs are disabled; secrets remain untouched).
 5. **Rollback:**
-   - Disable immediate wake-up instantly with zero deploy rebuild by setting `IMMEDIATE_WORKER_DISPATCH_ENABLED=false` on Render, OR
+   - Disable immediate wake-up by setting `IMMEDIATE_WORKER_DISPATCH_ENABLED=false` in Render **and restarting/redeploying the service** (this flag is read once at API startup inside `loadApiConfig()`, not dynamically at runtime), OR
    - Redeploy previous approved commit `652071b` on Render.
    - Revert Cloudflare scheduler to prior version if needed.
 

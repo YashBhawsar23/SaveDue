@@ -125,6 +125,9 @@ export function classifyPgToolError(err) {
   if (
     lower.includes("certificate verify failed") ||
     lower.includes("unable to verify") ||
+    lower.includes("does not match host name") ||
+    lower.includes("does not match ip address") ||
+    lower.includes("server certificate for") ||
     lower.includes("ssl error") ||
     lower.includes("self signed certificate") ||
     lower.includes("self-signed certificate")

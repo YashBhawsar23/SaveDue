@@ -694,12 +694,21 @@ export interface WorkerSourceMetrics {
 export type WorkerDispatchOutcomeLabel =
   "completed" | "completed_with_failures" | "unverified_outcome" | "failed" | "timeout";
 
+export type ImmediateDeferredReason = "follow_up_limit" | "failure_cooldown" | "scheduled_priority";
+
+/** Default bounded window a scheduled caller reserves the next worker slot after hitting 409. */
+export const DEFAULT_SCHEDULED_PRIORITY_HOLD_MS = 30_000;
+/** Default Retry-After seconds returned on 409 overlap with priority reserved. */
+export const DEFAULT_OVERLAP_RETRY_AFTER_SECONDS = 5;
+
 export interface ImmediateDispatchMetrics extends WorkerSourceMetrics {
   wakeupRequests: number;
   coalescedWakeups: number;
   wakeupsDroppedDisabled: number;
   wakeupsDeferredBusy: number;
   wakeupsDeferredCooldown: number;
+  wakeupsDeferredToSchedule: number;
+  lastDeferredReason: ImmediateDeferredReason | null;
   followUpRuns: number;
   pendingWakeup: boolean;
   timerScheduled: boolean;
@@ -709,6 +718,10 @@ export interface ImmediateDispatchMetrics extends WorkerSourceMetrics {
 export interface ScheduledDispatchMetrics extends WorkerSourceMetrics {
   rejectedOverlap: number;
   rejectedCooldown: number;
+  priorityReservations: number;
+  priorityReservationsFulfilled: number;
+  priorityReservationsExpired: number;
+  pendingPriorityMode: DispatchWorkerMode | null;
 }
 
 export interface CleanupDispatchMetrics {
@@ -769,6 +782,7 @@ export interface RegisterWorkerDispatchOptions {
   }) => Promise<WorkerDispatchOutcome>;
   inspectQueueFn?: () => Promise<QueueInspectionStats>;
   nowMs?: () => number;
+  scheduledPriorityHoldMs?: number;
 }
 
 function emptyRunSummary(): WorkerBatchRunSummary {
@@ -979,12 +993,23 @@ export function registerWorkerDispatchRoutes(
   const workerEntryPath = options.workerEntryPath ?? resolveDefaultWorkerEntryPath();
 
   const eventTotals = emptyEventCounters();
+  const scheduledPriorityHoldMs = Math.max(
+    100,
+    Math.min(
+      120_000,
+      Math.floor(options.scheduledPriorityHoldMs ?? DEFAULT_SCHEDULED_PRIORITY_HOLD_MS),
+    ),
+  );
   const scheduledMetrics: ScheduledDispatchMetrics = {
     runs: 0,
     failures: 0,
     degradedRuns: 0,
     rejectedOverlap: 0,
     rejectedCooldown: 0,
+    priorityReservations: 0,
+    priorityReservationsFulfilled: 0,
+    priorityReservationsExpired: 0,
+    pendingPriorityMode: null,
     lastOutcome: null,
     lastDurationMs: null,
   };
@@ -994,6 +1019,8 @@ export function registerWorkerDispatchRoutes(
     wakeupsDroppedDisabled: 0,
     wakeupsDeferredBusy: 0,
     wakeupsDeferredCooldown: 0,
+    wakeupsDeferredToSchedule: 0,
+    lastDeferredReason: null,
     followUpRuns: 0,
     pendingWakeup: false,
     timerScheduled: false,
@@ -1047,12 +1074,26 @@ export function registerWorkerDispatchRoutes(
   let pendingImmediateWakeup = false;
   let immediateTimer: NodeJS.Timeout | null = null;
   let immediateFollowUpCount = 0;
+  let pendingScheduledMode: DispatchWorkerMode | null = null;
+  let scheduledReservationExpiresAtMs = 0;
+  let scheduledReservationTimer: NodeJS.Timeout | null = null;
   let closed = false;
+
+  const isScheduledPriorityActive = (): boolean => {
+    if (pendingScheduledMode === null) return false;
+    if (nowMs() >= scheduledReservationExpiresAtMs) {
+      return false;
+    }
+    return true;
+  };
 
   const snapshotStats = (): WorkerDispatchStats => ({
     ...stats,
     bySource: {
-      scheduled: { ...scheduledMetrics },
+      scheduled: {
+        ...scheduledMetrics,
+        pendingPriorityMode: isScheduledPriorityActive() ? pendingScheduledMode : null,
+      },
       immediate: {
         ...immediateMetrics,
         pendingWakeup: pendingImmediateWakeup,
@@ -1081,6 +1122,75 @@ export function registerWorkerDispatchRoutes(
     immediateMetrics.timerScheduled = false;
   };
 
+  const clearScheduledReservationTimer = (): void => {
+    if (scheduledReservationTimer !== null) {
+      clearTimeout(scheduledReservationTimer);
+      scheduledReservationTimer = null;
+    }
+  };
+
+  const clearScheduledPriority = (fulfilled: boolean): void => {
+    clearScheduledReservationTimer();
+    if (pendingScheduledMode !== null && fulfilled) {
+      scheduledMetrics.priorityReservationsFulfilled += 1;
+    }
+    pendingScheduledMode = null;
+    scheduledReservationExpiresAtMs = 0;
+    scheduledMetrics.pendingPriorityMode = null;
+  };
+
+  const reserveScheduledPriority = (mode: DispatchWorkerMode): void => {
+    // Cleanup strictly outranks batch if both contend for the reserved slot.
+    const nextMode: DispatchWorkerMode =
+      pendingScheduledMode === "cleanup" || mode === "cleanup" ? "cleanup" : "batch";
+    const wasActive = pendingScheduledMode !== null;
+    pendingScheduledMode = nextMode;
+    scheduledMetrics.pendingPriorityMode = nextMode;
+    scheduledReservationExpiresAtMs = nowMs() + scheduledPriorityHoldMs;
+    if (!wasActive) {
+      scheduledMetrics.priorityReservations += 1;
+    }
+    // Pause any pending immediate timer so follow-ups cannot cut ahead of maintenance.
+    if (immediateTimer !== null) {
+      clearImmediateTimer();
+      pendingImmediateWakeup = true;
+      immediateMetrics.pendingWakeup = true;
+      immediateMetrics.lastDeferredReason = "scheduled_priority";
+    }
+    clearScheduledReservationTimer();
+    scheduledReservationTimer = setTimeout(() => {
+      scheduledReservationTimer = null;
+      if (closed || pendingScheduledMode === null) return;
+      const expiredMode = pendingScheduledMode;
+      pendingScheduledMode = null;
+      scheduledReservationExpiresAtMs = 0;
+      scheduledMetrics.pendingPriorityMode = null;
+      scheduledMetrics.priorityReservationsExpired += 1;
+      app.log.warn(
+        {
+          event: "worker_dispatch.scheduled_priority_expired",
+          mode: expiredMode,
+          holdMs: scheduledPriorityHoldMs,
+        },
+        "Scheduled worker priority reservation expired without caller retry",
+      );
+      if (!stats.running && !stats.terminating && pendingImmediateWakeup) {
+        pendingImmediateWakeup = false;
+        immediateMetrics.pendingWakeup = false;
+        scheduleImmediateTimer("follow_up", false);
+      }
+    }, scheduledPriorityHoldMs);
+    scheduledReservationTimer.unref();
+    app.log.info(
+      {
+        event: "worker_dispatch.scheduled_priority_reserved",
+        mode: nextMode,
+        holdMs: scheduledPriorityHoldMs,
+      },
+      "Reserved next worker slot for scheduled maintenance",
+    );
+  };
+
   const computeImmediateDelayMs = (isFollowUp: boolean): number => {
     const now = nowMs();
     const coalesceMs = Math.max(0, config.WORKER_IMMEDIATE_COALESCE_MS);
@@ -1103,6 +1213,13 @@ export function registerWorkerDispatchRoutes(
 
   const scheduleImmediateTimer = (reason: ImmediateWakeupReason, isFollowUp: boolean): void => {
     if (closed || !config.WORKER_DISPATCH_ENABLED || !config.IMMEDIATE_WORKER_DISPATCH_ENABLED) {
+      return;
+    }
+    if (isScheduledPriorityActive()) {
+      // Hold wake-up safely until scheduled maintenance finishes or reservation expires.
+      pendingImmediateWakeup = true;
+      immediateMetrics.pendingWakeup = true;
+      immediateMetrics.lastDeferredReason = "scheduled_priority";
       return;
     }
     if (immediateTimer !== null) {
@@ -1141,11 +1258,46 @@ export function registerWorkerDispatchRoutes(
     if (source === "immediate" && isFailedOrDegradedZero) {
       lastImmediateFailedAtMs = nowMs();
       // Never loop immediately on failing/degraded runs; leave retries to PostgreSQL backoff
-      // or the Cloudflare recovery schedule.
+      // or the Cloudflare recovery schedule — explicitly record deferral when work was waiting.
+      if (pendingImmediateWakeup) {
+        immediateMetrics.wakeupsDeferredToSchedule += 1;
+        immediateMetrics.lastDeferredReason = "failure_cooldown";
+        app.log.warn(
+          {
+            event: "worker_dispatch.immediate_deferred_failure_cooldown",
+            runOutcome: runLabel,
+            cooldownMs: config.WORKER_IMMEDIATE_FAILURE_COOLDOWN_MS,
+          },
+          "Deferred pending immediate wake-up after failed run; durable queue remains recoverable",
+        );
+      }
       pendingImmediateWakeup = false;
       immediateMetrics.pendingWakeup = false;
       immediateFollowUpCount = 0;
       immediateMetrics.followUpChainCount = 0;
+      return;
+    }
+
+    // Scheduled maintenance priority: keep pending immediate wake-up intact while waiting
+    // for the reserved scheduled retry to claim the newly released slot.
+    if (isScheduledPriorityActive()) {
+      if (summary.drainIncomplete) {
+        pendingImmediateWakeup = true;
+      }
+      if (pendingImmediateWakeup) {
+        immediateMetrics.pendingWakeup = true;
+        immediateMetrics.lastDeferredReason = "scheduled_priority";
+      }
+      immediateFollowUpCount = 0;
+      immediateMetrics.followUpChainCount = 0;
+      app.log.info(
+        {
+          event: "worker_dispatch.immediate_yielded_to_scheduled",
+          reservedMode: pendingScheduledMode,
+          hasPendingImmediate: pendingImmediateWakeup,
+        },
+        "Yielded released worker slot to pending scheduled maintenance",
+      );
       return;
     }
 
@@ -1155,8 +1307,19 @@ export function registerWorkerDispatchRoutes(
       immediateMetrics.pendingWakeup = false;
       if (source === "immediate") {
         if (immediateFollowUpCount >= maxFollowUps) {
+          // Deliberately cap chained immediate execution to preserve fairness and leave
+          // durable queued jobs for scheduled recovery or the next fresh save.
+          immediateMetrics.wakeupsDeferredToSchedule += 1;
+          immediateMetrics.lastDeferredReason = "follow_up_limit";
           immediateFollowUpCount = 0;
           immediateMetrics.followUpChainCount = 0;
+          app.log.warn(
+            {
+              event: "worker_dispatch.immediate_deferred_followup_limit",
+              followUpLimit: maxFollowUps,
+            },
+            "Reached immediate follow-up limit; deferred remaining work to scheduled recovery",
+          );
           return;
         }
         immediateFollowUpCount += 1;
@@ -1186,6 +1349,17 @@ export function registerWorkerDispatchRoutes(
     }
 
     if (source === "immediate") {
+      if (mode === "batch" && runLabel === "completed" && summary.drainIncomplete) {
+        immediateMetrics.wakeupsDeferredToSchedule += 1;
+        immediateMetrics.lastDeferredReason = "follow_up_limit";
+        app.log.warn(
+          {
+            event: "worker_dispatch.immediate_deferred_followup_limit",
+            followUpLimit: maxFollowUps,
+          },
+          "Reached immediate follow-up limit with incomplete drain; deferred to scheduled recovery",
+        );
+      }
       immediateFollowUpCount = 0;
       immediateMetrics.followUpChainCount = 0;
     }
@@ -1464,6 +1638,12 @@ export function registerWorkerDispatchRoutes(
       immediateMetrics.coalescedWakeups += 1;
       return;
     }
+    if (isScheduledPriorityActive()) {
+      pendingImmediateWakeup = true;
+      immediateMetrics.pendingWakeup = true;
+      immediateMetrics.lastDeferredReason = "scheduled_priority";
+      return;
+    }
     try {
       await executeWorkerRun({
         source: "immediate",
@@ -1493,6 +1673,13 @@ export function registerWorkerDispatchRoutes(
       immediateMetrics.coalescedWakeups += 1;
       return { accepted: true, status: "queued_behind_active" };
     }
+    if (isScheduledPriorityActive()) {
+      pendingImmediateWakeup = true;
+      immediateMetrics.pendingWakeup = true;
+      immediateMetrics.wakeupsDeferredBusy += 1;
+      immediateMetrics.lastDeferredReason = "scheduled_priority";
+      return { accepted: true, status: "queued_behind_active" };
+    }
     if (immediateTimer !== null) {
       immediateMetrics.coalescedWakeups += 1;
       return { accepted: true, status: "coalesced" };
@@ -1506,6 +1693,7 @@ export function registerWorkerDispatchRoutes(
     pendingImmediateWakeup = false;
     immediateMetrics.pendingWakeup = false;
     clearImmediateTimer();
+    clearScheduledPriority(false);
     if (activeAbort && !activeAbort.signal.aborted) {
       activeAbort.abort();
     }
@@ -1529,11 +1717,17 @@ export function registerWorkerDispatchRoutes(
       });
     }
 
+    const mode = parsedBody.data.mode;
     if (stats.running || stats.terminating) {
       stats.totalRejectedOverlap += 1;
       scheduledMetrics.rejectedOverlap += 1;
+      reserveScheduledPriority(mode);
+      reply.header("retry-after", String(DEFAULT_OVERLAP_RETRY_AFTER_SECONDS));
       return reply.status(409).send({
         status: stats.terminating ? "terminating" : "already_running",
+        mode,
+        priorityReserved: true,
+        retryAfterSeconds: DEFAULT_OVERLAP_RETRY_AFTER_SECONDS,
         requestId: request.id,
       });
     }
@@ -1559,7 +1753,10 @@ export function registerWorkerDispatchRoutes(
       });
     }
 
-    const mode = parsedBody.data.mode;
+    // Scheduled caller claimed the slot: fulfill any active reservation.
+    if (pendingScheduledMode !== null) {
+      clearScheduledPriority(true);
+    }
     try {
       const res = await executeWorkerRun({
         source: "scheduled",

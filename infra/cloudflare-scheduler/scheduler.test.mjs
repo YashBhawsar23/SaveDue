@@ -8,9 +8,11 @@ import scheduler, {
   CLEANUP_PRIMARY_CRON,
   CLEANUP_RECOVERY_CRON,
   classifyErrorResponse,
+  MAX_OVERLAP_RETRIES,
   MAX_RESPONSE_BYTES,
   MAX_RETRY_AFTER_SLEEP_MS,
   MAX_TRANSIENT_ATTEMPTS,
+  OVERLAP_RETRY_DELAYS_MS,
   resolveModeForCron,
   runScheduledDispatch,
   TRANSIENT_RETRY_DELAYS_MS,
@@ -343,17 +345,46 @@ describe("Cloudflare Worker Scheduler (FIX-S19R-03 & FIX-S19R2-03)", () => {
     expect(logger.warn).toHaveBeenCalledTimes(1);
   });
 
-  it("does NOT silently classify 409 overlap as successful execution", async () => {
-    const fetchFn = vi.fn().mockResolvedValue(makeResponse(409, { status: "terminating" }));
-    const result = await runScheduledDispatch(
-      { cron: BATCH_CRON },
+  it("retries bounded 409 overlap to avoid starving cleanup, recovers on 200, and never reports persistent 409 as success", async () => {
+    // 409 with priorityReserved + Retry-After -> retries and succeeds once active batch finishes.
+    const sleepRecover = vi.fn().mockResolvedValue(undefined);
+    const fetchRecover = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makeResponse(
+          409,
+          { status: "already_running", mode: "cleanup", priorityReserved: true },
+          { "retry-after": "3" },
+        ),
+      )
+      .mockResolvedValueOnce(makeResponse(200, validCleanupBody()));
+    const recovered = await runScheduledDispatch(
+      { cron: CLEANUP_PRIMARY_CRON },
       { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
-      { fetchFn, logger: makeLogger() },
+      { fetchFn: fetchRecover, sleepFn: sleepRecover, logger: makeLogger() },
+    );
+    expect(recovered).toEqual({ ok: true, outcome: "completed", attempts: 2, status: 200 });
+    expect(sleepRecover.mock.calls.map((c) => c[0])).toEqual([3_000]);
+
+    // Persistent 409 (e.g. terminating worker or old API without priorityReserved) exhausts bounded retries,
+    // emits scheduler.cleanup_missed, and NEVER classifies as success.
+    const sleepPersist = vi.fn().mockResolvedValue(undefined);
+    const logger = makeLogger();
+    const fetchFn = vi.fn(() => Promise.resolve(makeResponse(409, { status: "terminating" })));
+    const result = await runScheduledDispatch(
+      { cron: CLEANUP_PRIMARY_CRON },
+      { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+      { fetchFn, sleepFn: sleepPersist, logger },
     );
     expect(result.ok).toBe(false);
     expect(result.outcome).toBe("deferred_overlap");
     expect(result.reason).toBe("terminating");
-    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(result.attempts).toBe(MAX_OVERLAP_RETRIES + 1);
+    expect(fetchFn).toHaveBeenCalledTimes(MAX_OVERLAP_RETRIES + 1);
+    expect(sleepPersist.mock.calls.map((c) => c[0])).toEqual([...OVERLAP_RETRY_DELAYS_MS]);
+    const missedLog = JSON.parse(logger.error.mock.calls[0][0]);
+    expect(missedLog.event).toBe("scheduler.cleanup_missed");
+    expect(missedLog.failureClass).toBe("active_worker_overlap");
   });
 
   it("honors bounded 429 Retry-After with at most 1 retry and defers when wait is too long", async () => {

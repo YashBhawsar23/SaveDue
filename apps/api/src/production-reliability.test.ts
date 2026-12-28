@@ -250,10 +250,189 @@ describe("Production reliability — immediate worker coordination & container m
     expect(runCount).toBe(2);
     expect(controller.getStats().bySource.immediate.followUpChainCount).toBe(0);
     expect(controller.getStats().bySource.immediate.pendingWakeup).toBe(false);
+    expect(controller.getStats().bySource.immediate.wakeupsDeferredToSchedule).toBe(1);
+    expect(controller.getStats().bySource.immediate.lastDeferredReason).toBe("follow_up_limit");
 
     // Once idle, the next fresh save starts a new immediate chain normally.
     controller.requestImmediateWakeup("resource_created");
     await waitFor(() => runCount === 3 && !controller.getStats().running);
+  });
+
+  it("prioritizes scheduled cleanup over repeated incoming saves and resumes immediate work after cleanup completes", async () => {
+    let runIndex = 0;
+    let releaseFirstImmediate!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirstImmediate = r;
+    });
+    const observedOrder: string[] = [];
+
+    const runWorkerFn = vi.fn(
+      async ({
+        mode,
+        onEventLine,
+      }: {
+        mode: "batch" | "cleanup";
+        onEventLine?: (line: string) => void;
+      }): Promise<WorkerDispatchOutcome> => {
+        runIndex += 1;
+        observedOrder.push(mode);
+        if (runIndex === 1) {
+          await firstGate;
+          // Signal drainIncomplete so an unprioritized coordinator would immediately chain another batch!
+          onEventLine?.(batchSummaryLine({ drainIncomplete: true }));
+        } else if (mode === "cleanup") {
+          onEventLine?.(cleanupSummaryLine(4));
+        } else {
+          onEventLine?.(batchSummaryLine({ drainIncomplete: false }));
+        }
+        return { exitCode: 0, durationMs: 20, timedOut: false };
+      },
+    );
+
+    const app = Fastify({ logger: false });
+    apps.push(app);
+    const controller = registerWorkerDispatchRoutes(app, {
+      config: loadApiConfig({
+        NODE_ENV: "test",
+        WORKER_DISPATCH_ENABLED: "true",
+        WORKER_DISPATCH_SECRET: DISPATCH_SECRET,
+        WORKER_DISPATCH_MIN_INTERVAL_MS: "60000",
+        WORKER_IMMEDIATE_COALESCE_MS: "10",
+        WORKER_IMMEDIATE_MIN_INTERVAL_MS: "0",
+      }),
+      metrics: createApiMetricsCollector(),
+      runWorkerFn,
+      scheduledPriorityHoldMs: 5_000,
+    });
+
+    // Start immediate batch #1.
+    controller.requestImmediateWakeup("resource_created");
+    await waitFor(() => runIndex === 1 && controller.getStats().running);
+
+    // Unauthenticated call must NEVER reserve priority.
+    const unauth = await app.inject({
+      method: "POST",
+      url: "/internal/worker/dispatch",
+      payload: { mode: "cleanup" },
+    });
+    expect(unauth.statusCode).toBe(401);
+    expect(controller.getStats().bySource.scheduled.priorityReservations).toBe(0);
+
+    // Scheduled cleanup arrives mid-batch -> gets 409 WITH priorityReserved: true & Retry-After.
+    const overlap = await app.inject({
+      method: "POST",
+      url: "/internal/worker/dispatch",
+      headers: { authorization: `Bearer ${DISPATCH_SECRET}` },
+      payload: { mode: "cleanup" },
+    });
+    expect(overlap.statusCode).toBe(409);
+    expect(overlap.headers["retry-after"]).toBe("5");
+    expect(overlap.json()).toMatchObject({
+      status: "already_running",
+      mode: "cleanup",
+      priorityReserved: true,
+      retryAfterSeconds: 5,
+    });
+
+    // Repeated incoming user saves arrive while cleanup is waiting.
+    expect(controller.requestImmediateWakeup("resource_created")).toEqual({
+      accepted: true,
+      status: "queued_behind_active",
+    });
+    expect(controller.requestImmediateWakeup("extraction_requested")).toEqual({
+      accepted: true,
+      status: "queued_behind_active",
+    });
+
+    // Release active immediate batch: slot MUST stay yielded to scheduled cleanup!
+    releaseFirstImmediate();
+    await waitFor(() => !controller.getStats().running);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(observedOrder).toEqual(["batch"]);
+    expect(controller.getStats().bySource.scheduled.pendingPriorityMode).toBe("cleanup");
+    expect(controller.getStats().bySource.immediate.pendingWakeup).toBe(true);
+    expect(controller.getStats().bySource.immediate.lastDeferredReason).toBe("scheduled_priority");
+
+    // Additional save arriving during reserved window still yields cleanly.
+    controller.requestImmediateWakeup("enrichment_requested");
+    await new Promise((r) => setTimeout(r, 40));
+    expect(observedOrder).toEqual(["batch"]);
+
+    // Scheduled cleanup retry acquires the slot immediately and succeeds!
+    const cleanupRes = await app.inject({
+      method: "POST",
+      url: "/internal/worker/dispatch",
+      headers: { authorization: `Bearer ${DISPATCH_SECRET}` },
+      payload: { mode: "cleanup" },
+    });
+    expect(cleanupRes.statusCode).toBe(200);
+    expect(cleanupRes.json().status).toBe("completed");
+    expect(observedOrder.slice(0, 2)).toEqual(["batch", "cleanup"]);
+
+    // Pending immediate wake-up resumes automatically after scheduled cleanup completes!
+    await waitFor(() => observedOrder.length === 3 && !controller.getStats().running);
+    expect(observedOrder).toEqual(["batch", "cleanup", "batch"]);
+    const finalStats = controller.getStats();
+    expect(finalStats.bySource.scheduled.priorityReservations).toBe(1);
+    expect(finalStats.bySource.scheduled.priorityReservationsFulfilled).toBe(1);
+    expect(finalStats.bySource.scheduled.pendingPriorityMode).toBeNull();
+    expect(finalStats.bySource.immediate.pendingWakeup).toBe(false);
+  });
+
+  it("expires abandoned scheduled priority reservations safely and resumes deferred immediate work", async () => {
+    let runCount = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    const runWorkerFn = vi.fn(
+      async ({
+        onEventLine,
+      }: {
+        onEventLine?: (line: string) => void;
+      }): Promise<WorkerDispatchOutcome> => {
+        runCount += 1;
+        if (runCount === 1) await firstGate;
+        onEventLine?.(batchSummaryLine());
+        return { exitCode: 0, durationMs: 15, timedOut: false };
+      },
+    );
+
+    const app = Fastify({ logger: false });
+    apps.push(app);
+    const controller = registerWorkerDispatchRoutes(app, {
+      config: loadApiConfig({
+        NODE_ENV: "test",
+        WORKER_DISPATCH_ENABLED: "true",
+        WORKER_DISPATCH_SECRET: DISPATCH_SECRET,
+        WORKER_IMMEDIATE_COALESCE_MS: "10",
+        WORKER_IMMEDIATE_MIN_INTERVAL_MS: "0",
+      }),
+      metrics: createApiMetricsCollector(),
+      runWorkerFn,
+      scheduledPriorityHoldMs: 120,
+    });
+
+    controller.requestImmediateWakeup("resource_created");
+    await waitFor(() => runCount === 1 && controller.getStats().running);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/internal/worker/dispatch",
+          headers: { authorization: `Bearer ${DISPATCH_SECRET}` },
+          payload: { mode: "cleanup" },
+        })
+      ).statusCode,
+    ).toBe(409);
+    controller.requestImmediateWakeup("resource_created");
+    releaseFirst();
+
+    // Old scheduler never retries: after 120ms reservation expires and immediate work resumes.
+    await waitFor(() => runCount === 2 && !controller.getStats().running, 1_500);
+    const stats = controller.getStats();
+    expect(stats.bySource.scheduled.priorityReservationsExpired).toBe(1);
+    expect(stats.bySource.scheduled.pendingPriorityMode).toBeNull();
   });
 
   it("aborts active immediate worker and clears queued follow-up on graceful shutdown", async () => {
@@ -376,7 +555,12 @@ describe("Production reliability — immediate worker coordination & container m
 
   it("does not loop on failed immediate runs and applies failure cooldown", async () => {
     let clock = 100_000;
+    let releaseFail!: () => void;
+    const failGate = new Promise<void>((r) => {
+      releaseFail = r;
+    });
     const runWorkerFn = vi.fn(async (): Promise<WorkerDispatchOutcome> => {
+      await failGate;
       return { exitCode: 1, durationMs: 50, timedOut: false };
     });
 
@@ -394,10 +578,19 @@ describe("Production reliability — immediate worker coordination & container m
       metrics: createApiMetricsCollector(),
       runWorkerFn,
       nowMs: () => clock,
+      scheduledPriorityHoldMs: 120,
     });
 
     controller.requestImmediateWakeup("resource_created");
-    await waitFor(() => runWorkerFn.mock.calls.length === 1 && !controller.getStats().running);
+    await waitFor(() => runWorkerFn.mock.calls.length === 1 && controller.getStats().running);
+    // Queue a wake-up mid-run before the worker exits non-zero.
+    controller.requestImmediateWakeup("extraction_requested");
+    releaseFail();
+    await waitFor(() => !controller.getStats().running);
+
+    // Mid-run wake-up is explicitly recorded as deferred to failure cooldown / scheduled recovery.
+    expect(controller.getStats().bySource.immediate.wakeupsDeferredToSchedule).toBe(1);
+    expect(controller.getStats().bySource.immediate.lastDeferredReason).toBe("failure_cooldown");
 
     // Another wake-up inside the 30s failure cooldown MUST be deferred (not immediately looped).
     controller.requestImmediateWakeup("resource_created");
@@ -450,6 +643,7 @@ describe("Production reliability — immediate worker coordination & container m
       metrics: createApiMetricsCollector(),
       runWorkerFn,
       nowMs: () => clock,
+      scheduledPriorityHoldMs: 120,
     });
 
     // Immediate batch completes right before scheduled cleanup arrives.
@@ -468,7 +662,7 @@ describe("Production reliability — immediate worker coordination & container m
     });
     await waitFor(() => controller.getStats().running);
 
-    // While cleanup runs, overlapping scheduled call gets 409 and immediate wake-up queues cleanly!
+    // While cleanup runs, overlapping scheduled call gets 409 (reserving priority) and immediate wake-up queues cleanly!
     const overlapRes = await app.inject({
       method: "POST",
       url: "/internal/worker/dispatch",
@@ -476,6 +670,7 @@ describe("Production reliability — immediate worker coordination & container m
       payload: { mode: "batch" },
     });
     expect(overlapRes.statusCode).toBe(409);
+    expect(overlapRes.json().priorityReserved).toBe(true);
     expect(controller.requestImmediateWakeup("resource_created")).toEqual({
       accepted: true,
       status: "queued_behind_active",
@@ -485,11 +680,6 @@ describe("Production reliability — immediate worker coordination & container m
     const cleanupRes = await cleanupPromise;
     expect(cleanupRes.statusCode).toBe(200);
     expect(cleanupRes.json().status).toBe("completed");
-
-    // Queued immediate wake-up executes once cleanup releases the slot.
-    await waitFor(
-      () => controller.getStats().bySource.immediate.runs === 2 && !controller.getStats().running,
-    );
 
     // Back-to-back scheduled call inside 60s STILL returns 429 with Retry-After!
     clock += 5_000;
@@ -501,6 +691,12 @@ describe("Production reliability — immediate worker coordination & container m
     });
     expect(cooldownRes.statusCode).toBe(429);
     expect(Number(cooldownRes.headers["retry-after"])).toBeGreaterThan(0);
+
+    // Queued immediate wake-up executes once the unfulfilled reservation expires cleanly.
+    await waitFor(
+      () => controller.getStats().bySource.immediate.runs === 2 && !controller.getStats().running,
+      1_500,
+    );
 
     // Ops metrics enforce independent OPS_METRICS_SECRET and expose accurate aggregate counters.
     expect(

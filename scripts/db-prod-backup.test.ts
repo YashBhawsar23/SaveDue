@@ -464,6 +464,12 @@ describe("FIX-03 — db-prod-backup connection, privilege, env-isolation & clean
       }),
     ).toBe("certificate_invalid");
     expect(
+      classifyPgToolError({
+        stderr:
+          'pg_dump: error: connection to server at "127.0.0.1", port 55433 failed: server certificate for "wrong-host.invalid" does not match host name "127.0.0.1"',
+      }),
+    ).toBe("certificate_invalid");
+    expect(
       classifyPgToolError({ stderr: 'FATAL: password authentication failed for user "secret_u"' }),
     ).toBe("authentication_failed");
     expect(classifyPgToolError({ code: "ENOENT" })).toBe("missing_executable");
