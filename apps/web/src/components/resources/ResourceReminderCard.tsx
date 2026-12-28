@@ -291,7 +291,7 @@ export function ResourceReminderCard({
   return (
     <section
       aria-labelledby="resource-reminder-heading"
-      className="space-y-3 rounded-lg border border-border bg-surface-subtle/40 p-4"
+      className="space-y-3 rounded-xl border border-ink/20 bg-surface-subtle/50 p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -302,15 +302,17 @@ export function ResourceReminderCard({
             Revisit reminder
           </h2>
           {activeReminder ? (
-            <Badge tone={activeReminder.isOverdue ? "danger" : "accent"}>
-              <IconClock className="mr-1 h-3 w-3" />
+            <Badge
+              tone={activeReminder.isOverdue ? "danger" : "accent"}
+              icon={<IconClock className="h-3 w-3" />}
+            >
               {activeReminder.isOverdue ? "Overdue" : "Scheduled"}
             </Badge>
           ) : (
             <Badge tone="neutral">None scheduled</Badge>
           )}
           {activeReminder?.source === "ai_deadline" ? (
-            <Badge tone="warning">From confirmed deadline</Badge>
+            <Badge tone="ai">From confirmed deadline</Badge>
           ) : null}
         </div>
 

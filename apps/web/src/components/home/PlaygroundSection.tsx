@@ -206,7 +206,7 @@ export function PlaygroundSection() {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search titles, domains, tags, or notes..."
-                  className="min-h-[44px] w-full rounded-xl border-2 border-[#211915]/25 bg-white py-2 pr-3 pl-10 text-sm text-[#211915] placeholder:text-[#524640]/80 focus:border-[#2441d5]"
+                  className="min-h-[44px] w-full rounded-xl border-2 border-[var(--color-border-control)] bg-white py-2 pr-3 pl-10 text-sm text-[#211915] placeholder:text-[#524640]/80 hover:border-[var(--color-border-control-hover)] focus:border-[#2441d5]"
                 />
               </div>
 
@@ -228,7 +228,7 @@ export function PlaygroundSection() {
                     if (urlError) setUrlError(null);
                   }}
                   placeholder="Try pasting https://example.com/resource"
-                  className="min-h-[44px] flex-1 rounded-xl border-2 border-[#211915]/25 bg-white px-3.5 py-2 text-sm text-[#211915] placeholder:text-[#524640]/80 focus:border-[#2441d5]"
+                  className="min-h-[44px] flex-1 rounded-xl border-2 border-[var(--color-border-control)] bg-white px-3.5 py-2 text-sm text-[#211915] placeholder:text-[#524640]/80 hover:border-[var(--color-border-control-hover)] focus:border-[#2441d5]"
                 />
                 <button
                   type="submit"
@@ -425,7 +425,7 @@ export function PlaygroundSection() {
                       value={selectedItem.note}
                       onChange={(e) => handleNoteChange(selectedItem.id, e.target.value)}
                       placeholder="Write a quick note about why you saved this link..."
-                      className="w-full rounded-xl border-2 border-[#211915]/25 bg-white p-3 text-sm text-[#211915] placeholder:text-[#524640]/80 focus:border-[#2441d5]"
+                      className="w-full rounded-xl border-2 border-[var(--color-border-control)] bg-white p-3 text-sm text-[#211915] placeholder:text-[#524640]/80 hover:border-[var(--color-border-control-hover)] focus:border-[#2441d5]"
                     />
                   </div>
 
@@ -443,13 +443,13 @@ export function PlaygroundSection() {
                         type="date"
                         value={selectedItem.revisitDate ?? ""}
                         onChange={(e) => handleDateChange(selectedItem.id, e.target.value)}
-                        className="min-h-[42px] flex-1 rounded-xl border-2 border-[#211915]/25 bg-white px-3 py-1.5 text-sm text-[#211915] focus:border-[#2441d5]"
+                        className="min-h-[42px] flex-1 rounded-xl border-2 border-[var(--color-border-control)] bg-white px-3 py-1.5 text-sm text-[#211915] hover:border-[var(--color-border-control-hover)] focus:border-[#2441d5]"
                       />
                       {selectedItem.revisitDate ? (
                         <button
                           type="button"
                           onClick={() => handleDateChange(selectedItem.id, "")}
-                          className="min-h-[42px] cursor-pointer rounded-xl border-2 border-[#211915]/25 bg-white px-3 text-xs font-bold text-[#211915] hover:bg-[#ebeff5]"
+                          className="min-h-[42px] cursor-pointer rounded-xl border-2 border-[var(--color-border-control)] bg-white px-3 text-xs font-bold text-[#211915] hover:border-[var(--color-ink)] hover:bg-[#ebeff5]"
                         >
                           Clear
                         </button>

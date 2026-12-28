@@ -3,9 +3,9 @@ import { ToastContext, type ToastItem, type ToastTone } from "./toast-hooks.js";
 import { IconCheck, IconClose, IconAlertCircle } from "./Icons.js";
 
 const TONE_CLASSES: Record<ToastTone, string> = {
-  success: "border-success-border bg-surface text-ink",
-  info: "border-border-strong bg-surface text-ink",
-  error: "border-danger-border bg-danger-subtle text-danger",
+  success: "border-ink bg-success-subtle text-success",
+  info: "border-ink bg-surface text-ink",
+  error: "border-ink bg-danger-subtle text-danger",
 };
 
 const MAX_VISIBLE_TOASTS = 3;
@@ -87,11 +87,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div
             key={item.id}
             role="status"
-            className={`pointer-events-auto flex w-full max-w-[calc(100vw-2rem)] items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-sm shadow-md sm:w-auto sm:max-w-sm ${TONE_CLASSES[item.tone]}`}
+            className={`pointer-events-auto flex w-full max-w-[calc(100vw-2rem)] items-start gap-2.5 rounded-xl border-2 px-3.5 py-2.5 text-sm font-medium shadow-[3px_3px_0_0_var(--color-ink)] sm:w-auto sm:max-w-sm ${TONE_CLASSES[item.tone]}`}
           >
-            <span
-              className={`mt-0.5 shrink-0 ${item.tone === "success" ? "text-success-border" : ""}`}
-            >
+            <span className="mt-0.5 shrink-0">
               {item.tone === "success" ? <IconCheck /> : <IconAlertCircle />}
             </span>
             <p className="min-w-0 flex-1 break-words leading-snug">{item.message}</p>

@@ -435,7 +435,9 @@ export function LibraryPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold tracking-tight text-ink sm:text-3xl">Library</h1>
+          <h1 className="font-display text-2xl font-bold tracking-tight text-ink sm:text-3xl">
+            Library
+          </h1>
           <p className="mt-1 text-sm text-ink-secondary" aria-live="polite">
             {resourcesQuery.isLoading
               ? "Loading your saved links..."
@@ -500,7 +502,7 @@ export function LibraryPage() {
       {activeSelectedIds.length > 0 ? (
         <section
           aria-label="Bulk actions"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-success-border bg-accent-subtle px-4 py-3"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-ink bg-accent-subtle px-4 py-3 shadow-[3px_3px_0_0_var(--color-ink)]"
         >
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="text-sm font-semibold text-ink">
@@ -646,12 +648,12 @@ export function LibraryPage() {
             return (
               <li
                 key={resource.id}
-                className={`rounded-xl border transition-none ${
+                className={`rounded-2xl transition-none ${
                   selected
-                    ? "border-accent bg-surface-selected"
+                    ? "border-2 border-ink bg-surface-selected shadow-[3px_3px_0_0_var(--color-ink)]"
                     : archived
-                      ? "border-border bg-surface/80"
-                      : "border-border bg-surface hover:border-border-strong"
+                      ? "border border-border bg-surface/80"
+                      : "border border-ink/20 bg-surface shadow-[2px_2px_0_0_rgba(33,25,21,0.06)] hover:border-ink/50"
                 }`}
               >
                 <article className="flex items-start gap-3 p-4 sm:p-5">

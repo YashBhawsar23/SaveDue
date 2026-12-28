@@ -1,4 +1,5 @@
 import type { SVGProps } from "react";
+import { BrandMark } from "../ui/Icons.js";
 import type { HomeCategoryId } from "./home-data.js";
 
 type IconProps = SVGProps<SVGSVGElement>;
@@ -18,25 +19,8 @@ function base(props: IconProps, size = 18): IconProps {
   };
 }
 
-/**
- * Original SaveDue homepage brand mark matching the Playful Functionalism palette
- * (yellow bookmark ribbon with bold charcoal outline). Does not alter the existing
- * authenticated workspace `BrandMark`.
- */
-export function HomeBrandMark({ className = "h-7 w-7" }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 32 32" fill="none" aria-hidden="true" className={className}>
-      <path
-        d="M8.5 4.5h15A2.5 2.5 0 0 1 26 7v20.5a.8.8 0 0 1-1.26.65L16 21.9l-8.74 6.25A.8.8 0 0 1 6 27.5V7a2.5 2.5 0 0 1 2.5-2.5Z"
-        fill="#FFD641"
-        stroke="#211915"
-        strokeWidth="2.4"
-        strokeLinejoin="round"
-      />
-      <path d="M11.5 11.2h9" stroke="#211915" strokeWidth="2.2" strokeLinecap="round" />
-    </svg>
-  );
-}
+/** Re-exports the canonical SaveDue yellow bookmark mark for homepage components. */
+export const HomeBrandMark = BrandMark;
 
 /** Hand-drawn sunshine-yellow underline flourish for the hero headline. */
 export function HeroUnderline({ className = "" }: { className?: string }) {

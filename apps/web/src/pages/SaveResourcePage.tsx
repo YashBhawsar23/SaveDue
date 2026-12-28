@@ -274,7 +274,7 @@ export function SaveResourcePage() {
           <IconChevronLeft />
           <span>Back to Library</span>
         </Link>
-        <h1 className="mt-3 text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+        <h1 className="mt-3 font-display text-2xl font-bold tracking-tight text-ink sm:text-3xl">
           Save a link
         </h1>
         <p className="mt-1 text-sm text-ink-secondary">
@@ -305,7 +305,7 @@ export function SaveResourcePage() {
       <form
         onSubmit={(e) => void handleSubmit(e)}
         noValidate
-        className="space-y-5 rounded-xl border border-border bg-surface p-5 sm:p-6"
+        className="space-y-5 rounded-2xl border-2 border-ink bg-surface p-5 shadow-[4px_4px_0_0_var(--color-ink)] sm:p-6"
       >
         {error ? (
           <Alert tone={duplicateId ? "warning" : "error"}>

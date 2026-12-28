@@ -1,53 +1,48 @@
 /*
- * SaveDue Stage 13.1 — Official Homepage Scoped Design Tokens & Motion
- * Strictly scoped to `.sd-home` so authentication and authenticated workspace
- * pages remain visually unchanged. Zero remote font or asset requests (strict CSP).
+ * SaveDue Official Homepage & Auth Scoped Layout Helpers
+ * Aliases canonical global tokens from `src/index.css` so public, auth,
+ * portal-rendered dialogs/toasts, and workspace pages share one source of truth.
  */
 
 .sd-home {
-  --sd-hero-bg: #ebeff5;
-  --sd-primary: #2441d5;
-  --sd-primary-hover: #1c34ae;
-  --sd-accent: #ffd641;
-  --sd-accent-soft: #fff2be;
-  --sd-canvas: #fdf5e9;
-  --sd-charcoal: #211915;
+  --sd-hero-bg: var(--color-hero-bg);
+  --sd-primary: var(--color-accent);
+  --sd-primary-hover: var(--color-accent-hover);
+  --sd-accent: var(--color-brand-yellow);
+  --sd-accent-soft: var(--color-brand-yellow-soft);
+  --sd-canvas: var(--color-bg);
+  --sd-charcoal: var(--color-ink);
   --sd-charcoal-soft: #3a2e28;
   --sd-muted: #524640;
-  --sd-white: #ffffff;
-  --sd-border: #211915;
+  --sd-white: var(--color-surface);
+  --sd-border: var(--color-ink);
   --sd-border-subtle: #d6d9e2;
 
   /* Supporting category colours */
-  --sd-cat-opportunities-bg: #e7ecff;
-  --sd-cat-opportunities-bar: #2441d5;
-  --sd-cat-opportunities-ink: #1a2f9e;
+  --sd-cat-opportunities-bg: var(--color-accent-subtle);
+  --sd-cat-opportunities-bar: var(--color-accent);
+  --sd-cat-opportunities-ink: var(--color-info);
 
-  --sd-cat-reading-bg: #efe8fb;
+  --sd-cat-reading-bg: var(--color-ai-subtle);
   --sd-cat-reading-bar: #6d47b8;
-  --sd-cat-reading-ink: #4b2b8a;
+  --sd-cat-reading-ink: var(--color-ai);
 
-  --sd-cat-tools-bg: #fdece1;
-  --sd-cat-tools-bar: #c24b1c;
-  --sd-cat-tools-ink: #8a320e;
+  --sd-cat-tools-bg: var(--color-warning-subtle);
+  --sd-cat-tools-bar: var(--color-warning-border);
+  --sd-cat-tools-ink: var(--color-star);
 
-  --sd-cat-personal-bg: #e2f3ea;
-  --sd-cat-personal-bar: #15803d;
-  --sd-cat-personal-ink: #14532d;
+  --sd-cat-personal-bg: var(--color-success-subtle);
+  --sd-cat-personal-bar: var(--color-success-border);
+  --sd-cat-personal-ink: var(--color-success);
 
-  /* Typography — local system geometric/sans/mono fallbacks (CSP font-src 'self') */
-  --sd-font-display:
-    "Bricolage Grotesque", "Segoe UI Variable Display", "Inter", system-ui, -apple-system,
-    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --sd-font-body:
-    "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --sd-font-mono:
-    "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
-    monospace;
+  /* Typography aliased to canonical global tokens */
+  --sd-font-display: var(--font-display);
+  --sd-font-body: var(--font-sans);
+  --sd-font-mono: var(--font-mono);
 
   /* Shadows & radii */
   --sd-shadow-card: 0 10px 26px -10px rgba(33, 25, 21, 0.16), 0 2px 6px rgba(33, 25, 21, 0.06);
-  --sd-shadow-brutal: 4px 4px 0 0 #211915;
+  --sd-shadow-brutal: var(--shadow-brutal);
   --sd-shadow-brutal-sm: 3px 3px 0 0 #211915;
   --sd-shadow-brutal-primary: 4px 4px 0 0 #172a8f;
   --sd-radius-card: 14px;
@@ -63,41 +58,6 @@
 .sd-home.sd-home-portal {
   background-color: transparent;
   min-height: 0;
-}
-
-/* Align shared Tailwind design tokens inside `.sd-home` so auth forms, inputs,
- * alerts, and buttons share the exact SaveDue homepage visual identity. */
-.sd-home {
-  --color-bg: #fdf5e9;
-  --color-surface: #ffffff;
-  --color-surface-subtle: #f5ecdc;
-  --color-surface-hover: #efe2cb;
-  --color-surface-selected: #e7ecff;
-
-  --color-ink: #211915;
-  --color-ink-secondary: #4a3f39;
-  --color-ink-muted: #5e5049;
-
-  --color-border: #d9cfc0;
-  --color-border-strong: #211915;
-
-  --color-accent: #2441d5;
-  --color-accent-hover: #1c34ae;
-  --color-accent-subtle: #e7ecff;
-  --color-accent-ink: #ffffff;
-
-  --color-danger: #a61b1b;
-  --color-danger-hover: #831515;
-  --color-danger-subtle: #fef2f2;
-  --color-danger-border: #d88d8d;
-
-  --color-warning: #7a2e0b;
-  --color-warning-subtle: #fff2be;
-  --color-warning-border: #c99712;
-
-  --color-success: #14532d;
-  --color-success-subtle: #e2f3ea;
-  --color-success-border: #15803d;
 }
 
 .sd-auth-backdrop {
@@ -120,11 +80,31 @@
 .sd-home input[type="password"] {
   border-radius: 12px;
   border-width: 1.5px;
-  border-color: rgba(33, 25, 21, 0.35);
+  border-color: var(--color-border-control);
   padding-top: 0.6rem;
   padding-bottom: 0.6rem;
   color: var(--sd-charcoal);
   background-color: #ffffff;
+}
+
+.sd-home input[type="text"]:hover:not(:disabled):not(:focus),
+.sd-home input[type="email"]:hover:not(:disabled):not(:focus),
+.sd-home input[type="password"]:hover:not(:disabled):not(:focus) {
+  border-color: var(--color-border-control-hover);
+}
+
+.sd-home input[type="text"][aria-invalid="true"],
+.sd-home input[type="email"][aria-invalid="true"],
+.sd-home input[type="password"][aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+
+.sd-home input[type="text"]:disabled,
+.sd-home input[type="email"]:disabled,
+.sd-home input[type="password"]:disabled {
+  border-color: var(--color-border);
+  background-color: var(--color-surface-subtle);
+  color: var(--color-ink-muted);
 }
 
 .sd-home input[type="text"]:focus,
@@ -133,6 +113,13 @@
   border-color: var(--sd-primary);
   outline: 2px solid var(--sd-primary);
   outline-offset: 0;
+}
+
+.sd-home input[type="text"][aria-invalid="true"]:focus,
+.sd-home input[type="email"][aria-invalid="true"]:focus,
+.sd-home input[type="password"][aria-invalid="true"]:focus {
+  border-color: var(--color-danger);
+  outline-color: var(--color-danger);
 }
 
 .sd-auth-submit {

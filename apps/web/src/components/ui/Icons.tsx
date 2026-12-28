@@ -17,17 +17,21 @@ function base(props: IconProps, size = 18): IconProps {
   };
 }
 
+/**
+ * Canonical SaveDue brand mark (sunshine-yellow bookmark ribbon with crisp charcoal outline),
+ * shared across public, authentication, workspace, mobile, and owner surfaces.
+ */
 export function BrandMark({ className = "h-7 w-7" }: { className?: string }) {
   return (
     <svg viewBox="0 0 32 32" fill="none" aria-hidden="true" className={className}>
-      <rect width="32" height="32" rx="8" fill="#0f5c4e" />
       <path
-        d="M10.5 8.5h11a1.5 1.5 0 0 1 1.5 1.5v13.5l-7-4.2-7 4.2V10a1.5 1.5 0 0 1 1.5-1.5Z"
-        stroke="#ffffff"
-        strokeWidth="2"
+        d="M8.5 4.5h15A2.5 2.5 0 0 1 26 7v20.5a.8.8 0 0 1-1.26.65L16 21.9l-8.74 6.25A.8.8 0 0 1 6 27.5V7a2.5 2.5 0 0 1 2.5-2.5Z"
+        fill="#FFD641"
+        stroke="#211915"
+        strokeWidth="2.4"
         strokeLinejoin="round"
       />
-      <path d="M13 13.75h6" stroke="#b7ddd4" strokeWidth="2" strokeLinecap="round" />
+      <path d="M11.5 11.2h9" stroke="#211915" strokeWidth="2.2" strokeLinecap="round" />
     </svg>
   );
 }

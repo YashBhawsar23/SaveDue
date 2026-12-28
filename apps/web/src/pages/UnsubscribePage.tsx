@@ -189,9 +189,12 @@ export function UnsubscribePage() {
   return (
     <section
       aria-labelledby="unsubscribe-heading"
-      className="mx-auto max-w-lg space-y-5 rounded-xl border border-border bg-surface p-6"
+      className="mx-auto max-w-lg space-y-5 rounded-2xl border-2 border-ink bg-surface p-6 shadow-[4px_4px_0_0_var(--color-ink)]"
     >
-      <h1 id="unsubscribe-heading" className="text-2xl font-semibold tracking-tight text-ink">
+      <h1
+        id="unsubscribe-heading"
+        className="font-display text-2xl font-bold tracking-tight text-ink"
+      >
         Reminder email preferences
       </h1>
 

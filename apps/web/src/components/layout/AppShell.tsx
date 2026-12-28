@@ -28,10 +28,10 @@ import {
 } from "../ui/Icons.js";
 
 function navItemClass(active: boolean): string {
-  return `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+  return `flex items-center gap-2.5 rounded-xl px-3 py-1.5 text-sm font-medium transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
     active
-      ? "bg-accent text-accent-ink"
-      : "text-ink-secondary hover:bg-surface-subtle hover:text-ink"
+      ? "border border-ink bg-accent text-accent-ink shadow-[2px_2px_0_0_var(--color-ink)]"
+      : "border border-transparent text-ink-secondary hover:bg-surface-subtle hover:text-ink"
   }`;
 }
 
@@ -177,7 +177,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   };
 
   const renderNavContent = (onNavigate?: () => void) => (
-    <div className="flex min-h-0 flex-1 flex-col gap-5">
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
       <div className="shrink-0 px-1">
         <Link
           to="/app/resources/new"
@@ -189,7 +189,10 @@ export function AppShell({ children }: { children: ReactNode }) {
         </Link>
       </div>
 
-      <nav aria-label="Primary" className="min-h-0 flex-1 space-y-5 overflow-y-auto px-1">
+      <nav
+        aria-label="Primary"
+        className="sd-nav-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-1"
+      >
         <div className="space-y-1">
           <p className="px-3 pb-1 text-xs font-semibold tracking-wider text-ink-muted uppercase">
             Workspace
@@ -231,10 +234,8 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span className="flex-1">Notifications</span>
             {unreadCount > 0 ? (
               <span
-                className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${
-                  isNotificationsActive
-                    ? "bg-accent-ink/20 text-accent-ink"
-                    : "bg-accent-subtle text-accent"
+                className={`rounded-full px-2 py-0.5 text-xs font-bold tabular-nums ${
+                  isNotificationsActive ? "bg-surface text-ink" : "bg-brand-yellow text-ink"
                 }`}
               >
                 {unreadCount > 99 ? "99+" : unreadCount}
@@ -328,11 +329,11 @@ export function AppShell({ children }: { children: ReactNode }) {
       </nav>
 
       {account ? (
-        <div className="shrink-0 border-t border-border px-2 pt-4">
-          <div className="mb-3 flex min-w-0 items-center gap-2.5 px-1">
+        <div className="shrink-0 border-t border-border px-2 pt-3">
+          <div className="mb-2 flex min-w-0 items-center gap-2.5 px-1">
             <div
               aria-hidden="true"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-subtle text-xs font-semibold text-accent"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-ink/25 bg-brand-yellow-soft text-xs font-bold text-ink"
             >
               {account.user.name.trim().charAt(0).toUpperCase() || "U"}
             </div>
@@ -378,11 +379,11 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Desktop fixed left sidebar */}
       <aside
         inert={drawerOpen || undefined}
-        className="hidden w-60 shrink-0 border-r border-border bg-surface lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:px-3 lg:py-5"
+        className="hidden w-60 shrink-0 border-r-2 border-ink/15 bg-surface lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:px-3 lg:py-4"
       >
         <Link
           to="/app"
-          className="mb-6 flex items-center gap-2.5 rounded-lg px-2 py-1 text-base font-semibold tracking-tight text-ink transition-none"
+          className="mb-4 flex items-center gap-2.5 rounded-lg px-2 py-1 font-display text-lg font-bold tracking-tight text-ink transition-none"
         >
           <BrandMark className="h-7 w-7 shrink-0" />
           <span>{APP_DISPLAY_NAME}</span>
@@ -394,7 +395,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         {/* Mobile/tablet compact header */}
         <header
           inert={drawerOpen || undefined}
-          className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-border bg-surface px-4 py-3 lg:hidden"
+          className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b-2 border-ink/15 bg-surface px-4 py-3 lg:hidden"
         >
           <div className="flex min-w-0 items-center gap-2">
             <Button
@@ -410,7 +411,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </Button>
             <Link
               to="/app"
-              className="flex min-w-0 items-center gap-2 rounded-lg text-base font-semibold tracking-tight text-ink transition-none"
+              className="flex min-w-0 items-center gap-2 rounded-lg font-display text-base font-bold tracking-tight text-ink transition-none"
             >
               <BrandMark className="h-6 w-6 shrink-0" />
               <span className="truncate">{APP_DISPLAY_NAME}</span>
@@ -433,20 +434,20 @@ export function AppShell({ children }: { children: ReactNode }) {
               if (event.target === event.currentTarget) setDrawerOpenForPath(null);
             }}
           >
-            <div className="fixed inset-0 bg-[#141817]/40" aria-hidden="true" />
+            <div className="fixed inset-0 bg-ink/45" aria-hidden="true" />
             <div
               id="mobile-nav-drawer"
               ref={drawerRef}
               role="dialog"
               aria-modal="true"
               aria-label="Navigation menu"
-              className="relative z-10 flex h-[100dvh] w-72 max-w-[85vw] flex-col overflow-hidden border-r border-border bg-surface px-3 py-4 shadow-xl"
+              className="relative z-10 flex h-[100dvh] w-72 max-w-[85vw] flex-col overflow-hidden border-r-2 border-ink bg-surface px-3 py-4 shadow-[6px_0_0_0_rgba(33,25,21,0.14)]"
             >
               <div className="mb-4 flex shrink-0 items-center justify-between px-2">
                 <Link
                   to="/app"
                   onClick={() => setDrawerOpenForPath(null)}
-                  className="flex items-center gap-2 rounded-lg text-base font-semibold tracking-tight text-ink transition-none"
+                  className="flex items-center gap-2 rounded-lg font-display text-base font-bold tracking-tight text-ink transition-none"
                 >
                   <BrandMark className="h-6 w-6 shrink-0" />
                   <span>{APP_DISPLAY_NAME}</span>
@@ -470,7 +471,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           id="main-content"
           tabIndex={-1}
           inert={drawerOpen || undefined}
-          className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 focus:outline-none sm:px-6 sm:py-8 lg:px-8"
+          className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 focus:outline-none sm:px-6 sm:py-8 lg:px-8"
         >
           {authError ? (
             <Alert tone="warning" title="Session verification paused" className="mb-5">

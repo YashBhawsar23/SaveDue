@@ -125,13 +125,13 @@ export function RelatedResourcesPanel({
   return (
     <section
       aria-labelledby="related-resources-heading"
-      className="min-w-0 rounded-xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6"
+      className="min-w-0 rounded-2xl border border-ink/20 bg-surface p-5 shadow-[3px_3px_0_0_rgba(33,25,21,0.08)] sm:p-6"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="related-resources-heading" className="text-base font-semibold text-slate-900">
+        <h2 id="related-resources-heading" className="text-base font-semibold text-ink">
           Related in your library
         </h2>
-        <span className="text-xs text-slate-600">
+        <span className="text-xs text-ink-secondary">
           Matched locally by category, tags, site, and keywords (no external AI)
         </span>
       </div>
@@ -153,23 +153,23 @@ export function RelatedResourcesPanel({
           </Alert>
         </div>
       ) : !relatedQuery.data || relatedQuery.data.items.length === 0 ? (
-        <p className="mt-3 text-sm text-slate-600">
+        <p className="mt-3 text-sm text-ink-secondary">
           No closely related active links found yet. Add tags or a category to improve local
           suggestions.
         </p>
       ) : (
-        <ul className="mt-4 divide-y divide-slate-100">
+        <ul className="mt-4 divide-y divide-border">
           {relatedQuery.data.items.map((item) => (
             <li key={item.id} className="min-w-0 py-3 first:pt-0 last:pb-0">
               <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between">
                 <div className="min-w-0 flex-1">
                   <Link
                     to={`/app/resources/${item.id}`}
-                    className="block text-sm font-medium break-words text-slate-900 [overflow-wrap:anywhere] hover:text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                    className="block text-sm font-medium break-words text-ink [overflow-wrap:anywhere] hover:text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                   >
                     {getResourceDisplayTitle(item)}
                   </Link>
-                  <p className="truncate text-xs text-slate-600">
+                  <p className="truncate text-xs text-ink-secondary">
                     {getHostnameLabel(item.normalisedUrl)}
                   </p>
                 </div>

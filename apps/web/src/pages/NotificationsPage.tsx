@@ -119,7 +119,7 @@ export function NotificationsPage() {
     <div className="mx-auto max-w-3xl space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-ink sm:text-3xl">
             Notifications
           </h1>
           <p className="mt-1 text-sm text-ink-secondary">
@@ -201,14 +201,14 @@ export function NotificationsPage() {
         />
       ) : (
         <div className="space-y-3">
-          <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface">
+          <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-ink/20 bg-surface shadow-[3px_3px_0_0_rgba(33,25,21,0.07)]">
             {items.map((item) => {
               const isUnread = item.readAt === null;
               return (
                 <li
                   key={item.id}
                   className={`flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between ${
-                    isUnread ? "bg-accent-subtle/25" : "bg-surface"
+                    isUnread ? "bg-accent-subtle/40" : "bg-surface"
                   }`}
                 >
                   <div className="min-w-0 space-y-1">

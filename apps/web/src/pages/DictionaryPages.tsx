@@ -268,7 +268,7 @@ function DictionaryManager({ kind, listQuery }: { kind: Dictionary; listQuery: D
   return (
     <div className="mx-auto max-w-2xl space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+        <h1 className="font-display text-2xl font-bold tracking-tight text-ink sm:text-3xl">
           {PluralTitle}
         </h1>
         <p className="mt-1 text-sm text-ink-secondary">
@@ -281,7 +281,7 @@ function DictionaryManager({ kind, listQuery }: { kind: Dictionary; listQuery: D
       <form
         onSubmit={handleCreate}
         noValidate
-        className="space-y-3 rounded-xl border border-border bg-surface p-5"
+        className="space-y-3 rounded-2xl border-2 border-ink bg-surface p-5 shadow-[4px_4px_0_0_var(--color-ink)]"
       >
         {formError ? (
           <Alert tone="error">
@@ -345,7 +345,7 @@ function DictionaryManager({ kind, listQuery }: { kind: Dictionary; listQuery: D
         <div className="space-y-3">
           <ul
             aria-label={PluralTitle}
-            className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface"
+            className="divide-y divide-border overflow-hidden rounded-2xl border border-ink/20 bg-surface shadow-[3px_3px_0_0_rgba(33,25,21,0.07)]"
           >
             {listQuery.items.map((item) => {
               const isEditing = editing?.id === item.id;

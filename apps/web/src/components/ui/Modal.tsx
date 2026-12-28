@@ -153,7 +153,7 @@ export function Modal({
 
   const content = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#141817]/45 p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-3 sm:p-4"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && dismissibleRef.current) {
           onCloseRef.current();
@@ -167,7 +167,7 @@ export function Modal({
         aria-labelledby={titleId}
         aria-describedby={description ? descId : undefined}
         tabIndex={-1}
-        className={`flex max-h-[calc(100dvh-1.5rem)] w-full ${maxWidthClass} flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-lg outline-none sm:max-h-[calc(100dvh-2rem)]`}
+        className={`flex max-h-[calc(100dvh-1.5rem)] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl border-2 border-ink bg-surface shadow-[6px_6px_0_0_var(--color-ink)] outline-none sm:max-h-[calc(100dvh-2rem)]`}
       >
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-border px-5 py-4 sm:px-6">
           <div className="min-w-0">

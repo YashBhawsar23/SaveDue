@@ -394,7 +394,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
         </Alert>
       ) : null}
 
-      <article className="space-y-6 rounded-xl border border-border bg-surface p-5 sm:p-7">
+      <article className="space-y-6 rounded-2xl border border-ink/20 bg-surface p-5 shadow-[4px_4px_0_0_rgba(33,25,21,0.08)] sm:p-7">
         <header className="space-y-3 border-b border-border pb-5">
           <div className="flex flex-wrap items-center gap-2">
             {resource.isFavourite ? <Badge tone="star">Favourite</Badge> : null}
@@ -409,7 +409,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
             ) : null}
           </div>
 
-          <h1 className="break-words text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+          <h1 className="font-display break-words text-2xl font-bold tracking-tight text-ink sm:text-3xl">
             {displayTitle}
           </h1>
 
@@ -557,7 +557,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
             Private note
           </h2>
           {resource.note ? (
-            <div className="rounded-lg border border-border bg-surface-subtle/60 p-4">
+            <div className="rounded-xl border border-brand-yellow bg-brand-yellow-soft/40 p-4">
               <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-ink">
                 {resource.note}
               </p>
@@ -591,7 +591,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
 
         <section
           aria-labelledby="extraction-heading"
-          className="space-y-3 rounded-lg border border-border bg-surface-subtle/40 p-4"
+          className="space-y-3 rounded-xl border border-border bg-surface-subtle/50 p-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
