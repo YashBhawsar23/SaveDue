@@ -12,8 +12,9 @@ import {
 
 const SAMPLE_MSG = {
   to: "alice@example.invalid",
-  subject: "[SaveDue] Reminder: Grant Application",
+  subject: "[SaveDue] You have a reminder due",
   text: "Plain text reminder",
+  html: "<p>HTML reminder</p>",
   occurrenceKey: "reminder:11111111-1111-4111-8111-111111111111:1800000000000:email",
   unsubscribeUrl: "https://savedue.example.invalid/unsubscribe?token=" + "x".repeat(43),
 };
@@ -97,6 +98,8 @@ describe("Stage 12 notification worker config & email adapters", () => {
     const content = JSON.parse(fs.readFileSync(path.join(outDir, files[0]!), "utf8"));
     expect(content.kind).toBe("reminder_due");
     expect(content.occurrenceKey).toBe(SAMPLE_MSG.occurrenceKey);
+    expect(content.html).toBe(SAMPLE_MSG.html);
+    expect(content.text).toBe(SAMPLE_MSG.text);
   });
 
   it("classifies Brevo HTTP, network, timeout, redirect, oversized, and malformed responses conservatively without leaking credentials", async () => {
@@ -110,18 +113,24 @@ describe("Stage 12 notification worker config & email adapters", () => {
         fetchImpl,
       });
 
-    // 1. 201 accepted with sanitised messageId AND verify no unsupported List-Unsubscribe-Post header
+    // 1. 201 accepted with sanitised messageId AND verify htmlContent + textContent + no unsupported List-Unsubscribe-Post header
     let capturedHeaders: Record<string, string> | undefined;
+    let capturedBody: { textContent?: string; htmlContent?: string } | undefined;
     const ok = await mk(
       vi.fn(async (_url, init) => {
         const parsedBody = JSON.parse(String(init?.body ?? "{}")) as {
           headers?: Record<string, string>;
+          textContent?: string;
+          htmlContent?: string;
         };
         capturedHeaders = parsedBody.headers;
+        capturedBody = parsedBody;
         return new Response(JSON.stringify({ messageId: "<msg-123\r\n@brevo>" }), { status: 201 });
       }),
     ).send(SAMPLE_MSG);
     expect(ok).toEqual({ outcome: "accepted", providerReference: "<msg-123@brevo>" });
+    expect(capturedBody?.textContent).toBe(SAMPLE_MSG.text);
+    expect(capturedBody?.htmlContent).toBe(SAMPLE_MSG.html);
     expect(capturedHeaders?.["List-Unsubscribe"]).toBe(`<${SAMPLE_MSG.unsubscribeUrl}>`);
     expect(capturedHeaders?.["List-Unsubscribe-Post"]).toBeUndefined();
 

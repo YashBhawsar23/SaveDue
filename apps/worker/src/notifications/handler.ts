@@ -10,6 +10,7 @@ import {
 import {
   deliverInAppNotification,
   finalizeEmailDelivery,
+  getReminderEmailContext,
   reserveEmailDelivery,
 } from "@saved-resources/database";
 import type { Pool } from "pg";
@@ -211,11 +212,68 @@ export function createEmailNotificationHandler(deps: EmailNotificationHandlerDep
     }
     ctx.assertLeaseHeld();
 
-    // Step 2: Outbound HTTPS send with ZERO database locks held.
-    // Generic privacy-preserving template (never includes user-entered titles or URLs).
+    // Step 2: Fetch current authorized public/saved display fields for composition
+    // under the active lease and processing fence token (zero private notes or raw text).
+    const emailContextRes = await getReminderEmailContext(
+      deps.pool,
+      { jobId: job.id, leaseToken: job.leaseToken, workerId: deps.workerId },
+      { deliveryId: parsed.data.deliveryId, fenceToken: reservation.fenceToken },
+      { deadlineMs: ctx.deadlineMs, nowMs: () => ctx.nowMs(), signal: ctx.signal },
+    );
+
+    if (!emailContextRes.found) {
+      const finalizedUnavailable = await finalizeEmailDelivery(
+        deps.pool,
+        { jobId: job.id, leaseToken: job.leaseToken, workerId: deps.workerId },
+        {
+          deliveryId: parsed.data.deliveryId,
+          fenceToken: reservation.fenceToken,
+          outcome: "suppressed",
+          errorCode: "RESOURCE_CONTEXT_UNAVAILABLE",
+        },
+        { deadlineMs: ctx.deadlineMs, nowMs: () => ctx.nowMs(), signal: ctx.signal },
+      );
+      if (!finalizedUnavailable) {
+        deps.logger.warn("notification.email_context_fence_lost", { jobId: job.id });
+        throw new TransientJobError("FINALIZE_FENCE_LOST");
+      }
+      deps.logger.info("notification.email_suppressed", {
+        jobId: job.id,
+        reasonCode: "RESOURCE_CONTEXT_UNAVAILABLE",
+      });
+      return;
+    }
+
+    // Revalidate cancellation and lease ownership immediately before outbound HTTP I/O.
+    if (ctx.signal.aborted) {
+      await finalizeEmailDelivery(
+        deps.pool,
+        { jobId: job.id, leaseToken: job.leaseToken, workerId: deps.workerId },
+        {
+          deliveryId: parsed.data.deliveryId,
+          fenceToken: reservation.fenceToken,
+          outcome: "retryable_failure",
+          errorCode: "ABORTED_BEFORE_SEND",
+          retryDelayMs: 5_000,
+        },
+        { deadlineMs: ctx.deadlineMs, nowMs: () => ctx.nowMs() },
+      ).catch(() => {});
+      throw new TransientJobError("ABORTED_BEFORE_SEND");
+    }
+    ctx.assertLeaseHeld();
+
+    // Step 3: Outbound HTTPS send with ZERO database locks held.
+    // Single canonical enhanced template (never logs titles, descriptions, URLs, or tokens).
     const baseOrigin = new URL(deps.appPublicOrigin).origin;
     const unsubscribeUrl = `${baseOrigin}/unsubscribe?token=${encodeURIComponent(rawUnsubToken)}`;
     const template = buildReminderEmailTemplate({
+      resourceId: emailContextRes.context.resourceId,
+      userTitle: emailContextRes.context.userTitle,
+      userDescription: emailContextRes.context.userDescription,
+      normalisedUrl: emailContextRes.context.normalisedUrl,
+      sourceHost: emailContextRes.context.sourceHost,
+      extractedTitle: emailContextRes.context.extractedTitle,
+      extractedDescription: emailContextRes.context.extractedDescription,
       dueAtIso: reservation.dueAt.toISOString(),
       scheduledTimezone: reservation.scheduledTimezone,
       appPublicOrigin: baseOrigin,
@@ -227,13 +285,14 @@ export function createEmailNotificationHandler(deps: EmailNotificationHandlerDep
         to: reservation.recipientEmail,
         subject: template.subject,
         text: template.text,
+        html: template.html,
         occurrenceKey: reservation.occurrenceKey,
         unsubscribeUrl,
       },
       ctx.signal,
     );
 
-    // Step 3: Finalise delivery outcome under lease + processing_fence_token.
+    // Step 4: Finalise delivery outcome under lease + processing_fence_token.
     const retryDelayMs =
       sendResult.outcome === "retryable_failure"
         ? (sendResult.retryAfterMs ??

@@ -1,0 +1,24 @@
+Subject: [SaveDue] You have a reminder due
+
+SaveDue
+========================================
+
+It's time to revisit a saved link.
+
+You scheduled a reminder for the following resource:
+
+  Title: PostgreSQL 18 Release Notes
+  Website: www.postgresql.org
+  Scheduled for: 2027-07-01 at 10:00 (UTC-04:00) — America/New_York
+  (Actual delivery may occur shortly after the scheduled time.)
+
+View saved link: https://savedue.example.invalid/app/resources/22222222-3333-4444-8555-666666666666
+
+Sign in to SaveDue to open the original webpage, review your notes, or snooze, reschedule, or complete this reminder.
+
+---
+Manage email preferences: https://savedue.example.invalid/settings
+Unsubscribe (confirmation required): https://savedue.example.invalid/unsubscribe?token=synthetic_preview_token_not_real_0123456789
+
+You're receiving this email because you scheduled a reminder in SaveDue.
+Reminder emails include the saved link's title, website name, and a short description when available. Private notes are never included.

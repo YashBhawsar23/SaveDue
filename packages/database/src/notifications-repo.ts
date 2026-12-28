@@ -752,6 +752,66 @@ export async function reserveEmailDelivery(
   );
 }
 
+export interface ReminderEmailContextRecord {
+  resourceId: string;
+  userTitle: string | null;
+  userDescription: string | null;
+  normalisedUrl: string;
+  sourceHost: string | null;
+  extractedTitle: string | null;
+  extractedDescription: string | null;
+}
+
+/**
+ * Fetches current authorized public/saved display fields for an active, fenced
+ * `reminder.send_email` delivery via narrow SECURITY DEFINER RPC.
+ * Never returns private notes, raw extracted text, or unaccepted AI suggestions.
+ */
+export async function getReminderEmailContext(
+  workerPool: Pool,
+  fence: { jobId: string; leaseToken: string; workerId: string },
+  params: { deliveryId: string; fenceToken: string },
+  options: NotificationDeadlineOptions = {},
+): Promise<{ found: false } | { found: true; context: ReminderEmailContextRecord }> {
+  const { deadlineMs, nowMs } = resolveNotificationDeadline(options, 5_000);
+  return withDeadlineTransaction(
+    workerPool,
+    deadlineMs,
+    async (tx) => {
+      const res = await tx.query<{
+        resource_id: string;
+        user_title: string | null;
+        user_description: string | null;
+        normalised_url: string;
+        source_host: string | null;
+        extracted_title: string | null;
+        extracted_description: string | null;
+      }>(`SELECT * FROM app.get_reminder_email_context($1, $2, $3, $4, $5)`, [
+        fence.jobId,
+        fence.leaseToken,
+        fence.workerId,
+        params.deliveryId,
+        params.fenceToken,
+      ]);
+      const row = res.rows[0];
+      if (!row) return { found: false };
+      return {
+        found: true,
+        context: {
+          resourceId: row.resource_id,
+          userTitle: row.user_title,
+          userDescription: row.user_description,
+          normalisedUrl: row.normalised_url,
+          sourceHost: row.source_host,
+          extractedTitle: row.extracted_title,
+          extractedDescription: row.extracted_description,
+        },
+      };
+    },
+    { nowMs, ...(options.signal ? { signal: options.signal } : {}) },
+  );
+}
+
 export async function finalizeEmailDelivery(
   workerPool: Pool,
   fence: { jobId: string; leaseToken: string; workerId: string },

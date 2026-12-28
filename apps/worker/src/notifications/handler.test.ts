@@ -5,11 +5,13 @@ import type { JobHandlerContext } from "../registry.js";
 import { MemoryReminderEmailAdapter } from "./email-adapter.js";
 
 const mockReserve = vi.fn();
+const mockGetEmailContext = vi.fn();
 const mockFinalize = vi.fn();
 
 vi.mock("@saved-resources/database", () => ({
   deliverInAppNotification: vi.fn(),
   reserveEmailDelivery: (...args: unknown[]) => mockReserve(...args),
+  getReminderEmailContext: (...args: unknown[]) => mockGetEmailContext(...args),
   finalizeEmailDelivery: (...args: unknown[]) => mockFinalize(...args),
 }));
 
@@ -137,10 +139,117 @@ describe("Stage 12-R2 email notification handler guardrails", () => {
       maxAttempts: 2,
       occurrenceKey: "reminder:44444444-4444-4444-8444-444444444444:1800000000000:email",
     });
+    mockGetEmailContext.mockResolvedValueOnce({
+      found: true,
+      context: {
+        resourceId: "22222222-2222-4222-8222-222222222222",
+        userTitle: "Saved Accessibility Guide",
+        userDescription: "Key checklist items for WCAG 2.2 AA.",
+        normalisedUrl: "https://example.org/wcag?secret=CANARY_QUERY",
+        sourceHost: "example.org",
+        extractedTitle: null,
+        extractedDescription: null,
+      },
+    });
     mockFinalize.mockResolvedValueOnce(true);
 
     await expect(handler(SAMPLE_CTX)).rejects.toBeInstanceOf(PermanentJobError);
     expect(spyAdapter.send).toHaveBeenCalledTimes(1);
+    const sentArg = spyAdapter.send.mock.calls[0]?.[0] as {
+      subject: string;
+      text: string;
+      html: string;
+    };
+    expect(sentArg.subject).toBe("[SaveDue] You have a reminder due");
+    expect(sentArg.text).toContain("Saved Accessibility Guide");
+    expect(sentArg.text).not.toContain("CANARY_QUERY");
+    expect(sentArg.html).toContain("Saved Accessibility Guide");
+    expect(sentArg.html).not.toContain("CANARY_QUERY");
     expect(mockFinalize).toHaveBeenCalledTimes(1);
+  });
+
+  it("suppresses without sending when resource context is unavailable and never logs sensitive content", async () => {
+    const adapter = new MemoryReminderEmailAdapter();
+    const logger = {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    };
+    const handler = createEmailNotificationHandler({
+      pool: {} as Pool,
+      workerId: "w-test",
+      logger,
+      adapter,
+      appPublicOrigin: "https://savedue.example.invalid",
+      globalHourlyLimit: 100,
+      globalDailyLimit: 100,
+      perUserDailyLimit: 100,
+    });
+
+    mockReserve.mockResolvedValueOnce({
+      outcome: "reserved",
+      fenceToken: "77777777-7777-4777-8777-777777777777",
+      recipientEmail: "alice@example.invalid",
+      dueAt: new Date("2027-01-01T00:00:00.000Z"),
+      scheduledTimezone: "UTC",
+      attemptCount: 1,
+      maxAttempts: 5,
+      occurrenceKey: "reminder:44444444-4444-4444-8444-444444444444:1800000000000:email",
+    });
+    mockGetEmailContext.mockResolvedValueOnce({ found: false });
+    mockFinalize.mockResolvedValueOnce(true);
+
+    await expect(handler(SAMPLE_CTX)).resolves.toBeUndefined();
+    expect(adapter.messages).toHaveLength(0);
+    expect(mockFinalize).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        outcome: "suppressed",
+        errorCode: "RESOURCE_CONTEXT_UNAVAILABLE",
+      }),
+      expect.anything(),
+    );
+
+    // Ensure logs never emit unsubscribe tokens or saved titles/descriptions.
+    mockReserve.mockResolvedValueOnce({
+      outcome: "reserved",
+      fenceToken: "88888888-8888-4888-8888-888888888888",
+      recipientEmail: "alice@example.invalid",
+      dueAt: new Date("2027-01-01T00:00:00.000Z"),
+      scheduledTimezone: "UTC",
+      attemptCount: 1,
+      maxAttempts: 5,
+      occurrenceKey: "reminder:44444444-4444-4444-8444-444444444444:1800000000000:email",
+    });
+    mockGetEmailContext.mockResolvedValueOnce({
+      found: true,
+      context: {
+        resourceId: "22222222-2222-4222-8222-222222222222",
+        userTitle: "LOG_CANARY_TITLE_XYZ",
+        userDescription: "LOG_CANARY_DESC_XYZ",
+        normalisedUrl: "https://example.org/secret?k=LOG_CANARY_QUERY_XYZ",
+        sourceHost: "example.org",
+        extractedTitle: null,
+        extractedDescription: null,
+      },
+    });
+    mockFinalize.mockResolvedValueOnce(true);
+    logger.info.mockClear();
+
+    await expect(handler(SAMPLE_CTX)).resolves.toBeUndefined();
+    expect(adapter.messages).toHaveLength(1);
+    const allLogs = JSON.stringify([
+      ...logger.debug.mock.calls,
+      ...logger.info.mock.calls,
+      ...logger.warn.mock.calls,
+      ...logger.error.mock.calls,
+    ]);
+    expect(allLogs).not.toContain("LOG_CANARY_TITLE_XYZ");
+    expect(allLogs).not.toContain("LOG_CANARY_DESC_XYZ");
+    expect(allLogs).not.toContain("LOG_CANARY_QUERY_XYZ");
+    const sentToken = new URL(adapter.messages[0]!.unsubscribeUrl).searchParams.get("token")!;
+    expect(allLogs).not.toContain(sentToken);
   });
 });

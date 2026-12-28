@@ -121,6 +121,8 @@ describe("Stage 17 — Worker, extraction & email security hardening", () => {
       to: "user@example.invalid",
       subject: "Reminder\r\nInjected: header",
       text: "Hello",
+      html: "<p>Hello</p>",
+      occurrenceKey: "reminder:00000000-0000-4000-8000-000000000000:1800000000000:email",
       unsubscribeUrl: "https://example.com/unsubscribe?token=abc",
     });
     expect(bad).toEqual({

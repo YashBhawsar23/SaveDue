@@ -24,6 +24,7 @@ import {
   discoverDueReminders,
   failJobAttempt,
   finalizeEmailDelivery,
+  getReminderEmailContext,
   hashUnsubscribeToken,
   loadTestDatabaseConfig,
   loadTestMigrationDatabaseUrl,
@@ -1376,7 +1377,7 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
     ).toBe(true);
   });
 
-  it("FIX-S12R-06: preserves canary URL+token strictly in-app while email template remains generic", async () => {
+  it("Enhanced reminder email: keeps subject generic, excludes private notes & URL query tokens, and fences getReminderEmailContext strictly", async () => {
     await clearData();
     const alice = await registerVerifySignIn("Alice Priv", "s12-priv@example.invalid", PASS_A);
     await app.inject({
@@ -1386,16 +1387,19 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
       payload: { emailRemindersEnabled: true },
     });
 
-    const canary = "CANARY_S12R_PRIVATE_TOKEN";
-    const titleWithUrl = `Review https://private.example.invalid/doc?token=${canary}`;
+    const urlQueryCanary = "CANARY_S12R_PRIVATE_QUERY_TOKEN";
+    const noteCanary = "CANARY_S12R_PRIVATE_NOTE_SECRET";
+    const titleWithContext = "Quarterly Architecture Review";
     const res = (
       await app.inject({
         method: "POST",
         url: "/api/resources",
         headers: { cookie: alice.cookie, origin: ORIGIN },
         payload: {
-          url: `https://private.example.invalid/doc?token=${canary}`,
-          title: titleWithUrl,
+          url: `https://private.example.invalid/doc?token=${urlQueryCanary}#frag`,
+          title: titleWithContext,
+          description: "Compare deployment options and memory limits.",
+          note: noteCanary,
           reminder: futureLocal(3),
         },
       })
@@ -1426,9 +1430,9 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
         headers: { cookie: alice.cookie },
       })
     ).json();
-    expect(list.items[0].title).toBe(titleWithUrl);
+    expect(list.items[0].title).toBe(titleWithContext);
 
-    // Email reservation does NOT even return displayTitle; rendered email omits canary!
+    // Email reservation keeps its exact backwards-compatible shape.
     const emailJobs = await claimJobs(workerPool, {
       workerId: "wPriv",
       batchSize: 5,
@@ -1448,14 +1452,83 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
     expect(rsv.outcome).toBe("reserved");
     if (rsv.outcome === "reserved") {
       expect("displayTitle" in rsv).toBe(false);
-      const tpl = buildReminderEmailTemplate({
-        dueAtIso: rsv.dueAt.toISOString(),
-        scheduledTimezone: rsv.scheduledTimezone,
-        appPublicOrigin: ORIGIN,
-        unsubscribeUrl: `${ORIGIN}/unsubscribe?token=${"p".repeat(43)}`,
+
+      // Worker retrieves ONLY authorized public/saved display fields via narrow lease+fence-verified RPC.
+      const wrongFence = await getReminderEmailContext(workerPool, ef, {
+        deliveryId: ep.deliveryId,
+        fenceToken: randomUUID(),
       });
-      expect(tpl.subject).not.toContain(canary);
-      expect(tpl.text).not.toContain(canary);
+      expect(wrongFence).toEqual({ found: false });
+
+      const emailCtx = await getReminderEmailContext(workerPool, ef, {
+        deliveryId: ep.deliveryId,
+        fenceToken: rsv.fenceToken,
+      });
+      expect(emailCtx.found).toBe(true);
+      if (emailCtx.found) {
+        // Private notes are strictly excluded from the RPC result.
+        expect("note" in emailCtx.context).toBe(false);
+        const tpl = buildReminderEmailTemplate({
+          resourceId: emailCtx.context.resourceId,
+          userTitle: emailCtx.context.userTitle,
+          userDescription: emailCtx.context.userDescription,
+          normalisedUrl: emailCtx.context.normalisedUrl,
+          sourceHost: emailCtx.context.sourceHost,
+          extractedTitle: emailCtx.context.extractedTitle,
+          extractedDescription: emailCtx.context.extractedDescription,
+          dueAtIso: rsv.dueAt.toISOString(),
+          scheduledTimezone: rsv.scheduledTimezone,
+          appPublicOrigin: ORIGIN,
+          unsubscribeUrl: `${ORIGIN}/unsubscribe?token=${"p".repeat(43)}`,
+        });
+        expect(tpl.subject).toBe("[SaveDue] You have a reminder due");
+        expect(tpl.subject).not.toContain(titleWithContext);
+        expect(tpl.subject).not.toContain(urlQueryCanary);
+        expect(tpl.subject).not.toContain(noteCanary);
+        expect(tpl.text).toContain(titleWithContext);
+        expect(tpl.text).toContain("private.example.invalid");
+        expect(tpl.text).toContain("Compare deployment options and memory limits.");
+        expect(tpl.html).toContain(titleWithContext);
+        expect(tpl.html).toContain("private.example.invalid");
+        expect(tpl.html).toContain("Compare deployment options and memory limits.");
+        // Neither URL query secrets nor private notes ever appear in HTML or plain text.
+        expect(tpl.text).not.toContain(urlQueryCanary);
+        expect(tpl.html).not.toContain(urlQueryCanary);
+        expect(tpl.text).not.toContain(noteCanary);
+        expect(tpl.html).not.toContain(noteCanary);
+        expect(tpl.text).not.toContain("#frag");
+        expect(tpl.html).not.toContain("#frag");
+      }
+
+      // Cross-delivery isolation & app-role least-privilege check.
+      const crossDelivery = await getReminderEmailContext(workerPool, ef, {
+        deliveryId: randomUUID(),
+        fenceToken: rsv.fenceToken,
+      });
+      expect(crossDelivery).toEqual({ found: false });
+
+      await expect(
+        pool.query("SELECT * FROM app.get_reminder_email_context($1, $2, $3, $4, $5)", [
+          ef.jobId,
+          ef.leaseToken,
+          ef.workerId,
+          ep.deliveryId,
+          rsv.fenceToken,
+        ]),
+      ).rejects.toThrow(/permission denied/i);
+
+      // Archived resource immediately suppresses context lookup even before finalize.
+      await app.inject({
+        method: "PATCH",
+        url: `/api/resources/${res.id}`,
+        headers: { cookie: alice.cookie, origin: ORIGIN },
+        payload: { expectedVersion: res.version, status: "archived" },
+      });
+      const afterArchive = await getReminderEmailContext(workerPool, ef, {
+        deliveryId: ep.deliveryId,
+        fenceToken: rsv.fenceToken,
+      });
+      expect(afterArchive).toEqual({ found: false });
     }
   });
 
@@ -1906,7 +1979,7 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: true,
     });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 2);
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 3);
     try {
       await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
         /forward-only/i,

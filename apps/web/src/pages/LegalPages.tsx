@@ -118,8 +118,13 @@ export function PrivacyPage() {
           </li>
           <li>
             <strong>Transactional email (Brevo):</strong> Used solely for account verification,
-            password reset, and optional reminder emails you enable. Unnecessary open and click
-            tracking are disabled where supported by provider settings.
+            password reset, and optional reminder emails you enable. Reminder emails include the
+            saved link&apos;s title, website hostname, a short description when available, and the
+            scheduled due time — private notes are never included. Brevo processes email content
+            required for delivery, and delivered messages may be visible to your email provider or
+            anyone with access to your inbox. You can disable reminder emails or unsubscribe at any
+            time. Unnecessary open and click tracking are disabled where supported by provider
+            settings.
           </li>
           <li>
             <strong>Optional AI enrichment (Groq):</strong> Disabled unless you explicitly opt in.

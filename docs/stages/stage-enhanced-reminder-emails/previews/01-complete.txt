@@ -1,0 +1,25 @@
+Subject: [SaveDue] You have a reminder due
+
+SaveDue
+========================================
+
+It's time to revisit a saved link.
+
+You scheduled a reminder for the following resource:
+
+  Title: MDN Web Accessibility Guide
+  Website: developer.mozilla.org
+  Description: Comprehensive reference covering semantic HTML landmarks, focus management, keyboard navigation, and accessible ARIA patterns for production web apps.
+  Scheduled for: 2027-06-15 at 09:00 (UTC+05:30) — Asia/Kolkata
+  (Actual delivery may occur shortly after the scheduled time.)
+
+View saved link: https://savedue.example.invalid/app/resources/11111111-2222-4333-8444-555555555555
+
+Sign in to SaveDue to open the original webpage, review your notes, or snooze, reschedule, or complete this reminder.
+
+---
+Manage email preferences: https://savedue.example.invalid/settings
+Unsubscribe (confirmation required): https://savedue.example.invalid/unsubscribe?token=synthetic_preview_token_not_real_0123456789
+
+You're receiving this email because you scheduled a reminder in SaveDue.
+Reminder emails include the saved link's title, website name, and a short description when available. Private notes are never included.

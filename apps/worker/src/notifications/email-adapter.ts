@@ -11,6 +11,7 @@ export interface ReminderEmailMessage {
   to: string;
   subject: string;
   text: string;
+  html: string;
   /** Stable occurrence key (informational metadata; never assumed to guarantee provider dedup). */
   occurrenceKey: string;
   unsubscribeUrl: string;
@@ -99,6 +100,7 @@ export class LocalOutboxReminderEmailAdapter implements ReminderEmailAdapter {
       to: message.to,
       subject: message.subject,
       text: message.text,
+      html: message.html,
       occurrenceKey: message.occurrenceKey,
       unsubscribeUrl: message.unsubscribeUrl,
       createdAt: new Date().toISOString(),
@@ -254,6 +256,7 @@ export class BrevoReminderEmailAdapter implements ReminderEmailAdapter {
         to: [{ email: message.to }],
         subject: message.subject,
         textContent: message.text,
+        htmlContent: message.html,
         headers: {
           "List-Unsubscribe": `<${message.unsubscribeUrl}>`,
         },
