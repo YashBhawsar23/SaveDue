@@ -80,11 +80,31 @@
 .sd-home input[type="password"] {
   border-radius: 12px;
   border-width: 1.5px;
-  border-color: rgba(33, 25, 21, 0.35);
+  border-color: var(--color-border-control);
   padding-top: 0.6rem;
   padding-bottom: 0.6rem;
   color: var(--sd-charcoal);
   background-color: #ffffff;
+}
+
+.sd-home input[type="text"]:hover:not(:disabled):not(:focus),
+.sd-home input[type="email"]:hover:not(:disabled):not(:focus),
+.sd-home input[type="password"]:hover:not(:disabled):not(:focus) {
+  border-color: var(--color-border-control-hover);
+}
+
+.sd-home input[type="text"][aria-invalid="true"],
+.sd-home input[type="email"][aria-invalid="true"],
+.sd-home input[type="password"][aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+
+.sd-home input[type="text"]:disabled,
+.sd-home input[type="email"]:disabled,
+.sd-home input[type="password"]:disabled {
+  border-color: var(--color-border);
+  background-color: var(--color-surface-subtle);
+  color: var(--color-ink-muted);
 }
 
 .sd-home input[type="text"]:focus,
@@ -93,6 +113,13 @@
   border-color: var(--sd-primary);
   outline: 2px solid var(--sd-primary);
   outline-offset: 0;
+}
+
+.sd-home input[type="text"][aria-invalid="true"]:focus,
+.sd-home input[type="email"][aria-invalid="true"]:focus,
+.sd-home input[type="password"][aria-invalid="true"]:focus {
+  border-color: var(--color-danger);
+  outline-color: var(--color-danger);
 }
 
 .sd-auth-submit {

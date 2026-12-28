@@ -306,7 +306,7 @@ export function RemindersPage() {
               className={`rounded-full px-3.5 py-1.5 text-sm font-semibold transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
                 active
                   ? "border border-ink bg-accent text-accent-ink shadow-[2px_2px_0_0_var(--color-ink)]"
-                  : "border border-ink/20 bg-surface text-ink-secondary hover:border-ink/45 hover:bg-surface-subtle hover:text-ink"
+                  : "border border-border-control bg-surface text-ink-secondary hover:border-ink hover:bg-surface-subtle hover:text-ink"
               }`}
             >
               {tab === "upcoming" ? "Upcoming" : "Overdue"}

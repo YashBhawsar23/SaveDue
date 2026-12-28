@@ -58,6 +58,7 @@ SaveDue uses a single **refined neo-brutalist** design system across every publi
 | Secondary ink          | `--color-ink-secondary`                                                 | `#4a3f39`                          |
 | Muted ink              | `--color-ink-muted`                                                     | `#5e5049`                          |
 | Border / Strong border | `--color-border` / `--color-border-strong`                              | `#d9cfc0` / `#211915`              |
+| Form-control border    | `--color-border-control` / `--color-border-control-hover`               | `#85776e` / `#5e5049` (≥ 3.62:1)   |
 | Primary accent         | `--color-accent` / `--color-accent-hover`                               | `#2441d5` / `#1c34ae` (royal blue) |
 | Accent subtle / border | `--color-accent-subtle` / `--color-accent-border`                       | `#e7ecff` / `#b8c6ff`              |
 | Brand yellow           | `--color-brand-yellow` / `--color-brand-yellow-soft`                    | `#ffd641` / `#fff2be`              |
@@ -169,3 +170,63 @@ CSS gzip growth (`+4.2%`) is well under the 10% guideline, main JS bundle slight
 - Visual review of `14-owner-overview-desktop.png` shows the subtle custom scrollbar on `720px` heights; `AppShell.tsx` vertical spacing was tightened afterward so standard laptops display every section more comfortably while retaining `.sd-nav-scroll` on shorter viewports.
 - Historical `Layout.tsx`, `LegalPages.tsx`, and `PublicPages.tsx` retain inline hex values matching the canonical global tokens (`#2441d5`, `#ffd641`, `#fdf5e9`, `#211915`, `#ebeff5`, `#efe8fb`); converting them to semantic Tailwind token classes can be done as a minor cleanup pass later without visual impact.
 - Local Windows `core.autocrlf=true` causes `prettier --check .` (without `--end-of-line auto`) to flag LF/CRLF mismatches; Linux CI checks LF directly.
+
+---
+
+## 11. Final Accessibility Remediation — Interactive Form-Control Border Contrast
+
+Follow-up narrowly scoped pass on top of `093c4df` to satisfy WCAG 2.2 SC 1.4.11 (Non-text Contrast ≥ 3:1) for interactive controls whose borders are necessary for identification, while keeping decorative card borders calm and unchanged.
+
+### Tokens Added (`apps/web/src/index.css`)
+
+- `--color-border-control: #85776e` (warm taupe-charcoal harmonious with `#211915` / `#5e5049` / `#d9cfc0`)
+- `--color-border-control-hover: #5e5049`
+
+### Controls Updated
+
+- `apps/web/src/components/ui/field-styles.ts`: `TextInput`, `TextArea`, `Select` (normal, hover, error, disabled)
+- `apps/web/src/components/ui/button-styles.ts`: `secondary` button variant
+- `apps/web/src/components/home/home.css`: auth `text` / `email` / `password` inputs (including explicit `:hover`, `:focus`, `[aria-invalid="true"]`, and `:disabled` specificity rules so Tailwind error borders are never overridden)
+- `apps/web/src/components/home/PlaygroundSection.tsx`: `#demo-search`, `#demo-add-url`, `#demo-note-input`, `#demo-revisit-date`, and `Clear` button
+- `apps/web/src/components/resources/SearchFilterBar.tsx`: `#library-search`, inactive view filter pills, and unselected tag filter chips
+- `apps/web/src/pages/RemindersPage.tsx`: inactive `Upcoming` / `Overdue` tab pills
+
+### Measured Rendered Contrast Ratios (Chromium Production Build)
+
+Computed from actual `getComputedStyle()` border and composited ancestor background colours via 1×1 canvas pixel normalisation:
+
+| Route / State       | Control                                                   | Rendered Border | Adjacent Outer / Inner BG | Ratio (Outer / Inner)     |
+| ------------------- | --------------------------------------------------------- | --------------- | ------------------------- | ------------------------- |
+| `/`                 | `#demo-search`, `#demo-add-url`                           | `#85776e`       | `#fdf5e9` / `#ffffff`     | **3.99:1 / 4.32:1**       |
+| `/`                 | `#demo-note-input`, `#demo-revisit-date`                  | `#85776e`       | `#fef9f2` / `#ffffff`     | **4.12:1 / 4.32:1**       |
+| `/sign-in` (normal) | `#signin-email`, `#signin-password`                       | `#85776e`       | `#ffffff` / `#ffffff`     | **4.32:1** (was `2.19:1`) |
+| `/sign-in` (hover)  | `#signin-email`                                           | `#5e5049`       | `#ffffff` / `#ffffff`     | **7.72:1**                |
+| `/sign-in` (focus)  | `#signin-password`                                        | `#2441d5`       | `#ffffff` / `#ffffff`     | **7.52:1**                |
+| `/register`         | `#register-name`, `#register-email`, `#register-password` | `#85776e`       | `#ffffff` / `#ffffff`     | **4.32:1**                |
+| `/app/dashboard`    | `#dashboard-quick-save-url`                               | `#85776e`       | `#ffffff` / `#ffffff`     | **4.32:1** (was `1.93:1`) |
+| `/app`              | `#library-search`, `#library-sort`, view pills            | `#85776e`       | `#fdf5e9` / `#ffffff`     | **3.99:1 / 4.32:1**       |
+| `/app/reminders`    | Inactive `Overdue` tab pill                               | `#85776e`       | `#fdf5e9` / `#ffffff`     | **3.99:1 / 4.32:1**       |
+| `/app/categories`   | `#new-categories-name`                                    | `#85776e`       | `#ffffff` / `#ffffff`     | **4.32:1**                |
+| `/settings/profile` | `#profile-name`, `#profile-timezone`                      | `#85776e`       | `#ffffff` / `#ffffff`     | **4.32:1**                |
+
+- **Controls below 3:1:** `0` (`BELOW_3_TO_1=[]`).
+- **Clipping & horizontal overflow (`320`, `390`, `768`, `1440`):** `LAYOUT_ISSUES=[]`.
+- **Axe-core (`wcag2a`, `wcag2aa`, `wcag21aa`, `wcag22aa`):** `0` serious/critical violations across `/`, `/app/dashboard`, `/app`, `/app/resources/new`, `/app/reminders`, `/app/categories`, and `/settings/profile`.
+- **Production build bundle delta (vs `093c4df`):** `index-*.css` `63.24 kB` → `64.35 kB` (`gzip: 12.04 kB` → `12.19 kB`, `+0.15 kB`); `index-*.js` `349.62 kB` → `349.94 kB` (`gzip: 104.11 kB` → `104.14 kB`, `+0.03 kB`).
+
+### Reproducible Verification Commands
+
+```powershell
+# Format, lint, typecheck, web unit tests, production build
+npx prettier --check --end-of-line auto apps/web/src/index.css apps/web/src/components/ui/field-styles.ts apps/web/src/components/ui/button-styles.ts apps/web/src/components/home/home.css apps/web/src/components/home/PlaygroundSection.tsx apps/web/src/components/resources/SearchFilterBar.tsx apps/web/src/pages/RemindersPage.tsx
+npm run lint
+npm run typecheck
+npx vitest run --project web
+npm run build
+git diff --check
+
+# Full E2E + axe suite (requires isolated local PG)
+npm run db:local:start
+npx playwright test
+npm run db:local:stop
+```

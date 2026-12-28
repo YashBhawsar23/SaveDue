@@ -381,7 +381,7 @@ export function SearchFilterBar({
                       ? "cursor-pointer border-accent bg-accent-subtle text-accent"
                       : tagDisabled
                         ? "cursor-not-allowed border-border bg-surface-subtle text-ink-muted opacity-60"
-                        : "cursor-pointer border-border bg-surface text-ink-secondary hover:bg-surface-subtle hover:text-ink"
+                        : "cursor-pointer border-border-control bg-surface text-ink-secondary hover:border-ink hover:bg-surface-subtle hover:text-ink"
                   }`}
                 >
                   <input
@@ -440,7 +440,7 @@ export function SearchFilterBar({
                   scheduleDebouncedSearch(value);
                 }
               }}
-              className="w-full rounded-xl border border-ink/30 bg-surface py-2 pr-9 pl-9 text-sm text-ink placeholder:text-ink-muted focus:border-accent focus:outline-2 focus:outline-offset-0 focus:outline-accent"
+              className="w-full rounded-xl border border-border-control bg-surface py-2 pr-9 pl-9 text-sm text-ink placeholder:text-ink-muted hover:border-border-control-hover focus:border-accent focus:outline-2 focus:outline-offset-0 focus:outline-accent"
             />
             {draftQ.length > 0 ? (
               <button
@@ -538,7 +538,7 @@ export function SearchFilterBar({
               className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
                 active
                   ? "border border-ink bg-accent text-accent-ink shadow-[2px_2px_0_0_var(--color-ink)]"
-                  : "border border-ink/20 bg-surface text-ink-secondary hover:border-ink/45 hover:bg-surface-subtle hover:text-ink"
+                  : "border border-border-control bg-surface text-ink-secondary hover:border-ink hover:bg-surface-subtle hover:text-ink"
               }`}
             >
               {label}

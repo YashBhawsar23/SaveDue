@@ -17,6 +17,9 @@
   /* Borders */
   --color-border: #d9cfc0;
   --color-border-strong: #211915;
+  /* Interactive form-control border (>= 3:1 WCAG 2.2 SC 1.4.11 on white, cream, subtle, hero & lavender) */
+  --color-border-control: #85776e;
+  --color-border-control-hover: #5e5049;
 
   /* Primary Brand Action — Royal Blue */
   --color-accent: #2441d5;
