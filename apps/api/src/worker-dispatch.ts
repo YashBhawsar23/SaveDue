@@ -78,6 +78,22 @@ export interface AiFailureDiagnostic {
   estimatedTokens: number | null;
 }
 
+export interface AiSuccessDiagnostic {
+  event: "enrichment.completed";
+  provider: string | null;
+  model: string | null;
+  isSynthetic: boolean | null;
+  finishReason: AiFinishReason | null;
+  attempt: number | null;
+  durationMs: number | null;
+  responseBytes: number | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  reasoningTokens: number | null;
+  totalTokens: number | null;
+  estimatedTokens: number | null;
+}
+
 function safeNullableInt(value: unknown, max = 10_000_000): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max
     ? value
@@ -124,6 +140,33 @@ function extractAllowlistedAiDiagnostic(
     attempt: safeNullableInt(obj.attempt, 100),
     maxAttempts: safeNullableInt(obj.maxAttempts, 100),
     isFinalAttempt: typeof obj.isFinalAttempt === "boolean" ? obj.isFinalAttempt : null,
+    durationMs: safeNullableInt(obj.durationMs, 300_000),
+    responseBytes: safeNullableInt(obj.responseBytes, 10_000_000),
+    promptTokens: safeNullableInt(obj.promptTokens),
+    completionTokens: safeNullableInt(obj.completionTokens),
+    reasoningTokens: safeNullableInt(obj.reasoningTokens),
+    totalTokens: safeNullableInt(obj.totalTokens),
+    estimatedTokens: safeNullableInt(obj.estimatedTokens),
+  };
+}
+
+function extractAllowlistedAiSuccessDiagnostic(obj: Record<string, unknown>): AiSuccessDiagnostic {
+  const provider =
+    typeof obj.provider === "string" && ALLOWED_AI_PROVIDERS.has(obj.provider)
+      ? obj.provider
+      : null;
+  const model =
+    typeof obj.model === "string" && ALLOWED_AI_MODELS.has(obj.model) ? obj.model : null;
+  return {
+    event: "enrichment.completed",
+    provider,
+    model,
+    isSynthetic: typeof obj.isSynthetic === "boolean" ? obj.isSynthetic : null,
+    finishReason:
+      obj.finishReason === null || obj.finishReason === undefined
+        ? null
+        : sanitizeAiFinishReason(obj.finishReason),
+    attempt: safeNullableInt(obj.attempt, 100),
     durationMs: safeNullableInt(obj.durationMs, 300_000),
     responseBytes: safeNullableInt(obj.responseBytes, 10_000_000),
     promptTokens: safeNullableInt(obj.promptTokens),
@@ -418,6 +461,7 @@ export interface WorkerEventCounters {
   peakWorkerRssMb: number | null;
   aiFailureCounts?: Record<string, number>;
   lastAiDiagnostic?: AiFailureDiagnostic | null;
+  lastAiSuccessDiagnostic?: AiSuccessDiagnostic | null;
 }
 
 export interface WorkerBatchRunSummary {
@@ -524,6 +568,7 @@ export function ingestAllowlistedWorkerLogLine(
       return true;
     case "enrichment.completed":
       totals.aiSucceeded += 1;
+      totals.lastAiSuccessDiagnostic = extractAllowlistedAiSuccessDiagnostic(obj);
       return true;
     case "enrichment.budget_denied":
       totals.aiQuotaExhausted += 1;
@@ -1230,6 +1275,9 @@ export function registerWorkerDispatchRoutes(
         : {}),
       ...(eventTotals.lastAiDiagnostic
         ? { lastAiDiagnostic: { ...eventTotals.lastAiDiagnostic } }
+        : {}),
+      ...(eventTotals.lastAiSuccessDiagnostic
+        ? { lastAiSuccessDiagnostic: { ...eventTotals.lastAiSuccessDiagnostic } }
         : {}),
     },
   });

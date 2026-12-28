@@ -25,7 +25,7 @@ vi.mock("@saved-resources/database", async (importOriginal) => {
   };
 });
 
-import { createEnrichmentHandler } from "./handler.js";
+import { RECOVERABLE_AI_OUTPUT_RETRY_DELAY_MS, createEnrichmentHandler } from "./handler.js";
 
 const RESOURCE_ID = "00000000-0000-4000-8000-000000000001";
 const ENRICHMENT_ID = "00000000-0000-4000-8000-000000000002";
@@ -159,9 +159,17 @@ describe("AI enrichment handler retry, quota, and privacy guarantees", () => {
       todayUtcIso: () => "2026-12-29",
     });
 
-    // Attempt 1 fails validation -> TransientJobError (NOT dead-lettered yet!)
-    await expect(handler(makeCtx({ attemptCount: 1, maxAttempts: 3 }))).rejects.toBeInstanceOf(
-      TransientJobError,
+    // Attempt 1 fails validation -> TransientJobError with >= 60s retry delay (NOT dead-lettered yet!)
+    let caughtErr: unknown;
+    try {
+      await handler(makeCtx({ attemptCount: 1, maxAttempts: 3 }));
+    } catch (err) {
+      caughtErr = err;
+    }
+    expect(caughtErr).toBeInstanceOf(TransientJobError);
+    expect((caughtErr as TransientJobError).code).toBe("INVALID_AI_OUTPUT");
+    expect((caughtErr as TransientJobError).retryAfterMs).toBe(
+      RECOVERABLE_AI_OUTPUT_RETRY_DELAY_MS,
     );
     expect(dbMocks.beginEnrichmentAttempt).toHaveBeenCalledTimes(1);
     expect(dbMocks.reserveAiBudget).toHaveBeenCalledTimes(1);
@@ -427,5 +435,123 @@ describe("AI enrichment handler retry, quota, and privacy guarantees", () => {
     expect(adapter.enrich).not.toHaveBeenCalled();
     expect(dbMocks.persistEnrichmentSuccess).not.toHaveBeenCalled();
     expect(dbMocks.persistEnrichmentTerminalStatus).not.toHaveBeenCalled();
+  });
+
+  it("aligns recoverable output failures with the 60s TPM window, preserves longer Retry-After, and blocks unbudgeted retries inside the exhausted window", async () => {
+    const TPM_CAP = 6_400;
+    let windowTokensUsed = 0;
+    let nowSec = 0;
+    const resetWindowIfNeeded = () => {
+      if (nowSec >= 60) {
+        windowTokensUsed = 0;
+        nowSec = 0;
+      }
+    };
+
+    dbMocks.reserveAiBudget.mockImplementation(async (_pool, _userId, limits) => {
+      resetWindowIfNeeded();
+      const needed = limits.estimatedTokens as number;
+      if (windowTokensUsed + needed > TPM_CAP) return "global_tpm_limit";
+      windowTokensUsed += needed;
+      return "admitted";
+    });
+
+    const adapter: AiEnrichmentAdapter = {
+      provider: "groq",
+      model: "openai/gpt-oss-20b",
+      isEnabled: true,
+      isSynthetic: false,
+      enrich: vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          code: "PROVIDER_OUTPUT_TRUNCATED",
+          retryable: true,
+          httpStatus: 200,
+          finishReason: "length",
+          durationMs: 400,
+        })
+        .mockResolvedValueOnce({
+          ok: false,
+          code: "INVALID_AI_OUTPUT",
+          retryable: true,
+          retryAfterMs: 120_000,
+          httpStatus: 400,
+          providerErrorCode: "json_validate_failed",
+          validationCategory: "provider_json_validate_failed",
+          durationMs: 300,
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          provider: "groq",
+          model: "openai/gpt-oss-20b",
+          isSynthetic: false,
+          rawJsonText: VALID_JSON,
+          finishReason: "stop",
+          responseBytes: Buffer.byteLength(VALID_JSON, "utf8"),
+          usage: {
+            promptTokens: 400,
+            completionTokens: 160,
+            reasoningTokens: 30,
+            totalTokens: 560,
+          },
+          durationMs: 310,
+        }),
+    };
+
+    const handler = createEnrichmentHandler({
+      pool: {} as Pool,
+      workerId: "w-test",
+      logger: makeLogger().logger,
+      adapter,
+      globalTpmLimit: TPM_CAP,
+      todayUtcIso: () => "2026-12-29",
+    });
+
+    // Simulate competing usage filling remaining window so attempt 1 exhausts the 6,400 TPM cap
+    windowTokensUsed = 3_400;
+
+    // Attempt 1 hits recoverable PROVIDER_OUTPUT_TRUNCATED -> must schedule >= 60,000 ms retry delay
+    let err1: unknown;
+    try {
+      await handler(makeCtx({ attemptCount: 1, maxAttempts: 3 }));
+    } catch (e) {
+      err1 = e;
+    }
+    expect(err1).toBeInstanceOf(TransientJobError);
+    expect((err1 as TransientJobError).code).toBe("PROVIDER_OUTPUT_TRUNCATED");
+    expect((err1 as TransientJobError).retryAfterMs).toBe(60_000);
+    expect(adapter.enrich).toHaveBeenCalledTimes(1);
+
+    // Immediate retry inside the same 60s window MUST be denied by quota with ZERO provider calls
+    let errDenied: unknown;
+    try {
+      await handler(makeCtx({ attemptCount: 2, maxAttempts: 3 }));
+    } catch (e) {
+      errDenied = e;
+    }
+    expect(errDenied).toBeInstanceOf(TransientJobError);
+    expect((errDenied as TransientJobError).code).toBe("GLOBAL_TPM_LIMIT");
+    expect(adapter.enrich).toHaveBeenCalledTimes(1);
+
+    // Advance into the next 60s TPM window: longer provider Retry-After (120s) is preserved
+    nowSec = 60;
+    let err2: unknown;
+    try {
+      await handler(makeCtx({ attemptCount: 2, maxAttempts: 3 }));
+    } catch (e) {
+      err2 = e;
+    }
+    expect(err2).toBeInstanceOf(TransientJobError);
+    expect((err2 as TransientJobError).code).toBe("INVALID_AI_OUTPUT");
+    expect((err2 as TransientJobError).retryAfterMs).toBe(120_000);
+    expect(adapter.enrich).toHaveBeenCalledTimes(2);
+
+    // Next window retry succeeds cleanly with fresh reservation
+    nowSec = 120;
+    await expect(handler(makeCtx({ attemptCount: 3, maxAttempts: 3 }))).resolves.toBeUndefined();
+    expect(adapter.enrich).toHaveBeenCalledTimes(3);
+    expect(dbMocks.reserveAiBudget).toHaveBeenCalledTimes(4);
+    expect(dbMocks.persistEnrichmentSuccess).toHaveBeenCalledTimes(1);
   });
 });

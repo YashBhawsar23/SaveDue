@@ -11,7 +11,11 @@ import {
   sanitizeAiValidationField,
 } from "@saved-resources/shared/enrichment";
 import { createDisabledAiAdapter } from "./adapters/disabled.js";
-import { createGroqAiAdapter } from "./adapters/groq.js";
+import {
+  MAX_ERROR_BODY_BYTES,
+  MAX_PROVIDER_ENVELOPE_BYTES,
+  createGroqAiAdapter,
+} from "./adapters/groq.js";
 import { createDeterministicAiAdapter } from "./adapters/test-deterministic.js";
 import { loadAiWorkerConfig } from "./config.js";
 import {
@@ -880,5 +884,262 @@ describe("AI enrichment reliability and diagnostics", () => {
     // User-facing descriptions exist for the new error codes.
     expect(describeAiErrorCode("PROVIDER_OUTPUT_TRUNCATED")).toMatch(/cut short/i);
     expect(describeAiErrorCode("PROVIDER_CONTENT_FILTERED")).toMatch(/declined/i);
+  });
+
+  it("enforces exact error-body and envelope byte limits, cancels oversized streams, and preserves timeout/abort during HTTP 400 body reads", async () => {
+    expect(MAX_ERROR_BODY_BYTES).toBe(4_096);
+    expect(MAX_PROVIDER_ENVELOPE_BYTES).toBe(AI_LIMITS.MAX_PROVIDER_RESPONSE_BYTES * 2);
+
+    const makeStreamResponse = (
+      status: number,
+      chunks: Uint8Array[],
+      options?: { headers?: Record<string, string>; onCancel?: () => void; keepOpen?: boolean },
+    ) => {
+      let idx = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (idx < chunks.length) {
+            controller.enqueue(chunks[idx++]!);
+          } else if (!options?.keepOpen) {
+            controller.close();
+          }
+        },
+        cancel() {
+          options?.onCancel?.();
+        },
+      });
+      return new Response(body, { status, headers: options?.headers });
+    };
+
+    const encoder = new TextEncoder();
+
+    // 1. Exact MAX_ERROR_BODY_BYTES (4,096 B) valid JSON with json_validate_failed succeeds parsing
+    const prefix = '{"error":{"code":"json_validate_failed","message":"';
+    const suffix = '"}}';
+    const padLenExact = MAX_ERROR_BODY_BYTES - Buffer.byteLength(prefix + suffix, "utf8");
+    const exactErrorJson = prefix + "a".repeat(padLenExact) + suffix;
+    expect(Buffer.byteLength(exactErrorJson, "utf8")).toBe(MAX_ERROR_BODY_BYTES);
+    const exactErrRes = await createGroqAiAdapter({
+      apiKey: "gsk_test_only",
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () =>
+        makeStreamResponse(400, [encoder.encode(exactErrorJson)], {
+          headers: { "content-type": "application/json" },
+        }),
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(exactErrRes).toMatchObject({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      retryable: true,
+      httpStatus: 400,
+      providerErrorCode: "json_validate_failed",
+      validationCategory: "provider_json_validate_failed",
+    });
+
+    // 2. MAX_ERROR_BODY_BYTES + 1 (4,097 B) chunked error body is cancelled and falls back safely
+    let cancelledChunkedErr = false;
+    const oneByteOverJson = prefix + "a".repeat(padLenExact + 1) + suffix;
+    expect(Buffer.byteLength(oneByteOverJson, "utf8")).toBe(MAX_ERROR_BODY_BYTES + 1);
+    const overErrRes = await createGroqAiAdapter({
+      apiKey: "gsk_test_only",
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () =>
+        makeStreamResponse(
+          400,
+          [
+            encoder.encode(oneByteOverJson.slice(0, 2_048)),
+            encoder.encode(oneByteOverJson.slice(2_048)),
+          ],
+          { onCancel: () => (cancelledChunkedErr = true), keepOpen: true },
+        ),
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(cancelledChunkedErr).toBe(true);
+    expect(overErrRes).toMatchObject({
+      ok: false,
+      code: "PROVIDER_REQUEST_FAILED",
+      retryable: false,
+      httpStatus: 400,
+      providerErrorCode: "unknown",
+    });
+
+    // 3. Multi-byte UTF-8 boundary check (UTF-16 length < 4096, UTF-8 byte length > 4096)
+    let cancelledUtf8Err = false;
+    const utf8OverJson = prefix + "€".repeat(1_400) + suffix; // 1,400 * 3 = 4,200 bytes > 4,096
+    expect(utf8OverJson.length).toBeLessThan(MAX_ERROR_BODY_BYTES);
+    expect(Buffer.byteLength(utf8OverJson, "utf8")).toBeGreaterThan(MAX_ERROR_BODY_BYTES);
+    const utf8ErrRes = await createGroqAiAdapter({
+      apiKey: "gsk_test_only",
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () =>
+        makeStreamResponse(400, [encoder.encode(utf8OverJson)], {
+          onCancel: () => (cancelledUtf8Err = true),
+          keepOpen: true,
+        }),
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(cancelledUtf8Err).toBe(true);
+    expect(utf8ErrRes).toMatchObject({
+      ok: false,
+      code: "PROVIDER_REQUEST_FAILED",
+      retryable: false,
+      httpStatus: 400,
+      providerErrorCode: "unknown",
+    });
+
+    // 4. Oversized HTTP 400 Content-Length cancels immediately without trusting raw body
+    const clCancelSpy = vi.fn().mockResolvedValue(undefined);
+    const clErrRes = await createGroqAiAdapter({
+      apiKey: "gsk_test_only",
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () =>
+        ({
+          ok: false,
+          status: 400,
+          headers: new Headers({ "content-length": String(MAX_ERROR_BODY_BYTES + 1) }),
+          body: {
+            cancel: clCancelSpy,
+            getReader: () => {
+              throw new Error("should not read");
+            },
+          },
+        }) as unknown as Response,
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(clCancelSpy).toHaveBeenCalled();
+    expect(clErrRes).toMatchObject({
+      ok: false,
+      code: "PROVIDER_REQUEST_FAILED",
+      retryable: false,
+      httpStatus: 400,
+      providerErrorCode: "unknown",
+    });
+
+    // 5. Malformed / plain-text HTTP 400 body falls back safely without leaking raw text
+    const rawCanary = "RAW_PROVIDER_PLAINTEXT_SECRET_json_validate_failed_999";
+    const plainErrRes = await createGroqAiAdapter({
+      apiKey: "gsk_test_only",
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () => new Response(rawCanary, { status: 400 }),
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(plainErrRes).toMatchObject({
+      ok: false,
+      code: "PROVIDER_REQUEST_FAILED",
+      retryable: false,
+      httpStatus: 400,
+      providerErrorCode: "unknown",
+    });
+    expect(JSON.stringify(plainErrRes)).not.toContain(rawCanary);
+
+    // 6. Timeout while consuming HTTP 400 error body MUST return retryable PROVIDER_TIMEOUT
+    let abortedOnTimeout = false;
+    const timeoutErrRes = await createGroqAiAdapter({
+      apiKey: "gsk_test_only",
+      model: "openai/gpt-oss-20b",
+      fetchFn: async (_url, init) => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener("abort", () => {
+              abortedOnTimeout = true;
+              controller.error(new DOMException("Timed out", "AbortError"));
+            });
+          },
+        });
+        return new Response(body, { status: 400 });
+      },
+    }).enrich(sampleInput, { timeoutMs: 250 });
+    expect(abortedOnTimeout).toBe(true);
+    expect(timeoutErrRes).toMatchObject({
+      ok: false,
+      code: "PROVIDER_TIMEOUT",
+      retryable: true,
+      httpStatus: null,
+    });
+
+    // 7. External cancellation while consuming HTTP 400 error body MUST return retryable ENRICHMENT_CANCELLED
+    const extAc = new AbortController();
+    const cancelErrRes = await createGroqAiAdapter({
+      apiKey: "gsk_test_only",
+      model: "openai/gpt-oss-20b",
+      fetchFn: async (_url, init) => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener("abort", () => {
+              controller.error(new DOMException("Aborted", "AbortError"));
+            });
+            setTimeout(() => extAc.abort(), 30);
+          },
+        });
+        return new Response(body, { status: 400 });
+      },
+    }).enrich(sampleInput, { timeoutMs: 2_000, signal: extAc.signal });
+    expect(cancelErrRes).toMatchObject({
+      ok: false,
+      code: "ENRICHMENT_CANCELLED",
+      retryable: true,
+      httpStatus: null,
+    });
+
+    // 8. Successful envelope exact boundary: MAX_PROVIDER_ENVELOPE_BYTES succeeds reading, +1 cancels
+    const envPrefix = JSON.stringify({
+      choices: [{ finish_reason: "stop", message: { content: "" } }],
+    });
+    // Build an envelope whose exact byte length is MAX_PROVIDER_ENVELOPE_BYTES
+    const envPad = MAX_PROVIDER_ENVELOPE_BYTES - Buffer.byteLength(envPrefix, "utf8");
+    const exactEnvText = " ".repeat(envPad) + envPrefix;
+    expect(Buffer.byteLength(exactEnvText, "utf8")).toBe(MAX_PROVIDER_ENVELOPE_BYTES);
+    const exactEnvRes = await createGroqAiAdapter({
+      apiKey: "gsk_test_only",
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () => makeStreamResponse(200, [encoder.encode(exactEnvText)]),
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    // Parsed cleanly (empty content -> INVALID_AI_OUTPUT, NOT RESPONSE_TOO_LARGE)
+    expect(exactEnvRes).toMatchObject({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      validationCategory: "empty_content",
+      responseBytes: MAX_PROVIDER_ENVELOPE_BYTES,
+    });
+
+    let envOverCancelled = false;
+    const overEnvRes = await createGroqAiAdapter({
+      apiKey: "gsk_test_only",
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () =>
+        makeStreamResponse(200, [encoder.encode(" ".repeat(MAX_PROVIDER_ENVELOPE_BYTES + 1))], {
+          onCancel: () => (envOverCancelled = true),
+          keepOpen: true,
+        }),
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(envOverCancelled).toBe(true);
+    expect(overEnvRes).toMatchObject({
+      ok: false,
+      code: "RESPONSE_TOO_LARGE",
+      retryable: false,
+      validationCategory: "response_too_large",
+    });
+
+    // 9. Oversized HTTP 200 Content-Length cancels unread body
+    const cl200CancelSpy = vi.fn().mockResolvedValue(undefined);
+    const overCl200 = await createGroqAiAdapter({
+      apiKey: "gsk_test_only",
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () =>
+        ({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-length": String(MAX_PROVIDER_ENVELOPE_BYTES + 1) }),
+          body: {
+            cancel: cl200CancelSpy,
+            getReader: () => {
+              throw new Error("should not read");
+            },
+          },
+        }) as unknown as Response,
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(cl200CancelSpy).toHaveBeenCalled();
+    expect(overCl200).toMatchObject({
+      ok: false,
+      code: "RESPONSE_TOO_LARGE",
+      retryable: false,
+      validationCategory: "response_too_large",
+    });
   });
 });

@@ -25,6 +25,16 @@ import { buildBoundedEnrichmentUserPrompt } from "./prompt.js";
 import type { AiEnrichmentAdapter } from "./types.js";
 import { validateAndNormalizeAiOutput } from "./validate.js";
 
+/**
+ * Minimum retry delay applied to recoverable AI output-generation failures
+ * (truncation, empty output, malformed JSON/schema, HTTP 400 `json_validate_failed`)
+ * so the next attempt aligns with the 60-second TPM quota window instead of
+ * burning a fresh full-budget reservation immediately inside the same minute.
+ * Competing jobs may still consume quota in the next window, and existing
+ * `maxAttempts` limits remain strictly enforced.
+ */
+export const RECOVERABLE_AI_OUTPUT_RETRY_DELAY_MS = 60_000;
+
 export interface CreateEnrichmentHandlerOptions {
   pool: Pool;
   workerId: string;
@@ -353,11 +363,17 @@ export function createEnrichmentHandler(options: CreateEnrichmentHandlerOptions)
           callRes.code === "PROVIDER_RATE_LIMITED" || callRes.code === "PROVIDER_QUOTA_EXHAUSTED"
             ? "quota_limited"
             : "failed";
+        const isRecoverableOutputFailure =
+          callRes.retryable &&
+          (callRes.code === "INVALID_AI_OUTPUT" || callRes.code === "PROVIDER_OUTPUT_TRUNCATED");
+        const retryAfterMs = isRecoverableOutputFailure
+          ? Math.max(callRes.retryAfterMs ?? 0, RECOVERABLE_AI_OUTPUT_RETRY_DELAY_MS)
+          : callRes.retryAfterMs;
         await recordTerminalAndThrow(
           terminalStatus,
           callRes.code,
           !callRes.retryable,
-          callRes.retryAfterMs,
+          retryAfterMs,
         );
       }
 
@@ -394,7 +410,12 @@ export function createEnrichmentHandler(options: CreateEnrichmentHandlerOptions)
           totalTokens: okCall.usage?.totalTokens ?? null,
           estimatedTokens,
         });
-        await recordTerminalAndThrow("failed", validated.code, isPermanentInvalid);
+        await recordTerminalAndThrow(
+          "failed",
+          validated.code,
+          isPermanentInvalid,
+          isPermanentInvalid ? undefined : RECOVERABLE_AI_OUTPUT_RETRY_DELAY_MS,
+        );
       }
       const validOutput = validated as Extract<typeof validated, { ok: true }>;
 

@@ -18,7 +18,14 @@ import type {
   AiTokenUsage,
 } from "../types.js";
 
-const MAX_ERROR_BODY_BYTES = 4_096;
+/** Strict hard cap (UTF-8 bytes) when inspecting non-2xx provider error bodies. */
+export const MAX_ERROR_BODY_BYTES = 4_096;
+/**
+ * Explicit hard cap (UTF-8 bytes) for the outer successful chat-completion JSON envelope.
+ * Allows overhead around the `AI_LIMITS.MAX_PROVIDER_RESPONSE_BYTES` (32 KiB) inner content,
+ * which is independently enforced by `validateAndNormalizeAiOutput`.
+ */
+export const MAX_PROVIDER_ENVELOPE_BYTES = AI_LIMITS.MAX_PROVIDER_RESPONSE_BYTES * 2;
 
 function safeTokenCount(raw: unknown): number | null {
   return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw <= 10_000_000
@@ -46,8 +53,14 @@ function extractAllowlistedUsage(envelope: unknown): AiTokenUsage | undefined {
 
 /**
  * Reads a bounded non-2xx provider error body strictly to classify an
- * allowlisted provider error code. Raw messages, failed_generation text,
- * and bodies are discarded immediately and NEVER returned or logged.
+ * allowlisted provider error code.
+ * - Enforces an exact `MAX_ERROR_BODY_BYTES` (4,096 B) cap and cancels unread/oversized bodies.
+ * - Safe fallback: oversized, non-JSON, missing, or unallowlisted bodies yield `"unknown"`,
+ *   which callers classify conservatively as non-retryable `PROVIDER_REQUEST_FAILED`.
+ * - Timeout, cancellation, and stream-transport errors are intentionally NOT swallowed so
+ *   the outer catch preserves `PROVIDER_TIMEOUT`, `ENRICHMENT_CANCELLED`, and `PROVIDER_UNAVAILABLE`.
+ * - Raw messages, `failed_generation` text, and bodies are discarded immediately and NEVER
+ *   returned, logged, or trusted as structured error codes.
  */
 async function readAllowlistedProviderErrorCode(response: Response): Promise<AiProviderErrorCode> {
   try {
@@ -57,14 +70,13 @@ async function readAllowlistedProviderErrorCode(response: Response): Promise<AiP
     ) {
       return "unknown";
     }
-    const readRes = await readResponseTextBounded(response, MAX_ERROR_BODY_BYTES).catch(() => ({
-      ok: false as const,
-    }));
+    const readRes = await readResponseTextBounded(response, MAX_ERROR_BODY_BYTES);
     if (!readRes.ok) return "unknown";
     try {
       const parsed = JSON.parse(readRes.text) as {
         error?: { code?: unknown; type?: unknown } | null;
       };
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "unknown";
       const code = sanitizeAiProviderErrorCode(parsed?.error?.code);
       if (code !== "unknown") return code;
       return sanitizeAiProviderErrorCode(parsed?.error?.type);
@@ -101,20 +113,28 @@ function parseBoundedRetryAfterMs(headerVal: string | null): number | undefined 
   return undefined;
 }
 
+/**
+ * Reads a UTF-8 response body strictly up to `maxBytes` (inclusive).
+ * Cancels the underlying stream immediately when `Content-Length` or streamed
+ * bytes exceed `maxBytes`. Propagates abort/timeout/transport exceptions so
+ * callers can classify them accurately.
+ */
 async function readResponseTextBounded(
   response: Response,
   maxBytes: number,
 ): Promise<{ ok: true; text: string } | { ok: false }> {
   const cl = response.headers.get("content-length");
   if (cl !== null) {
-    const num = Number(cl.trim());
-    if (!Number.isFinite(num) || num < 0 || num > maxBytes * 2) {
+    const trimmed = cl.trim();
+    const num = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+    if (!Number.isSafeInteger(num) || num < 0 || num > maxBytes) {
+      await response.body?.cancel().catch(() => {});
       return { ok: false };
     }
   }
   if (!response.body) {
     const text = await response.text();
-    if (Buffer.byteLength(text, "utf8") > maxBytes * 2) return { ok: false };
+    if (Buffer.byteLength(text, "utf8") > maxBytes) return { ok: false };
     return { ok: true, text };
   }
   const reader = response.body.getReader();
@@ -125,7 +145,7 @@ async function readResponseTextBounded(
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > maxBytes * 2) {
+      if (total > maxBytes) {
         await reader.cancel().catch(() => {});
         return { ok: false };
       }
@@ -290,7 +310,7 @@ export function createGroqAiAdapter(options: GroqAdapterOptions): AiEnrichmentAd
           };
         }
 
-        const readRes = await readResponseTextBounded(res, AI_LIMITS.MAX_PROVIDER_RESPONSE_BYTES);
+        const readRes = await readResponseTextBounded(res, MAX_PROVIDER_ENVELOPE_BYTES);
         if (!readRes.ok) {
           return {
             ok: false,

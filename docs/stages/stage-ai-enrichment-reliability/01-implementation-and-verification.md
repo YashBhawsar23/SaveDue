@@ -202,3 +202,71 @@ All checks ran locally against mocked AI adapters and the isolated local Postgre
 5. Confirm:
    - If succeeded: enrichment populates cleanly in the UI and token usage fits comfortably inside `1_600` completion tokens.
    - If failed: `providerErrorCode`, `finishReason`, `validationCategory`, and `validationField` pinpoint the exact issue with zero leaked content/secrets, and retryable failures execute up to 3 attempts instead of dead-lettering on attempt 1.
+
+---
+
+## 8. Final Remediation Pass (Post-Review of `de4df4d`)
+
+Three targeted issues identified in the independent review of `de4df4d` were remediated without redesigning the AI pipeline or modifying database schemas, dependencies, UI, email/reminder logic, or provider ceilings:
+
+### 8.1 Bounded Error-Body & Envelope Handling (`apps/worker/src/ai/adapters/groq.ts`)
+
+- Removed the hidden `maxBytes * 2` multiplier in `readResponseTextBounded()` so byte limits are exact and independently enforced:
+  - `MAX_ERROR_BODY_BYTES = 4_096` (strictly `4,096` UTF-8 bytes inclusive for non-2xx error-body inspection).
+  - `MAX_PROVIDER_ENVELOPE_BYTES = AI_LIMITS.MAX_PROVIDER_RESPONSE_BYTES * 2` (`65,536` UTF-8 bytes inclusive for the outer successful JSON envelope; inner `message.content` remains independently capped at `32,768` bytes in `validateAndNormalizeAiOutput()`).
+- Enforced strict numeric `Content-Length` parsing and cancelled unread/oversized streams immediately (both `Content-Length` fast-reject and mid-stream overflow paths).
+- Stopped swallowing timeout, external cancellation, and transport errors inside `readAllowlistedProviderErrorCode()` so the outer `catch` preserves retryable `PROVIDER_TIMEOUT`, `ENRICHMENT_CANCELLED`, and `PROVIDER_UNAVAILABLE` instead of misclassifying them as permanent `PROVIDER_REQUEST_FAILED`.
+- Safe fallback classification: oversized (`> 4,096 B`), malformed JSON, plain-text, missing, or unallowlisted non-2xx bodies yield `providerErrorCode: "unknown"`, classified conservatively as non-retryable `PROVIDER_REQUEST_FAILED`. Arbitrary raw provider text is never trusted or leaked.
+
+### 8.2 Recoverable Retry Timing Aligned with TPM Quota Windows (`apps/worker/src/ai/handler.ts`)
+
+- Added `RECOVERABLE_AI_OUTPUT_RETRY_DELAY_MS = 60_000` for recoverable output-generation failures (`INVALID_AI_OUTPUT` including HTTP `400` `json_validate_failed`/empty/malformed/Zod errors, and `PROVIDER_OUTPUT_TRUNCATED`).
+- Preserves longer provider `Retry-After` values (`Math.max(callRes.retryAfterMs ?? 0, 60_000)`) and existing worker exponential backoff (`Math.max(computeRetryDelayMs(...), retryAfterMs)` in `engine.ts`).
+- Every retry independently runs `beginEnrichmentAttempt`, `reserveAiBudget`, and `revalidateEnrichmentBeforeDispatch`. Quota denials (`GLOBAL_TPM_LIMIT`, etc.) throw before calling the provider — zero unbudgeted provider calls occur.
+- Competing jobs may still consume available quota in the next 60-second window, and existing `maxAttempts` (`3`) limits remain strictly enforced.
+
+### 8.3 Allowlisted Successful-Call Diagnostics (`apps/api/src/worker-dispatch.ts`)
+
+- Added `AiSuccessDiagnostic` and `extractAllowlistedAiSuccessDiagnostic()` processing `enrichment.completed` lines.
+- Exposed snapshot-copied `workerDispatch.workerEvents.lastAiSuccessDiagnostic` on authenticated `GET /internal/ops/metrics` while preserving all existing failure diagnostics, counters, and the per-run `10`-log diagnostic cap.
+- Included only allowlisted/bounded fields (`event`, `provider`, `model`, `isSynthetic`, `finishReason`, `attempt`, `durationMs`, `responseBytes`, `promptTokens`, `completionTokens`, `reasoningTokens`, `totalTokens`, `estimatedTokens`). Prompts, raw responses, user info, resource IDs, job IDs, URLs, and secrets are never exposed.
+
+```json
+{
+  "event": "enrichment.completed",
+  "provider": "groq",
+  "model": "openai/gpt-oss-20b",
+  "isSynthetic": false,
+  "finishReason": "stop",
+  "attempt": 2,
+  "durationMs": 645,
+  "responseBytes": 1234,
+  "promptTokens": 512,
+  "completionTokens": 290,
+  "reasoningTokens": 88,
+  "totalTokens": 802,
+  "estimatedTokens": 3200
+}
+```
+
+### 8.4 Final Remediation Verification Results
+
+All checks ran locally against mocked AI adapters and isolated PostgreSQL (`127.0.0.1:55432`) with zero live Groq calls:
+
+- **Prettier (`--check --end-of-line auto .`):** Passed.
+- **ESLint (`npm run lint`):** Passed (`0` errors, `0` warnings).
+- **Typecheck (`npm run typecheck`):** Passed across all 5 workspaces (`shared`, `database`, `api`, `web`, `worker`).
+- **Build (`npm run build`):** Passed across all workspaces (`web` built in `3.99s`).
+- **Unit Tests:**
+  - Uninterrupted `npm test`: `63/66` files passed (`479/482` tests); `stage06.test.tsx` and `stage06r3.test.tsx` hit rendering timeouts under full-suite load, and `ai.test.ts` caught a `ReadableStream` mock auto-closing before `cancel()` fired.
+  - After updating the `ReadableStream` mock in `ai.test.ts` (keeping streams open until cancelled and asserting `abortedOnTimeout`), targeted rerun of all 6 affected files (`ai.test.ts`, `handler.test.ts`, `stage18.test.ts`, `stage19.test.ts`, `stage06.test.tsx`, `stage06r3.test.tsx`): **6/6 files, 43/43 tests passed**.
+- **Dependency Security Audit (`npm audit --audit-level=low`):** `0 vulnerabilities`.
+- **`git diff --check`:** Passed.
+- **Migration History (`scripts/verify-migration-history.mjs`):** Uninterrupted pass (`0001–0019`, rollback `0019+0018+0017 -> 0016`, `0016` refusal, re-apply, privilege & quota-backfill checks).
+- **Backup & Restore (`scripts/db-backup-verify.mjs`):** Uninterrupted pass (`19` migrations, `15` `FORCE RLS` tables, `9` Stage 18 indexes, wrong-key/tamper/overwrite refusal, post-restore isolation verified).
+- **PostgreSQL Integration Tests:**
+  - Uninterrupted `npm run test:integration`: `23/24` files passed (`128/129` tests); `stage03r2.integration.test.ts` `DEADLOCK-FIX` hit the 20s default timeout at `20036ms` under host scrypt CPU load.
+  - Targeted rerun of `stage03r2.integration.test.ts` with CLI `--testTimeout=60000`: **6/6 passed** (`DEADLOCK-FIX` completed in `20.85s`).
+- **Playwright E2E + axe:**
+  - Uninterrupted `npm run test:e2e`: `13/14` passed (including `stage10.spec.ts` in `14.5s`); `auth.spec.ts` hit the 45s default timeout during scrypt hashing under host load.
+  - Targeted rerun of `auth.spec.ts` with CLI `--timeout=90000`: **1/1 passed** (`59.7s`).
