@@ -1457,12 +1457,21 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
       const wrongFence = await getReminderEmailContext(workerPool, ef, {
         deliveryId: ep.deliveryId,
         fenceToken: randomUUID(),
+        expectedRecipientEmail: rsv.recipientEmail,
       });
       expect(wrongFence).toEqual({ found: false });
+
+      const wrongRecipient = await getReminderEmailContext(workerPool, ef, {
+        deliveryId: ep.deliveryId,
+        fenceToken: rsv.fenceToken,
+        expectedRecipientEmail: "other@example.invalid",
+      });
+      expect(wrongRecipient).toEqual({ found: false });
 
       const emailCtx = await getReminderEmailContext(workerPool, ef, {
         deliveryId: ep.deliveryId,
         fenceToken: rsv.fenceToken,
+        expectedRecipientEmail: rsv.recipientEmail,
       });
       expect(emailCtx.found).toBe(true);
       if (emailCtx.found) {
@@ -1504,18 +1513,81 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
       const crossDelivery = await getReminderEmailContext(workerPool, ef, {
         deliveryId: randomUUID(),
         fenceToken: rsv.fenceToken,
+        expectedRecipientEmail: rsv.recipientEmail,
       });
       expect(crossDelivery).toEqual({ found: false });
 
       await expect(
-        pool.query("SELECT * FROM app.get_reminder_email_context($1, $2, $3, $4, $5)", [
+        pool.query("SELECT * FROM app.get_reminder_email_context($1, $2, $3, $4, $5, $6)", [
           ef.jobId,
           ef.leaseToken,
           ef.workerId,
           ep.deliveryId,
           rsv.fenceToken,
+          rsv.recipientEmail,
         ]),
       ).rejects.toThrow(/permission denied/i);
+
+      // Disabling email reminders between reserve and context lookup suppresses immediately.
+      await app.inject({
+        method: "PATCH",
+        url: "/api/notifications/preferences",
+        headers: { cookie: alice.cookie, origin: ORIGIN },
+        payload: { emailRemindersEnabled: false },
+      });
+      const afterDisablePref = await getReminderEmailContext(workerPool, ef, {
+        deliveryId: ep.deliveryId,
+        fenceToken: rsv.fenceToken,
+        expectedRecipientEmail: rsv.recipientEmail,
+      });
+      expect(afterDisablePref).toEqual({ found: false });
+
+      // Re-enable preference, then verify POST unsubscribe confirmation between reserve and lookup suppresses.
+      await app.inject({
+        method: "PATCH",
+        url: "/api/notifications/preferences",
+        headers: { cookie: alice.cookie, origin: ORIGIN },
+        payload: { emailRemindersEnabled: true },
+      });
+      const freshUnsubToken = "q".repeat(43);
+      await migPool.query(
+        `INSERT INTO app.email_unsubscribe_tokens (id, user_id, token_hash, issued_at, expires_at)
+         VALUES ($1, $2, $3, now(), now() + interval '7 days')`,
+        [randomUUID(), alice.userId, hashUnsubscribeToken(freshUnsubToken)],
+      );
+      const unsubPost = await app.inject({
+        method: "POST",
+        url: "/api/notifications/unsubscribe",
+        headers: { origin: ORIGIN },
+        payload: { token: freshUnsubToken },
+      });
+      expect(unsubPost.statusCode).toBe(200);
+      const afterUnsub = await getReminderEmailContext(workerPool, ef, {
+        deliveryId: ep.deliveryId,
+        fenceToken: rsv.fenceToken,
+        expectedRecipientEmail: rsv.recipientEmail,
+      });
+      expect(afterUnsub).toEqual({ found: false });
+
+      // Re-enable preference, then verify unverified email suppresses immediately.
+      await app.inject({
+        method: "PATCH",
+        url: "/api/notifications/preferences",
+        headers: { cookie: alice.cookie, origin: ORIGIN },
+        payload: { emailRemindersEnabled: true },
+      });
+      await migPool.query(`UPDATE app.users SET email_verified = false WHERE id = $1`, [
+        alice.userId,
+      ]);
+      const afterUnverified = await getReminderEmailContext(workerPool, ef, {
+        deliveryId: ep.deliveryId,
+        fenceToken: rsv.fenceToken,
+        expectedRecipientEmail: rsv.recipientEmail,
+      });
+      expect(afterUnverified).toEqual({ found: false });
+      await migPool.query(`UPDATE app.users SET email_verified = true WHERE id = $1`, [
+        alice.userId,
+      ]);
 
       // Archived resource immediately suppresses context lookup even before finalize.
       await app.inject({
@@ -1527,6 +1599,7 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
       const afterArchive = await getReminderEmailContext(workerPool, ef, {
         deliveryId: ep.deliveryId,
         fenceToken: rsv.fenceToken,
+        expectedRecipientEmail: rsv.recipientEmail,
       });
       expect(afterArchive).toEqual({ found: false });
     }

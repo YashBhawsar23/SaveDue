@@ -678,7 +678,14 @@ describe("FIX-S17R3-02 disposable migration history verification safety", () => 
             if (sql.includes("inet_server_port()")) {
               return { rows: [makeIdentityRow(dbName)], rowCount: 1 };
             }
+            if (sql.includes("to_regprocedure")) {
+              const fnOid = downCallsOk.length === 1 ? null : 99999;
+              return { rows: [{ fn_oid: fnOid }], rowCount: 1 };
+            }
             if (sql.includes("has_function_privilege")) {
+              if (sql.includes("FROM pg_proc p")) {
+                return { rows: [], rowCount: 0 };
+              }
               return { rows: [{ pub_exec: false }], rowCount: 1 };
             }
             if (sql.includes("SELECT user_title FROM app.resources")) {
@@ -732,14 +739,14 @@ describe("FIX-S17R3-02 disposable migration history verification safety", () => 
         statusCallsOk.push(opts);
         statusStep += 1;
         const statusMocks: Array<{ applied: number; pending: number }> = [
-          { applied: 18, pending: 0 },
-          { applied: 16, pending: 2 },
-          { applied: 18, pending: 0 },
+          { applied: 19, pending: 0 },
+          { applied: 16, pending: 3 },
+          { applied: 19, pending: 0 },
           { applied: 14, pending: 0 },
           { applied: 5, pending: 0 },
-          { applied: 18, pending: 0 },
+          { applied: 19, pending: 0 },
         ];
-        const m = statusMocks[statusStep - 1] ?? { applied: 18, pending: 0 };
+        const m = statusMocks[statusStep - 1] ?? { applied: 19, pending: 0 };
         return {
           applied: Array.from({ length: m.applied }, (_, i) => `m${i + 1}`),
           pending: Array.from({ length: m.pending }, (_, i) => `p${i + 1}`),
@@ -858,6 +865,7 @@ describe("FIX-S17R3-02 disposable migration history verification safety", () => 
     // C) Verification succeeds, cleanup fails -> throws Refusing to report success (exits non-zero) & logs sanitised error.
     const cleanupOnlyErrors: string[] = [];
     const droppedC: string[] = [];
+    let downCountC = 0;
     await expect(
       runMigrationHistoryVerification({
         env: {
@@ -874,7 +882,14 @@ describe("FIX-S17R3-02 disposable migration history verification safety", () => 
               if (sql.includes("inet_server_port()")) {
                 return { rows: [makeIdentityRow(dbName)], rowCount: 1 };
               }
+              if (sql.includes("to_regprocedure")) {
+                const fnOid = downCountC === 1 ? null : 99999;
+                return { rows: [{ fn_oid: fnOid }], rowCount: 1 };
+              }
               if (sql.includes("has_function_privilege")) {
+                if (sql.includes("FROM pg_proc p")) {
+                  return { rows: [], rowCount: 0 };
+                }
                 return { rows: [{ pub_exec: false }], rowCount: 1 };
               }
               if (sql.includes("SELECT user_title FROM app.resources")) {
@@ -915,28 +930,25 @@ describe("FIX-S17R3-02 disposable migration history verification safety", () => 
           };
         },
         runMigrationsUpFn: async () => [],
-        runMigrationsDownFn: (() => {
-          let downCount = 0;
-          return async (_opts: unknown, count?: number) => {
-            downCount += 1;
-            if (count === 1 && (downCount === 2 || downCount === 5)) {
-              throw new Error("forward-only");
-            }
-            return [];
-          };
-        })(),
+        runMigrationsDownFn: async (_opts: unknown, count?: number) => {
+          downCountC += 1;
+          if (count === 1 && (downCountC === 2 || downCountC === 5)) {
+            throw new Error("forward-only");
+          }
+          return [];
+        },
         getMigrationStatusFn: (() => {
           let i = 0;
           const statusMocks: Array<{ applied: number; pending: number }> = [
-            { applied: 18, pending: 0 },
-            { applied: 16, pending: 2 },
-            { applied: 18, pending: 0 },
+            { applied: 19, pending: 0 },
+            { applied: 16, pending: 3 },
+            { applied: 19, pending: 0 },
             { applied: 14, pending: 0 },
             { applied: 5, pending: 0 },
-            { applied: 18, pending: 0 },
+            { applied: 19, pending: 0 },
           ];
           return async () => {
-            const m = statusMocks[i++] ?? { applied: 18, pending: 0 };
+            const m = statusMocks[i++] ?? { applied: 19, pending: 0 };
             return {
               applied: Array.from({ length: m.applied }, (_, k) => `m${k + 1}`),
               pending: Array.from({ length: m.pending }, (_, k) => `p${k + 1}`),

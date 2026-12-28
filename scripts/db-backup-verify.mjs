@@ -249,7 +249,7 @@ export async function runBackupRestoreDrill({ env = process.env } = {}) {
       await dstPrepClient.end();
     }
 
-    // 1. Apply migrations 0001–0018 as restricted `migRole` using exact-parity role-scoped SQL copy.
+    // 1. Apply migrations 0001–0019 as restricted `migRole` using exact-parity role-scoped SQL copy.
     prepareScopedMigrationsCopy(sourceMigrationsDir, scopedMigrationsDir, {
       appRole,
       workerRole,
@@ -418,8 +418,14 @@ export async function runBackupRestoreDrill({ env = process.env } = {}) {
         dbClient: dstAdmin,
         migrationsDir: scopedMigrationsDir,
       });
-      if (restoredStatus.pending.length !== 0 || restoredStatus.applied.length !== 18) {
-        throw new Error("Restored migration history mismatch.");
+      if (
+        appliedCount !== 19 ||
+        restoredStatus.pending.length !== 0 ||
+        restoredStatus.applied.length !== appliedCount
+      ) {
+        throw new Error(
+          `Restored migration history mismatch (applied=${restoredStatus.applied.length}, source=${appliedCount}, pending=${restoredStatus.pending.length}).`,
+        );
       }
       stageVersion = (
         await dstAdmin.query("SELECT stage_version FROM app.foundation_metadata WHERE id = 1")
@@ -499,6 +505,30 @@ export async function runBackupRestoreDrill({ env = process.env } = {}) {
         );
       }
 
+      // Migration 0019: verify app.get_reminder_email_context exists and grants EXECUTE strictly to workerRole.
+      const ctxFnSig = "app.get_reminder_email_context(uuid, uuid, text, uuid, uuid, text)";
+      const ctxPrivRes = await dstAdmin.query(
+        `SELECT
+           to_regprocedure($1) IS NOT NULL AS fn_exists,
+           has_function_privilege('public', $1, 'EXECUTE') AS pub_exec,
+           has_function_privilege($2, $1, 'EXECUTE') AS worker_exec,
+           has_function_privilege($3, $1, 'EXECUTE') AS app_exec,
+           has_function_privilege($4, $1, 'EXECUTE') AS owner_exec`,
+        [ctxFnSig, workerRole, appRole, ownerRole],
+      );
+      const cp = ctxPrivRes.rows[0];
+      if (
+        !cp?.fn_exists ||
+        cp.pub_exec !== false ||
+        cp.worker_exec !== true ||
+        cp.app_exec !== false ||
+        cp.owner_exec !== false
+      ) {
+        throw new Error(
+          `Unexpected app.get_reminder_email_context privileges after restore: ${JSON.stringify(cp)}`,
+        );
+      }
+
       // Stage 18 performance indexes.
       const idxRes = await dstAdmin.query(
         "SELECT indexname FROM pg_indexes WHERE schemaname = 'app' AND indexname = ANY($1::text[])",
@@ -527,6 +557,12 @@ export async function runBackupRestoreDrill({ env = process.env } = {}) {
         "SELECT * FROM app.pgmigrations",
         [],
         "app read pgmigrations",
+      );
+      await expectQueryDenied(
+        dstApp,
+        "SELECT * FROM app.get_reminder_email_context(NULL, NULL, '', NULL, NULL, '')",
+        [],
+        "app execute get_reminder_email_context",
       );
       await expectQueryDenied(dstApp, "CREATE TABLE app.should_fail (id int)", [], "app DDL");
 
@@ -564,11 +600,29 @@ export async function runBackupRestoreDrill({ env = process.env } = {}) {
     await dstWorker.connect();
     try {
       await dstWorker.query("SELECT count(*)::int AS cnt FROM app.background_jobs");
+      const ctxWorkerRes = await dstWorker.query(
+        "SELECT * FROM app.get_reminder_email_context(NULL, NULL, '', NULL, NULL, '')",
+      );
+      if ((ctxWorkerRes.rowCount ?? 0) !== 0) {
+        throw new Error("Expected empty result for NULL-fenced get_reminder_email_context call.");
+      }
       await expectQueryDenied(
         dstWorker,
         "SELECT * FROM app.pgmigrations",
         [],
         "worker read pgmigrations",
+      );
+      await expectQueryDenied(
+        dstWorker,
+        "SELECT * FROM app.personal_notes",
+        [],
+        "worker read personal_notes",
+      );
+      await expectQueryDenied(
+        dstWorker,
+        "SELECT * FROM app.resources",
+        [],
+        "worker read resources",
       );
       await expectQueryDenied(dstWorker, "CREATE TABLE app.worker_fail (id int)", [], "worker DDL");
     } finally {
@@ -600,6 +654,12 @@ export async function runBackupRestoreDrill({ env = process.env } = {}) {
         "SELECT * FROM app.personal_notes",
         [],
         "owner read personal_notes",
+      );
+      await expectQueryDenied(
+        dstOwner,
+        "SELECT * FROM app.get_reminder_email_context(NULL, NULL, '', NULL, NULL, '')",
+        [],
+        "owner execute get_reminder_email_context",
       );
       await expectQueryDenied(dstOwner, "DELETE FROM app.users", [], "owner delete users");
     } finally {

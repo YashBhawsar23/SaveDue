@@ -764,13 +764,15 @@ export interface ReminderEmailContextRecord {
 
 /**
  * Fetches current authorized public/saved display fields for an active, fenced
- * `reminder.send_email` delivery via narrow SECURITY DEFINER RPC.
+ * `reminder.send_email` delivery via narrow SECURITY DEFINER RPC, revalidating
+ * recipient eligibility (`email_verified`, matching non-empty email, and
+ * `email_reminders_enabled = true`).
  * Never returns private notes, raw extracted text, or unaccepted AI suggestions.
  */
 export async function getReminderEmailContext(
   workerPool: Pool,
   fence: { jobId: string; leaseToken: string; workerId: string },
-  params: { deliveryId: string; fenceToken: string },
+  params: { deliveryId: string; fenceToken: string; expectedRecipientEmail: string },
   options: NotificationDeadlineOptions = {},
 ): Promise<{ found: false } | { found: true; context: ReminderEmailContextRecord }> {
   const { deadlineMs, nowMs } = resolveNotificationDeadline(options, 5_000);
@@ -786,12 +788,13 @@ export async function getReminderEmailContext(
         source_host: string | null;
         extracted_title: string | null;
         extracted_description: string | null;
-      }>(`SELECT * FROM app.get_reminder_email_context($1, $2, $3, $4, $5)`, [
+      }>(`SELECT * FROM app.get_reminder_email_context($1, $2, $3, $4, $5, $6)`, [
         fence.jobId,
         fence.leaseToken,
         fence.workerId,
         params.deliveryId,
         params.fenceToken,
+        params.expectedRecipientEmail,
       ]);
       const row = res.rows[0];
       if (!row) return { found: false };

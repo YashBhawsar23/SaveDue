@@ -77,8 +77,8 @@ export function validateMigrationVerificationTarget(adminUrl, env = process.env)
 }
 
 /**
- * Runs genuine fresh `0001`–`0016` and historical `0001`–`0014` -> `0014..0006` down/up
- * -> seeded exhausted email quota -> `0015`–`0016` upgrade & reservation-denial checks
+ * Runs genuine fresh `0001`–`0019` and historical `0001`–`0014` -> `0014..0006` down/up
+ * -> seeded exhausted email quota -> `0015`–`0019` upgrade & reservation-denial checks
  * strictly inside uniquely named disposable databases created by this execution.
  *
  * Safety guarantees:
@@ -181,18 +181,34 @@ export async function runMigrationHistoryVerification({
 
     await runMigrationsUpFn({ dbClient: freshClient, migrationsDir });
     const freshStatus = await getMigrationStatusFn({ dbClient: freshClient, migrationsDir });
-    if (freshStatus.applied.length !== 18 || freshStatus.pending.length !== 0) {
+    if (freshStatus.applied.length !== 19 || freshStatus.pending.length !== 0) {
       throw new Error(`Unexpected fresh migration status: ${JSON.stringify(freshStatus)}`);
     }
-    logger("[verify-migrations] Fresh 0001-0018 applied: 18, pending: 0");
+    logger("[verify-migrations] Fresh 0001-0019 applied: 19, pending: 0");
 
-    // Stage 18 migration 0018 and Stage 17.1 migration 0017 are cleanly reversible (down -> 16 -> up -> 18).
-    await runMigrationsDownFn({ dbClient: freshClient, migrationsDir }, 2);
-    const after0017Down = await getMigrationStatusFn({ dbClient: freshClient, migrationsDir });
-    if (after0017Down.applied.length !== 16 || after0017Down.pending.length !== 2) {
-      throw new Error(`Unexpected status after 0018+0017 down: ${JSON.stringify(after0017Down)}`);
+    const ctxFnSig = "app.get_reminder_email_context(uuid, uuid, text, uuid, uuid, text)";
+    const ctxPresentFresh = await freshClient.query("SELECT to_regprocedure($1) AS fn_oid", [
+      ctxFnSig,
+    ]);
+    if (!ctxPresentFresh.rows[0]?.fn_oid) {
+      throw new Error("Expected migration 0019 function app.get_reminder_email_context to exist.");
     }
-    logger("[verify-migrations] Fresh 0018+0017 reversible rollback to 0016: PASS");
+
+    // Migrations 0019, 0018, and 0017 are cleanly reversible (down -> 16 -> up -> 19).
+    await runMigrationsDownFn({ dbClient: freshClient, migrationsDir }, 3);
+    const after0017Down = await getMigrationStatusFn({ dbClient: freshClient, migrationsDir });
+    if (after0017Down.applied.length !== 16 || after0017Down.pending.length !== 3) {
+      throw new Error(
+        `Unexpected status after 0019+0018+0017 down: ${JSON.stringify(after0017Down)}`,
+      );
+    }
+    const ctxRemovedDown = await freshClient.query("SELECT to_regprocedure($1) AS fn_oid", [
+      ctxFnSig,
+    ]);
+    if (ctxRemovedDown.rows[0]?.fn_oid) {
+      throw new Error("Expected app.get_reminder_email_context to be removed after 0019 rollback.");
+    }
+    logger("[verify-migrations] Fresh 0019+0018+0017 reversible rollback to 0016: PASS");
 
     let freshRefused = false;
     try {
@@ -207,10 +223,18 @@ export async function runMigrationHistoryVerification({
 
     await runMigrationsUpFn({ dbClient: freshClient, migrationsDir });
     const restoredStatus = await getMigrationStatusFn({ dbClient: freshClient, migrationsDir });
-    if (restoredStatus.applied.length !== 18 || restoredStatus.pending.length !== 0) {
-      throw new Error(`Unexpected status after 0017+0018 re-up: ${JSON.stringify(restoredStatus)}`);
+    if (restoredStatus.applied.length !== 19 || restoredStatus.pending.length !== 0) {
+      throw new Error(
+        `Unexpected status after 0017+0018+0019 re-up: ${JSON.stringify(restoredStatus)}`,
+      );
     }
-    logger("[verify-migrations] Fresh 0017+0018 re-apply: PASS");
+    const ctxRestoredUp = await freshClient.query("SELECT to_regprocedure($1) AS fn_oid", [
+      ctxFnSig,
+    ]);
+    if (!ctxRestoredUp.rows[0]?.fn_oid) {
+      throw new Error("Expected app.get_reminder_email_context to be restored after 0019 reapply.");
+    }
+    logger("[verify-migrations] Fresh 0017+0018+0019 re-apply: PASS");
 
     const v1 = await freshClient.query(
       "SELECT has_function_privilege('public', 'app.reserve_ai_budget(text, integer, integer, integer)', 'EXECUTE') AS pub_exec",
@@ -219,6 +243,42 @@ export async function runMigrationHistoryVerification({
       throw new Error("PUBLIC unexpectedly retains EXECUTE on v1 app.reserve_ai_budget.");
     }
     logger("[verify-migrations] Fresh v1 reserve_ai_budget PUBLIC EXECUTE=false: PASS");
+
+    const ctxPub = await freshClient.query(
+      "SELECT has_function_privilege('public', $1, 'EXECUTE') AS pub_exec",
+      [ctxFnSig],
+    );
+    if (ctxPub.rows[0]?.pub_exec !== false) {
+      throw new Error("PUBLIC unexpectedly retains EXECUTE on app.get_reminder_email_context.");
+    }
+    const ctxRoleAcl = await freshClient.query(
+      `SELECT r.rolname,
+              has_function_privilege(r.rolname, p.oid, 'EXECUTE') AS can_exec
+       FROM pg_proc p
+       JOIN pg_namespace n ON n.oid = p.pronamespace
+       JOIN pg_roles r ON r.rolname = ANY($1::text[])
+       WHERE n.nspname = 'app'
+         AND p.proname = 'get_reminder_email_context'`,
+      [
+        [
+          "saved_resources_app",
+          "saved_resources_owner",
+          "saved_resources_worker",
+          "saved_resources_test_app",
+          "saved_resources_test_owner",
+          "saved_resources_test_worker",
+        ],
+      ],
+    );
+    for (const row of ctxRoleAcl.rows) {
+      const expectedExec = row.rolname === "saved_resources_worker";
+      if (row.can_exec !== expectedExec) {
+        throw new Error(
+          `Unexpected EXECUTE privilege on app.get_reminder_email_context for ${row.rolname}: ${row.can_exec} (expected ${expectedExec}).`,
+        );
+      }
+    }
+    logger("[verify-migrations] Fresh 0019 get_reminder_email_context privilege checks: PASS");
 
     await safeEndClient(freshClient, freshDb);
     freshClient = undefined;
@@ -341,7 +401,7 @@ export async function runMigrationHistoryVerification({
 
     await runMigrationsUpFn({ dbClient: historyClient, migrationsDir });
     const afterUpgrade = await getMigrationStatusFn({ dbClient: historyClient, migrationsDir });
-    if (afterUpgrade.applied.length !== 18 || afterUpgrade.pending.length !== 0) {
+    if (afterUpgrade.applied.length !== 19 || afterUpgrade.pending.length !== 0) {
       throw new Error(`Unexpected post-upgrade status: ${JSON.stringify(afterUpgrade)}`);
     }
 
@@ -385,7 +445,7 @@ export async function runMigrationHistoryVerification({
       "[verify-migrations] Seeded 0014->0016 quota backfill (20+3=23) & actual reserve_email_delivery denial (USER_DAILY_QUOTA_EXCEEDED): PASS",
     );
 
-    await runMigrationsDownFn({ dbClient: historyClient, migrationsDir }, 2);
+    await runMigrationsDownFn({ dbClient: historyClient, migrationsDir }, 3);
     let upgradedRefused = false;
     try {
       await runMigrationsDownFn({ dbClient: historyClient, migrationsDir }, 1);

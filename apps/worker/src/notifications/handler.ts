@@ -87,6 +87,25 @@ export interface EmailNotificationHandlerDeps {
   retryJitterRatio?: number;
 }
 
+const PERMANENT_PG_ERROR_CODES = new Set([
+  "22P02", // invalid_text_representation
+  "42501", // insufficient_privilege
+  "42601", // syntax_error
+  "42703", // undefined_column
+  "42883", // undefined_function
+  "42P01", // undefined_table
+]);
+
+function extractSafeErrorCode(error: unknown): string | undefined {
+  if (error && typeof error === "object" && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string" && /^[0-9A-Z_]{1,16}$/.test(code)) {
+      return code;
+    }
+  }
+  return undefined;
+}
+
 export function createEmailNotificationHandler(deps: EmailNotificationHandlerDeps): JobHandler {
   return async (ctx) => {
     const job = ctx.job;
@@ -194,32 +213,106 @@ export function createEmailNotificationHandler(deps: EmailNotificationHandlerDep
       return;
     }
 
-    // Revalidate cancellation and lease ownership immediately before outbound HTTP I/O.
+    const finalizeBeforeSendFailure = async (
+      outcome: "retryable_failure" | "permanent_failure",
+      errorCode: string,
+      retryDelayMs: number | null,
+    ): Promise<never> => {
+      let finalized: boolean;
+      try {
+        finalized = await finalizeEmailDelivery(
+          deps.pool,
+          { jobId: job.id, leaseToken: job.leaseToken, workerId: deps.workerId },
+          {
+            deliveryId: parsed.data.deliveryId,
+            fenceToken: reservation.fenceToken,
+            outcome,
+            errorCode,
+            retryDelayMs,
+          },
+          // Do not propagate an already-aborted signal into pre-send finalization cleanup.
+          { deadlineMs: ctx.deadlineMs, nowMs: () => ctx.nowMs() },
+        );
+      } catch {
+        deps.logger.warn("notification.email_pre_send_finalize_failed", {
+          jobId: job.id,
+          errorCode,
+        });
+        throw new TransientJobError("FINALIZE_FENCE_LOST");
+      }
+
+      if (!finalized) {
+        deps.logger.warn("notification.email_pre_send_fence_lost", {
+          jobId: job.id,
+          errorCode,
+        });
+        throw new TransientJobError("FINALIZE_FENCE_LOST");
+      }
+
+      if (outcome === "permanent_failure" || reservation.attemptCount >= reservation.maxAttempts) {
+        deps.logger.warn("notification.email_pre_send_permanent_failure", {
+          jobId: job.id,
+          errorCode,
+          attempt: reservation.attemptCount,
+        });
+        throw new PermanentJobError(errorCode);
+      }
+
+      deps.logger.warn("notification.email_pre_send_retryable_failure", {
+        jobId: job.id,
+        errorCode,
+        attempt: reservation.attemptCount,
+      });
+      throw new TransientJobError(errorCode, errorCode, retryDelayMs ?? undefined);
+    };
+
+    const computePreSendRetryDelayMs = () =>
+      computeRetryDelayMs(reservation.attemptCount, {
+        baseDelayMs: deps.retryBaseDelayMs ?? 5_000,
+        maxDelayMs: deps.retryMaxDelayMs ?? 300_000,
+        jitterRatio: deps.retryJitterRatio ?? 0.2,
+      });
+
+    // Revalidate cancellation and lease ownership immediately before context lookup.
     if (ctx.signal.aborted) {
-      await finalizeEmailDelivery(
-        deps.pool,
-        { jobId: job.id, leaseToken: job.leaseToken, workerId: deps.workerId },
-        {
-          deliveryId: parsed.data.deliveryId,
-          fenceToken: reservation.fenceToken,
-          outcome: "retryable_failure",
-          errorCode: "ABORTED_BEFORE_SEND",
-          retryDelayMs: 5_000,
-        },
-        { deadlineMs: ctx.deadlineMs, nowMs: () => ctx.nowMs() },
-      ).catch(() => {});
-      throw new TransientJobError("ABORTED_BEFORE_SEND");
+      await finalizeBeforeSendFailure("retryable_failure", "ABORTED_BEFORE_SEND", 5_000);
     }
     ctx.assertLeaseHeld();
 
     // Step 2: Fetch current authorized public/saved display fields for composition
     // under the active lease and processing fence token (zero private notes or raw text).
-    const emailContextRes = await getReminderEmailContext(
-      deps.pool,
-      { jobId: job.id, leaseToken: job.leaseToken, workerId: deps.workerId },
-      { deliveryId: parsed.data.deliveryId, fenceToken: reservation.fenceToken },
-      { deadlineMs: ctx.deadlineMs, nowMs: () => ctx.nowMs(), signal: ctx.signal },
-    );
+    // The RPC also revalidates recipient email verification, email match, and opt-in state.
+    let emailContextRes: Awaited<ReturnType<typeof getReminderEmailContext>>;
+    try {
+      emailContextRes = await getReminderEmailContext(
+        deps.pool,
+        { jobId: job.id, leaseToken: job.leaseToken, workerId: deps.workerId },
+        {
+          deliveryId: parsed.data.deliveryId,
+          fenceToken: reservation.fenceToken,
+          expectedRecipientEmail: reservation.recipientEmail,
+        },
+        { deadlineMs: ctx.deadlineMs, nowMs: () => ctx.nowMs(), signal: ctx.signal },
+      );
+    } catch (error) {
+      if (ctx.signal.aborted) {
+        await finalizeBeforeSendFailure("retryable_failure", "ABORTED_BEFORE_SEND", 5_000);
+      }
+      const pgCode = extractSafeErrorCode(error);
+      if (pgCode && PERMANENT_PG_ERROR_CODES.has(pgCode)) {
+        await finalizeBeforeSendFailure(
+          "permanent_failure",
+          "CONTEXT_LOOKUP_PERMANENT_ERROR",
+          null,
+        );
+      }
+      await finalizeBeforeSendFailure(
+        "retryable_failure",
+        "CONTEXT_LOOKUP_FAILED",
+        computePreSendRetryDelayMs(),
+      );
+      throw new TransientJobError("CONTEXT_LOOKUP_FAILED");
+    }
 
     if (!emailContextRes.found) {
       const finalizedUnavailable = await finalizeEmailDelivery(
@@ -246,40 +339,36 @@ export function createEmailNotificationHandler(deps: EmailNotificationHandlerDep
 
     // Revalidate cancellation and lease ownership immediately before outbound HTTP I/O.
     if (ctx.signal.aborted) {
-      await finalizeEmailDelivery(
-        deps.pool,
-        { jobId: job.id, leaseToken: job.leaseToken, workerId: deps.workerId },
-        {
-          deliveryId: parsed.data.deliveryId,
-          fenceToken: reservation.fenceToken,
-          outcome: "retryable_failure",
-          errorCode: "ABORTED_BEFORE_SEND",
-          retryDelayMs: 5_000,
-        },
-        { deadlineMs: ctx.deadlineMs, nowMs: () => ctx.nowMs() },
-      ).catch(() => {});
-      throw new TransientJobError("ABORTED_BEFORE_SEND");
+      await finalizeBeforeSendFailure("retryable_failure", "ABORTED_BEFORE_SEND", 5_000);
     }
     ctx.assertLeaseHeld();
 
-    // Step 3: Outbound HTTPS send with ZERO database locks held.
-    // Single canonical enhanced template (never logs titles, descriptions, URLs, or tokens).
-    const baseOrigin = new URL(deps.appPublicOrigin).origin;
-    const unsubscribeUrl = `${baseOrigin}/unsubscribe?token=${encodeURIComponent(rawUnsubToken)}`;
-    const template = buildReminderEmailTemplate({
-      resourceId: emailContextRes.context.resourceId,
-      userTitle: emailContextRes.context.userTitle,
-      userDescription: emailContextRes.context.userDescription,
-      normalisedUrl: emailContextRes.context.normalisedUrl,
-      sourceHost: emailContextRes.context.sourceHost,
-      extractedTitle: emailContextRes.context.extractedTitle,
-      extractedDescription: emailContextRes.context.extractedDescription,
-      dueAtIso: reservation.dueAt.toISOString(),
-      scheduledTimezone: reservation.scheduledTimezone,
-      appPublicOrigin: baseOrigin,
-      unsubscribeUrl,
-    });
+    // Step 3: Compose single canonical enhanced template before outbound HTTPS send.
+    // Never logs titles, descriptions, URLs, or unsubscribe tokens.
+    let unsubscribeUrl: string;
+    let template: ReturnType<typeof buildReminderEmailTemplate>;
+    try {
+      const baseOrigin = new URL(deps.appPublicOrigin).origin;
+      unsubscribeUrl = `${baseOrigin}/unsubscribe?token=${encodeURIComponent(rawUnsubToken)}`;
+      template = buildReminderEmailTemplate({
+        resourceId: emailContextRes.context.resourceId,
+        userTitle: emailContextRes.context.userTitle,
+        userDescription: emailContextRes.context.userDescription,
+        normalisedUrl: emailContextRes.context.normalisedUrl,
+        sourceHost: emailContextRes.context.sourceHost,
+        extractedTitle: emailContextRes.context.extractedTitle,
+        extractedDescription: emailContextRes.context.extractedDescription,
+        dueAtIso: reservation.dueAt.toISOString(),
+        scheduledTimezone: reservation.scheduledTimezone,
+        appPublicOrigin: baseOrigin,
+        unsubscribeUrl,
+      });
+    } catch {
+      await finalizeBeforeSendFailure("permanent_failure", "TEMPLATE_COMPOSITION_FAILED", null);
+      throw new PermanentJobError("TEMPLATE_COMPOSITION_FAILED");
+    }
 
+    // Outbound HTTPS send with ZERO database locks held.
     const sendResult = await deps.adapter.send(
       {
         to: reservation.recipientEmail,
