@@ -25,6 +25,7 @@ import {
 } from "@saved-resources/database";
 import {
   APP_WORKING_NAME,
+  buildPasswordChangedTemplate,
   EXPECTED_SESSION_ID_HEADER,
   EXPECTED_USER_ID_HEADER,
   SESSION_CONTEXT_MISMATCH_CODE,
@@ -1575,11 +1576,15 @@ export async function buildApp(
       let notificationSent = false;
       if (emailAdapter) {
         try {
+          const tpl = buildPasswordChangedTemplate({
+            forgotPasswordUrl: new URL("/forgot-password", config.APP_PUBLIC_ORIGIN).toString(),
+          });
           await emailAdapter.send({
             kind: "password_changed",
             to: ctx.email,
-            subject: `Your ${APP_WORKING_NAME} password was changed`,
-            text: "Your account password was changed and other active sessions were signed out. If you did not make this change, reset your password immediately.",
+            subject: tpl.subject,
+            text: tpl.text,
+            html: tpl.html,
             createdAt: new Date().toISOString(),
           });
           notificationSent = true;

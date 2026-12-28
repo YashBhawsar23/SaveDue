@@ -1,0 +1,16 @@
+SaveDue
+========================================
+
+Verify your email address
+
+Hi Alexandria-Bartholomew-Longname-With-Unicode-📚-Example, welcome to SaveDue. Please confirm this email address to activate your account.
+
+This verification link is valid for 1 hour.
+
+Didn't create this account? You can safely ignore this email. No account will be activated until this email address is verified.
+
+Verify email address: https://savedue.example.invalid/api/auth/verify-email?token=FAKE_PREVIEW_LONG_VERIFY_TOKEN_abcdefghijklmnopqrstuvwxyz0123456789&callbackURL=%2Fverify-email%3Fverified%3Dtrue
+
+---
+This is an essential account verification email from SaveDue.
+For your security, SaveDue will never ask for your password by email.

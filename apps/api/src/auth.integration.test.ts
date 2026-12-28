@@ -81,6 +81,12 @@ async function registerAndVerify(name: string, email: string, password: string):
 
   const msg = emailAdapter.getLatestFor(email, "email_verification");
   expect(msg?.actionUrl).toBeTruthy();
+  expect(msg?.html).toContain("#2441d5");
+  expect(msg?.html).toContain("#fdf5e9");
+  expect(msg?.html).toContain("Verify email address");
+  expect(msg?.html?.toLowerCase()).not.toContain("unsubscribe");
+  expect(msg?.text).toContain(msg!.actionUrl!);
+  expect(msg?.text.toLowerCase()).not.toContain("unsubscribe");
 
   const verifyUrl = new URL(msg!.actionUrl!);
   const verifyRes = await app.inject({
@@ -363,6 +369,12 @@ describe("Stage 03 authentication lifecycle & security (real PostgreSQL 18.6)", 
 
     const resetMsg = emailAdapter.getLatestFor(email, "password_reset");
     expect(resetMsg?.actionUrl).toBeTruthy();
+    expect(resetMsg?.html).toContain("#2441d5");
+    expect(resetMsg?.html).toContain("Reset password");
+    expect(resetMsg?.html).toContain("30 minutes");
+    expect(resetMsg?.html?.toLowerCase()).not.toContain("unsubscribe");
+    expect(resetMsg?.text).toContain(resetMsg!.actionUrl!);
+    expect(resetMsg?.text.toLowerCase()).not.toContain("unsubscribe");
 
     // Extract token from callback URL path `/api/auth/reset-password/<token>`.
     const resetPath = new URL(resetMsg!.actionUrl!).pathname;

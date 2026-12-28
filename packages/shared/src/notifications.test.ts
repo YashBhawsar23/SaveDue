@@ -69,7 +69,7 @@ describe("Enhanced reminder email & shared notification helpers", () => {
     expect(tpl.text).not.toContain("Fallback Extracted Title");
 
     // HTML version uses SaveDue palette, table layout, inline styles, no scripts/remote images/trackers.
-    expect(tpl.html).toContain("It's time to revisit a saved link.");
+    expect(tpl.html).toContain("It&#39;s time to revisit a saved link.");
     expect(tpl.html).toContain("MDN Web Accessibility Guide");
     expect(tpl.html).toContain("developer.mozilla.org");
     expect(tpl.html).toContain("Practical guide to semantic HTML, focus management, and ARIA.");

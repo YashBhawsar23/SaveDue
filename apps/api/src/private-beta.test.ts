@@ -41,11 +41,12 @@ describe("DEPLOY-01 — BrevoEmailAdapter security & error semantics", () => {
     to: "secret-recipient@example.invalid",
     subject: "Reset your SaveDue password",
     text: "Reset link: https://savedue.example.invalid/api/auth/reset-password/SUPER_SECRET_TOKEN_987",
+    html: `<p><a href="https://savedue.example.invalid/api/auth/reset-password/SUPER_SECRET_TOKEN_987">Reset password</a></p>`,
     actionUrl: "https://savedue.example.invalid/api/auth/reset-password/SUPER_SECRET_TOKEN_987",
     createdAt: "2026-12-25T00:00:00.000Z",
   };
 
-  it("sends plain-text request to fixed official endpoint with api-key header, redirect:error, and zero query secrets", async () => {
+  it("sends HTML + plain-text request to fixed official endpoint with api-key header, redirect:error, and zero query secrets", async () => {
     let seenUrl = "";
     let seenInit: RequestInit | undefined;
     const adapter = new BrevoEmailAdapter({
@@ -71,7 +72,15 @@ describe("DEPLOY-01 — BrevoEmailAdapter security & error semantics", () => {
     expect(headers["api-key"]).toBe("xkeysib-synthetic-test-key-1234567890");
     const payload = JSON.parse(String(seenInit?.body)) as Record<string, unknown>;
     expect(payload.textContent).toBe(sampleMessage.text);
-    expect(payload).not.toHaveProperty("htmlContent");
+    expect(payload.htmlContent).toBe(sampleMessage.html);
+
+    // Omitting html keeps plain-text-only callers backwards compatible.
+    const plainOnly = { ...sampleMessage };
+    delete (plainOnly as { html?: string }).html;
+    await adapter.send(plainOnly);
+    const plainPayload = JSON.parse(String(seenInit?.body)) as Record<string, unknown>;
+    expect(plainPayload.textContent).toBe(plainOnly.text);
+    expect(plainPayload).not.toHaveProperty("htmlContent");
   });
 
   it("maps provider failures, redirects, timeouts, network errors, and malformed responses cleanly without leaking secrets or retrying", async () => {

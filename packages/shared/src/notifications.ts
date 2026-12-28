@@ -1,6 +1,21 @@
 import { isValidIanaTimezone } from "./auth-validation.js";
 import { APP_DISPLAY_NAME } from "./constants.js";
+import {
+  EMAIL_THEME,
+  escapeEmailHtml,
+  renderEmailDocument,
+  renderEmailEyebrow,
+  renderEmailHeading,
+  renderEmailInfoCard,
+  renderEmailParagraph,
+  renderEmailPrimaryButton,
+  renderEmailSecondaryActions,
+  sanitizeEmailInlineText,
+  truncateEmailCodePoints,
+} from "./email-templates.js";
 import { formatUtcToLocalInputs } from "./reminders.js";
+
+export { escapeEmailHtml };
 
 export const NOTIFICATION_IN_APP_JOB_TYPE = "reminder.notify_in_app" as const;
 export const NOTIFICATION_EMAIL_JOB_TYPE = "reminder.send_email" as const;
@@ -77,14 +92,7 @@ function stripControlChars(raw: string): string {
  * supplementary symbols) are never split mid-character.
  */
 export function truncateUnicodeCodePoints(raw: string, maxCodePoints: number): string {
-  const limit = Math.max(1, Math.floor(maxCodePoints));
-  const points = Array.from(raw);
-  if (points.length <= limit) return raw;
-  const sliced = points.slice(0, Math.max(1, limit - 1)).join("");
-  const lastSpace = sliced.lastIndexOf(" ");
-  const boundary =
-    lastSpace >= Math.floor(sliced.length * 0.65) ? sliced.slice(0, lastSpace) : sliced;
-  return `${boundary.trimEnd()}…`;
+  return truncateEmailCodePoints(raw, maxCodePoints);
 }
 
 /**
@@ -109,22 +117,7 @@ export function sanitizeEmailField(
   raw: string | null | undefined,
   maxCodePoints: number,
 ): string | null {
-  if (typeof raw !== "string") return null;
-  const cleaned = stripControlChars(raw).replace(/\s+/g, " ").trim();
-  if (!cleaned) return null;
-  return truncateUnicodeCodePoints(cleaned, maxCodePoints);
-}
-
-/**
- * Escapes untrusted dynamic text and attribute values for safe email HTML output.
- */
-export function escapeEmailHtml(raw: string): string {
-  return raw
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
+  return sanitizeEmailInlineText(raw, maxCodePoints);
 }
 
 function isSafeHostnameShape(candidate: string): boolean {
@@ -347,151 +340,54 @@ export function buildReminderEmailTemplate(
   ];
   const text = textLines.join("\n");
 
-  const escApp = escapeEmailHtml(APP_DISPLAY_NAME);
   const escTitle = escapeEmailHtml(title);
   const escHostname = hostname ? escapeEmailHtml(hostname) : null;
   const escDescription = description ? escapeEmailHtml(description) : null;
   const escFormattedLocal = escapeEmailHtml(formattedLocal);
   const escTimezone = escapeEmailHtml(safeTimezone);
-  const escResourceUrl = escapeEmailHtml(resourceUrl);
-  const escSettingsUrl = escapeEmailHtml(settingsUrl);
-  const escUnsubscribeUrl = escapeEmailHtml(unsubscribeUrl);
 
-  const html = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="color-scheme" content="light dark" />
-  <meta name="supported-color-schemes" content="light dark" />
-  <title>${escapeEmailHtml(subject)}</title>
-  <style>
-    @media only screen and (max-width: 620px) {
-      .sd-outer-cell { padding: 20px 12px !important; }
-      .sd-card-cell { padding: 24px 18px !important; }
-      .sd-resource-cell { padding: 16px 14px !important; }
-      .sd-heading { font-size: 21px !important; line-height: 27px !important; }
-      .sd-sec-btn { display: block !important; width: 100% !important; box-sizing: border-box !important; text-align: center !important; margin: 0 0 10px 0 !important; }
-    }
-  </style>
-</head>
-<body style="margin:0;padding:0;background-color:#fdf5e9;color:#211915;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;">
-  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;border-collapse:collapse;background-color:#fdf5e9;">
-    <tr>
-      <td class="sd-outer-cell" align="center" style="padding:32px 16px;">
-        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;max-width:600px;border-collapse:collapse;">
-          <!-- Brand Header -->
-          <tr>
-            <td style="padding:0 4px 18px 4px;">
-              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
-                <tr>
-                  <td style="vertical-align:middle;padding-right:10px;">
-                    <span style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;background-color:#ffd641;border:2px solid #211915;border-radius:8px;color:#211915;font-size:15px;font-weight:800;">&#9733;</span>
-                  </td>
-                  <td style="vertical-align:middle;">
-                    <span style="font-size:20px;line-height:24px;font-weight:800;letter-spacing:-0.02em;color:#211915;">${escApp}<span style="color:#2441d5;">.</span></span>
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
-
-          <!-- Main Card -->
-          <tr>
-            <td>
-              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;border-collapse:separate;border-spacing:0;background-color:#ffffff;border:2px solid #211915;border-bottom:4px solid #211915;border-radius:16px;">
-                <tr>
-                  <td class="sd-card-cell" style="padding:32px 28px;">
-                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;border-collapse:collapse;">
-                      <!-- Eyebrow Pill -->
-                      <tr>
-                        <td style="padding-bottom:14px;">
-                          <span style="display:inline-block;background-color:#fff2be;border:1.5px solid #211915;border-radius:999px;padding:3px 12px;font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:#211915;">Reminder due</span>
-                        </td>
-                      </tr>
-
-                      <!-- Heading & Supporting Text -->
-                      <tr>
-                        <td style="padding-bottom:8px;">
-                          <h1 class="sd-heading" style="margin:0;font-size:24px;line-height:30px;font-weight:800;letter-spacing:-0.02em;color:#211915;">It's time to revisit a saved link.</h1>
-                        </td>
-                      </tr>
-                      <tr>
-                        <td style="padding-bottom:20px;font-size:15px;line-height:22px;color:#4a3f39;">
-                          You scheduled a reminder for the following resource.
-                        </td>
-                      </tr>
-
-                      <!-- Resource Information Card -->
-                      <tr>
-                        <td style="padding-bottom:24px;">
-                          <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;border-collapse:separate;border-spacing:0;background-color:#fdf5e9;border:1.5px solid #85776e;border-radius:12px;">
-                            <tr>
-                              <td class="sd-resource-cell" style="padding:18px 20px;">${
-                                escHostname
-                                  ? `\n                                <p style="margin:0 0 6px 0;font-size:12px;line-height:16px;font-weight:700;letter-spacing:0.02em;color:#1a2f9e;word-break:break-word;overflow-wrap:anywhere;">${escHostname}</p>`
-                                  : ""
-                              }
-                                <p style="margin:0;font-size:18px;line-height:24px;font-weight:700;color:#211915;word-break:break-word;overflow-wrap:anywhere;">${escTitle}</p>${
-                                  escDescription
-                                    ? `\n                                <p style="margin:10px 0 0 0;font-size:14px;line-height:21px;color:#4a3f39;word-break:break-word;overflow-wrap:anywhere;">${escDescription}</p>`
-                                    : ""
-                                }
-                                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;border-collapse:collapse;margin-top:14px;border-top:1px solid #d9cfc0;">
+  const resourceCardInner = `${
+    escHostname
+      ? `                                <p style="margin:0 0 6px 0;font-size:12px;line-height:16px;font-weight:700;letter-spacing:0.02em;color:${EMAIL_THEME.royalBlueText};word-break:break-word;overflow-wrap:anywhere;">${escHostname}</p>\n`
+      : ""
+  }                                <p style="margin:0;font-size:18px;line-height:24px;font-weight:700;color:${EMAIL_THEME.charcoal};word-break:break-word;overflow-wrap:anywhere;">${escTitle}</p>${
+    escDescription
+      ? `\n                                <p style="margin:10px 0 0 0;font-size:14px;line-height:21px;color:${EMAIL_THEME.body};word-break:break-word;overflow-wrap:anywhere;">${escDescription}</p>`
+      : ""
+  }
+                                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;border-collapse:collapse;margin-top:14px;border-top:1px solid ${EMAIL_THEME.divider};">
                                   <tr>
-                                    <td style="padding-top:12px;font-size:13px;line-height:19px;color:#5e5049;">
-                                      <strong style="color:#211915;">Scheduled for:</strong> ${escFormattedLocal} &middot; ${escTimezone}<br />
-                                      <span style="font-size:12px;line-height:17px;color:#5e5049;">Delivery may occur shortly after the scheduled time.</span>
+                                    <td style="padding-top:12px;font-size:13px;line-height:19px;color:${EMAIL_THEME.muted};">
+                                      <strong style="color:${EMAIL_THEME.charcoal};">Scheduled for:</strong> ${escFormattedLocal} &middot; ${escTimezone}<br />
+                                      <span style="font-size:12px;line-height:17px;color:${EMAIL_THEME.muted};">Delivery may occur shortly after the scheduled time.</span>
                                     </td>
                                   </tr>
-                                </table>
-                              </td>
-                            </tr>
-                          </table>
-                        </td>
-                      </tr>
+                                </table>`;
 
-                      <!-- Primary Action -->
-                      <tr>
-                        <td style="padding-bottom:16px;">
-                          <a href="${escResourceUrl}" style="display:inline-block;background-color:#2441d5;color:#ffffff;border:2px solid #211915;border-radius:12px;padding:12px 24px;font-size:15px;line-height:20px;font-weight:700;text-decoration:none;text-align:center;">View saved link</a>
-                        </td>
-                      </tr>
-
-                      <!-- Supporting Note -->
-                      <tr>
-                        <td style="padding-bottom:24px;font-size:13px;line-height:20px;color:#5e5049;">
-                          Sign in to ${escApp} to open the original webpage, review your notes, or snooze, reschedule, or complete this reminder.
-                        </td>
-                      </tr>
-
-                      <!-- Secondary Preference & Unsubscribe Buttons -->
-                      <tr>
-                        <td style="border-top:1px solid #d9cfc0;padding-top:20px;">
-                          <a class="sd-sec-btn" href="${escSettingsUrl}" style="display:inline-block;background-color:#ffffff;color:#211915;border:1.5px solid #85776e;border-radius:10px;padding:9px 14px;margin:0 8px 8px 0;font-size:13px;line-height:18px;font-weight:600;text-decoration:none;">Manage email preferences</a>
-                          <a class="sd-sec-btn" href="${escUnsubscribeUrl}" style="display:inline-block;background-color:#ffffff;color:#211915;border:1.5px solid #85776e;border-radius:10px;padding:9px 14px;margin:0 0 8px 0;font-size:13px;line-height:18px;font-weight:600;text-decoration:none;">Unsubscribe</a>
-                        </td>
-                      </tr>
-                    </table>
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
-
-          <!-- Footer -->
-          <tr>
-            <td style="padding:18px 8px 0 8px;font-size:12px;line-height:18px;color:#5e5049;">
-              <p style="margin:0 0 6px 0;">You're receiving this email because you scheduled a reminder in ${escApp}.</p>
-              <p style="margin:0;">Reminder emails include the saved link's title, website name, and a short description when available. Private notes are never included. Unsubscribing opens a confirmation page so automated email scanners cannot change your settings.</p>
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
+  const html = renderEmailDocument({
+    subject,
+    sectionsHtml: [
+      renderEmailEyebrow("Reminder due"),
+      renderEmailHeading("It's time to revisit a saved link."),
+      renderEmailParagraph("You scheduled a reminder for the following resource.", {
+        paddingBottomPx: 20,
+      }),
+      renderEmailInfoCard(resourceCardInner, { paddingBottomPx: 24 }),
+      renderEmailPrimaryButton("View saved link", resourceUrl, { paddingBottomPx: 16 }),
+      renderEmailParagraph(
+        `Sign in to ${APP_DISPLAY_NAME} to open the original webpage, review your notes, or snooze, reschedule, or complete this reminder.`,
+        { paddingBottomPx: 24, size: "supporting" },
+      ),
+      renderEmailSecondaryActions([
+        { label: "Manage email preferences", href: settingsUrl },
+        { label: "Unsubscribe", href: unsubscribeUrl },
+      ]),
+    ],
+    footerLines: [
+      `You're receiving this email because you scheduled a reminder in ${APP_DISPLAY_NAME}.`,
+      "Reminder emails include the saved link's title, website name, and a short description when available. Private notes are never included. Unsubscribing opens a confirmation page so automated email scanners cannot change your settings.",
+    ],
+  });
 
   return { subject, text, html };
 }

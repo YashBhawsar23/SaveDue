@@ -8,7 +8,12 @@ import {
   getCredentialPasswordHash,
   withUserTransaction,
 } from "@saved-resources/database";
-import { APP_WORKING_NAME, normalizeEmail } from "@saved-resources/shared";
+import {
+  APP_WORKING_NAME,
+  buildEmailVerificationTemplate,
+  buildPasswordResetTemplate,
+  normalizeEmail,
+} from "@saved-resources/shared";
 import { betterAuth } from "better-auth";
 import { PostgresDialect } from "kysely";
 import type { Pool } from "pg";
@@ -293,19 +298,18 @@ export function createAuthInstance({
       },
       sendResetPassword: async ({ user, url }) => {
         const trustedResetUrl = rewriteUrlToTrustedOrigin(url, config.API_PUBLIC_ORIGIN);
+        const tpl = buildPasswordResetTemplate({
+          resetUrl: trustedResetUrl,
+          expiresInSeconds: config.PASSWORD_RESET_EXPIRES_IN_SECONDS,
+          recipientName: user.name,
+        });
         try {
           await emailAdapter.send({
             kind: "password_reset",
             to: normalizeEmail(user.email),
-            subject: `Reset your ${APP_WORKING_NAME} password`,
-            text: [
-              "We received a request to reset the password for your account.",
-              "",
-              `Reset link (valid for ${Math.round(config.PASSWORD_RESET_EXPIRES_IN_SECONDS / 60)} minutes):`,
-              trustedResetUrl,
-              "",
-              "If you did not request this, you can safely ignore this email.",
-            ].join("\n"),
+            subject: tpl.subject,
+            text: tpl.text,
+            html: tpl.html,
             actionUrl: trustedResetUrl,
             createdAt: new Date().toISOString(),
           });
@@ -327,18 +331,17 @@ export function createAuthInstance({
       expiresIn: config.EMAIL_VERIFICATION_EXPIRES_IN_SECONDS,
       sendVerificationEmail: async ({ user, url }) => {
         const trustedVerifyUrl = rewriteUrlToTrustedOrigin(url, config.API_PUBLIC_ORIGIN);
+        const tpl = buildEmailVerificationTemplate({
+          verificationUrl: trustedVerifyUrl,
+          expiresInSeconds: config.EMAIL_VERIFICATION_EXPIRES_IN_SECONDS,
+          recipientName: user.name,
+        });
         await emailAdapter.send({
           kind: "email_verification",
           to: normalizeEmail(user.email),
-          subject: `Verify your ${APP_WORKING_NAME} email address`,
-          text: [
-            `Welcome to ${APP_WORKING_NAME}. Please verify your email address to activate your account.`,
-            "",
-            `Verification link (valid for ${Math.round(config.EMAIL_VERIFICATION_EXPIRES_IN_SECONDS / 3600)} hours):`,
-            trustedVerifyUrl,
-            "",
-            "If you did not create this account, you can safely ignore this email.",
-          ].join("\n"),
+          subject: tpl.subject,
+          text: tpl.text,
+          html: tpl.html,
           actionUrl: trustedVerifyUrl,
           createdAt: new Date().toISOString(),
         });

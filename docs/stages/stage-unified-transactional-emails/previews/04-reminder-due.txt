@@ -1,0 +1,23 @@
+SaveDue
+========================================
+
+It's time to revisit a saved link.
+
+You scheduled a reminder for the following resource:
+
+  Title: WCAG 2.2 Non-Text Contrast Checklist
+  Website: accessibility.example.invalid
+  Description: Practical review notes covering form control borders, focus indicators, and mobile tap targets.
+  Scheduled for: 2027-01-15 at 20:00 (UTC+05:30) — Asia/Kolkata
+  (Actual delivery may occur shortly after the scheduled time.)
+
+View saved link: https://savedue.example.invalid/app/resources/11111111-1111-4111-8111-111111111111
+
+Sign in to SaveDue to open the original webpage, review your notes, or snooze, reschedule, or complete this reminder.
+
+---
+Manage email preferences: https://savedue.example.invalid/settings
+Unsubscribe (confirmation required): https://savedue.example.invalid/unsubscribe?token=FAKE_PREVIEW_UNSUB_TOKEN_0123456789abcdef
+
+You're receiving this email because you scheduled a reminder in SaveDue.
+Reminder emails include the saved link's title, website name, and a short description when available. Private notes are never included.
