@@ -65,7 +65,7 @@ export function NotificationPreferencesCard() {
   return (
     <section
       aria-labelledby="notification-preferences-heading"
-      className="space-y-4 rounded-xl border border-border bg-surface p-5 sm:p-6"
+      className="space-y-4 rounded-2xl border border-ink/20 bg-surface p-5 shadow-[3px_3px_0_0_rgba(33,25,21,0.07)] sm:p-6"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>

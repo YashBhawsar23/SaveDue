@@ -271,7 +271,9 @@ export function RemindersPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ink sm:text-3xl">Reminders</h1>
+          <h1 className="font-display text-2xl font-bold tracking-tight text-ink sm:text-3xl">
+            Reminders
+          </h1>
           <p className="mt-1 text-sm text-ink-secondary">
             One-time revisit reminders shown in your account timezone ({effectiveTimezone}).
           </p>
@@ -301,10 +303,10 @@ export function RemindersPage() {
                 setActionError(null);
                 setView(tab);
               }}
-              className={`rounded-full px-3.5 py-1.5 text-sm font-medium transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+              className={`rounded-full px-3.5 py-1.5 text-sm font-semibold transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
                 active
-                  ? "bg-accent text-accent-ink"
-                  : "border border-border bg-surface text-ink-secondary hover:bg-surface-subtle hover:text-ink"
+                  ? "border border-ink bg-accent text-accent-ink shadow-[2px_2px_0_0_var(--color-ink)]"
+                  : "border border-ink/20 bg-surface text-ink-secondary hover:border-ink/45 hover:bg-surface-subtle hover:text-ink"
               }`}
             >
               {tab === "upcoming" ? "Upcoming" : "Overdue"}
@@ -364,17 +366,19 @@ export function RemindersPage() {
               return (
                 <li
                   key={item.id}
-                  className="space-y-3 rounded-xl border border-border bg-surface p-4 sm:p-5"
+                  className="space-y-3 rounded-2xl border border-ink/20 bg-surface p-4 shadow-[3px_3px_0_0_rgba(33,25,21,0.07)] sm:p-5"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Badge tone={item.isOverdue ? "danger" : "accent"}>
-                          <IconClock className="mr-1 h-3 w-3" />
+                        <Badge
+                          tone={item.isOverdue ? "danger" : "accent"}
+                          icon={<IconClock className="h-3 w-3" />}
+                        >
                           {item.isOverdue ? "Overdue" : "Scheduled"}
                         </Badge>
                         {item.source === "ai_deadline" ? (
-                          <Badge tone="warning">From confirmed deadline</Badge>
+                          <Badge tone="ai">From confirmed deadline</Badge>
                         ) : null}
                         {item.resource.progressStatus === "reviewed" ? (
                           <Badge tone="neutral">Reviewed</Badge>

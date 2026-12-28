@@ -554,7 +554,9 @@ function EditResourceForm({ initial, userId }: { initial: ResourceDetail; userId
           <span>Back to link</span>
         </Link>
         <div className="mt-3 flex flex-wrap items-baseline justify-between gap-2">
-          <h1 className="text-2xl font-semibold tracking-tight text-ink sm:text-3xl">Edit link</h1>
+          <h1 className="font-display text-2xl font-bold tracking-tight text-ink sm:text-3xl">
+            Edit link
+          </h1>
           {conflict ? (
             <span className="font-mono text-xs text-warning">
               Editing v{snapshot.version}
@@ -690,7 +692,7 @@ function EditResourceForm({ initial, userId }: { initial: ResourceDetail; userId
       <form
         onSubmit={(e) => void handleSubmit(e)}
         noValidate
-        className="space-y-5 rounded-xl border border-border bg-surface p-5 sm:p-6"
+        className="space-y-5 rounded-2xl border border-ink/20 bg-surface p-5 shadow-[4px_4px_0_0_rgba(33,25,21,0.08)] sm:p-6"
       >
         {error ? (
           <Alert tone={conflict || duplicateId || deletedElsewhere ? "warning" : "error"}>

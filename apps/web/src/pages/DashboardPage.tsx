@@ -74,9 +74,9 @@ function enrichmentBadgeMeta(status: EnrichmentStatus): { label: string; tone: B
     case "queued":
       return { label: "AI queued", tone: "neutral" };
     case "processing":
-      return { label: "AI enriching", tone: "accent" };
+      return { label: "AI enriching", tone: "ai" };
     case "completed":
-      return { label: "AI ready", tone: "success" };
+      return { label: "AI ready", tone: "ai" };
     case "quota_limited":
       return { label: "AI quota limit", tone: "warning" };
     case "failed":
@@ -140,21 +140,23 @@ function StatTile({
         : "text-ink";
   const borderClass =
     tone === "danger" && value > 0
-      ? "border-danger-border bg-danger-subtle/30"
-      : "border-border bg-surface";
-  const tileClass = `block w-full rounded-xl border p-3.5 text-left transition-none hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${borderClass}`;
+      ? "border-2 border-danger-border bg-danger-subtle/50"
+      : tone === "accent" && value > 0
+        ? "border border-ink/25 bg-accent-subtle/40 shadow-[2px_2px_0_0_rgba(33,25,21,0.06)]"
+        : "border border-ink/20 bg-surface shadow-[2px_2px_0_0_rgba(33,25,21,0.06)]";
+  const tileClass = `block w-full rounded-2xl p-3.5 text-left transition-none hover:border-ink/50 hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${borderClass}`;
   if (onClick) {
     return (
       <button type="button" onClick={onClick} className={tileClass}>
         <p className="text-xs font-medium text-ink-secondary">{label}</p>
-        <p className={`mt-1 text-2xl font-semibold tabular-nums ${valueClass}`}>{value}</p>
+        <p className={`mt-1 font-display text-2xl font-bold tabular-nums ${valueClass}`}>{value}</p>
       </button>
     );
   }
   return (
     <Link to={to ?? "/app/dashboard"} className={tileClass}>
       <p className="text-xs font-medium text-ink-secondary">{label}</p>
-      <p className={`mt-1 text-2xl font-semibold tabular-nums ${valueClass}`}>{value}</p>
+      <p className={`mt-1 font-display text-2xl font-bold tabular-nums ${valueClass}`}>{value}</p>
     </Link>
   );
 }
@@ -245,7 +247,7 @@ function QuickSaveCard({ userId, onSaved }: { userId: string; onSaved: () => Pro
   return (
     <section
       aria-labelledby="quick-save-heading"
-      className="rounded-xl border border-border bg-surface p-4 sm:p-5"
+      className="rounded-2xl border-2 border-ink bg-surface p-4 shadow-[4px_4px_0_0_var(--color-ink)] sm:p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -603,7 +605,9 @@ export function DashboardPage() {
     <div className="mx-auto max-w-6xl space-y-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ink">Dashboard</h1>
+          <h1 className="font-display text-2xl font-bold tracking-tight text-ink sm:text-3xl">
+            Dashboard
+          </h1>
           <p className="mt-1 text-sm text-ink-secondary">
             Actionable overview of your saved links, reminders, processing, and notifications.
           </p>
@@ -730,7 +734,7 @@ export function DashboardPage() {
           <div className="grid gap-4 lg:grid-cols-2">
             <section
               aria-labelledby="dashboard-overdue-heading"
-              className="rounded-xl border border-border bg-surface p-4 sm:p-5"
+              className="rounded-2xl border border-ink/20 bg-surface p-4 shadow-[3px_3px_0_0_rgba(33,25,21,0.07)] sm:p-5"
             >
               <div className="flex items-center justify-between gap-2">
                 <h2
@@ -796,7 +800,7 @@ export function DashboardPage() {
 
             <section
               aria-labelledby="dashboard-upcoming-heading"
-              className="rounded-xl border border-border bg-surface p-4 sm:p-5"
+              className="rounded-2xl border border-ink/20 bg-surface p-4 shadow-[3px_3px_0_0_rgba(33,25,21,0.07)] sm:p-5"
             >
               <div className="flex items-center justify-between gap-2">
                 <h2
@@ -864,7 +868,7 @@ export function DashboardPage() {
           {/* Inbox Triage */}
           <section
             aria-labelledby="dashboard-inbox-heading"
-            className="rounded-xl border border-border bg-surface p-4 sm:p-5"
+            className="rounded-2xl border border-ink/20 bg-surface p-4 shadow-[3px_3px_0_0_rgba(33,25,21,0.07)] sm:p-5"
           >
             <div className="flex items-center justify-between gap-2">
               <h2 id="dashboard-inbox-heading" className="text-base font-semibold text-ink">
@@ -973,7 +977,7 @@ export function DashboardPage() {
           <div className="grid gap-4 lg:grid-cols-2">
             <section
               aria-labelledby="dashboard-recent-heading"
-              className="rounded-xl border border-border bg-surface p-4 sm:p-5"
+              className="rounded-2xl border border-ink/20 bg-surface p-4 shadow-[3px_3px_0_0_rgba(33,25,21,0.07)] sm:p-5"
             >
               <div className="flex items-center justify-between gap-2">
                 <h2 id="dashboard-recent-heading" className="text-base font-semibold text-ink">
@@ -1020,7 +1024,7 @@ export function DashboardPage() {
 
             <section
               aria-labelledby="dashboard-favourites-heading"
-              className="rounded-xl border border-border bg-surface p-4 sm:p-5"
+              className="rounded-2xl border border-ink/20 bg-surface p-4 shadow-[3px_3px_0_0_rgba(33,25,21,0.07)] sm:p-5"
             >
               <div className="flex items-center justify-between gap-2">
                 <h2
@@ -1085,7 +1089,7 @@ export function DashboardPage() {
               ref={processingSectionRef}
               id="dashboard-processing"
               aria-labelledby="dashboard-processing-heading"
-              className="scroll-mt-4 rounded-xl border border-border bg-surface p-4 sm:p-5"
+              className="scroll-mt-4 rounded-2xl border border-ink/20 bg-surface p-4 shadow-[3px_3px_0_0_rgba(33,25,21,0.07)] sm:p-5"
             >
               <div className="flex items-center justify-between gap-2">
                 <h2
@@ -1196,7 +1200,7 @@ export function DashboardPage() {
 
             <section
               aria-labelledby="dashboard-notifications-heading"
-              className="rounded-xl border border-border bg-surface p-4 sm:p-5"
+              className="rounded-2xl border border-ink/20 bg-surface p-4 shadow-[3px_3px_0_0_rgba(33,25,21,0.07)] sm:p-5"
             >
               <div className="flex items-center justify-between gap-2">
                 <h2

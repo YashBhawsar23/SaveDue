@@ -2,16 +2,18 @@ export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "dang
 export type ButtonSize = "sm" | "md" | "icon";
 
 const BASE =
-  "inline-flex items-center justify-center gap-1.5 rounded-lg font-medium whitespace-nowrap transition-none focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-55";
+  "inline-flex items-center justify-center gap-1.5 rounded-xl font-semibold whitespace-nowrap transition-[background-color,border-color,color,box-shadow,transform] duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-55 disabled:shadow-none";
 
 const VARIANTS: Record<ButtonVariant, string> = {
-  primary: "bg-accent text-accent-ink hover:bg-accent-hover focus-visible:outline-accent",
+  primary:
+    "border-2 border-ink bg-accent text-accent-ink shadow-[2px_2px_0_0_var(--color-ink)] hover:bg-accent-hover active:translate-x-[1px] active:translate-y-[1px] active:shadow-none focus-visible:outline-accent",
   secondary:
-    "border border-border-strong bg-surface text-ink hover:bg-surface-subtle focus-visible:outline-accent",
+    "border border-ink/30 bg-surface text-ink hover:border-ink hover:bg-surface-subtle focus-visible:outline-accent",
   ghost: "text-ink-secondary hover:bg-surface-subtle hover:text-ink focus-visible:outline-accent",
-  danger: "bg-danger text-white hover:bg-danger-hover focus-visible:outline-danger",
+  danger:
+    "border-2 border-ink bg-danger text-white shadow-[2px_2px_0_0_var(--color-ink)] hover:bg-danger-hover active:translate-x-[1px] active:translate-y-[1px] active:shadow-none focus-visible:outline-danger",
   "danger-outline":
-    "border border-danger-border bg-danger-subtle text-danger hover:bg-[#fee4e2] focus-visible:outline-danger",
+    "border border-danger-border bg-danger-subtle text-danger hover:bg-danger-soft-hover focus-visible:outline-danger",
 };
 
 const SIZES: Record<ButtonSize, string> = {

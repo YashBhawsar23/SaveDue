@@ -9,7 +9,8 @@ import { Alert } from "../ui/Alert.js";
 import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 
-const CARD_CLASS = "rounded-xl border border-border bg-surface p-5 sm:p-6";
+const CARD_CLASS =
+  "rounded-2xl border-2 border-ai-border bg-ai-subtle/60 p-5 shadow-[3px_3px_0_0_rgba(75,43,138,0.08)] sm:p-6";
 
 /**
  * Transparent opt-in AI consent control rendered inside Account settings.
@@ -90,11 +91,7 @@ export function AiPreferencesCard() {
         {data ? (
           <Badge
             tone={
-              data.serverAiAvailable
-                ? data.aiEnrichmentEnabled
-                  ? "success"
-                  : "neutral"
-                : "neutral"
+              data.serverAiAvailable ? (data.aiEnrichmentEnabled ? "ai" : "neutral") : "neutral"
             }
           >
             {!data.serverAiAvailable

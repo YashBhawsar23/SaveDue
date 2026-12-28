@@ -405,7 +405,7 @@ export function EnrichmentPanel({
     return (
       <section
         aria-label="AI suggestions"
-        className="rounded-lg border border-border bg-surface-subtle/60 p-4"
+        className="rounded-2xl border-2 border-ai-border bg-ai-subtle/60 p-4 sm:p-5"
       >
         <p className="text-sm text-ink-muted">Loading AI suggestions…</p>
       </section>
@@ -417,7 +417,7 @@ export function EnrichmentPanel({
   return (
     <section
       aria-labelledby="ai-enrichment-heading"
-      className="space-y-3 rounded-lg border border-dashed border-border-strong bg-surface-subtle/60 p-4"
+      className="space-y-3 rounded-2xl border-2 border-ai-border bg-ai-subtle/60 p-4 sm:p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -432,9 +432,9 @@ export function EnrichmentPanel({
             ) : data.status === "queued" ? (
               <Badge tone="neutral">Queued</Badge>
             ) : data.status === "processing" ? (
-              <Badge tone="accent">Enriching</Badge>
+              <Badge tone="ai">Enriching</Badge>
             ) : data.status === "completed" ? (
-              <Badge tone="success">AI-generated</Badge>
+              <Badge tone="ai">AI-generated</Badge>
             ) : data.status === "quota_limited" ? (
               <Badge tone="warning">Quota limited</Badge>
             ) : (
@@ -510,7 +510,7 @@ export function EnrichmentPanel({
       ) : null}
 
       {data.status === "completed" && data.enrichmentId ? (
-        <div className="space-y-4 border-t border-border pt-3">
+        <div className="space-y-4 border-t border-ai-border/60 pt-3">
           <p className="text-xs text-ink-muted">
             Unverified AI-generated suggestions ({data.provider ?? "unknown"} /{" "}
             {data.model ?? "unknown"}, prompt {data.promptVersion ?? "v1"}). Review carefully before
@@ -791,7 +791,7 @@ export function EnrichmentPanel({
                 {data.deadlineCandidates.map((d, idx) => (
                   <li
                     key={`${idx}-${d.label}`}
-                    className="space-y-1.5 rounded-md border border-border bg-surface p-3"
+                    className="space-y-1.5 rounded-xl border border-ai-border/70 bg-surface p-3"
                   >
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium text-ink">{d.label}</span>

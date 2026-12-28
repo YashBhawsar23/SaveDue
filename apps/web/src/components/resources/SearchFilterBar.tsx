@@ -416,7 +416,7 @@ export function SearchFilterBar({
               type="search"
               autoComplete="off"
               maxLength={SEARCH_QUERY_MAX_CODE_POINTS + 1}
-              placeholder="Search titles, URLs, tags, or notes…"
+              placeholder="Search links, tags, or notes…"
               aria-invalid={qError ? "true" : undefined}
               aria-describedby={qError ? "library-search-error" : undefined}
               value={draftQ}
@@ -440,7 +440,7 @@ export function SearchFilterBar({
                   scheduleDebouncedSearch(value);
                 }
               }}
-              className="w-full rounded-lg border border-border bg-surface py-2 pr-9 pl-9 text-sm text-ink placeholder:text-ink-muted focus:border-accent focus:outline-2 focus:outline-offset-0 focus:outline-accent"
+              className="w-full rounded-xl border border-ink/30 bg-surface py-2 pr-9 pl-9 text-sm text-ink placeholder:text-ink-muted focus:border-accent focus:outline-2 focus:outline-offset-0 focus:outline-accent"
             />
             {draftQ.length > 0 ? (
               <button
@@ -535,10 +535,10 @@ export function SearchFilterBar({
               type="button"
               aria-pressed={active}
               onClick={() => commitFilterPatch({ ...patch })}
-              className={`rounded-full px-3 py-1.5 text-xs font-medium transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
                 active
-                  ? "bg-accent text-accent-ink"
-                  : "border border-border bg-surface text-ink-secondary hover:bg-surface-subtle hover:text-ink"
+                  ? "border border-ink bg-accent text-accent-ink shadow-[2px_2px_0_0_var(--color-ink)]"
+                  : "border border-ink/20 bg-surface text-ink-secondary hover:border-ink/45 hover:bg-surface-subtle hover:text-ink"
               }`}
             >
               {label}
@@ -562,7 +562,7 @@ export function SearchFilterBar({
         <section
           id="desktop-filter-panel"
           aria-label="Search filters"
-          className="hidden rounded-xl border border-border bg-surface-subtle p-4 md:block"
+          className="hidden rounded-2xl border border-ink/20 bg-surface-subtle p-4 md:block"
         >
           {renderFilterFields("desktop-filter")}
         </section>

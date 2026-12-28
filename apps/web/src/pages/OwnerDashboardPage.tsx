@@ -44,9 +44,11 @@ function isRateLimitedError(error: unknown): boolean {
 
 function StatCard({ label, value, detail }: { label: string; value: number; detail: string }) {
   return (
-    <div className="min-w-0 rounded-xl border border-border bg-surface p-4 shadow-xs">
+    <div className="min-w-0 rounded-2xl border border-ink/20 bg-surface p-4 shadow-[3px_3px_0_0_rgba(33,25,21,0.07)]">
       <p className="text-xs font-medium tracking-wide text-ink-muted uppercase">{label}</p>
-      <p className="mt-1.5 text-2xl font-semibold tracking-tight text-ink tabular-nums">{value}</p>
+      <p className="mt-1.5 font-display text-2xl font-bold tracking-tight text-ink tabular-nums">
+        {value}
+      </p>
       <p className="mt-1 text-xs text-ink-secondary">{detail}</p>
     </div>
   );
@@ -225,7 +227,9 @@ function OwnerDashboardContent({
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-semibold tracking-tight text-ink">Owner overview</h1>
+            <h1 className="font-display text-2xl font-bold tracking-tight text-ink sm:text-3xl">
+              Owner overview
+            </h1>
             <Badge tone="neutral">Read-only</Badge>
           </div>
           <p className="mt-1 text-sm text-ink-secondary">
@@ -384,7 +388,7 @@ function OwnerDashboardContent({
             description="Accounts will appear here as users register."
           />
         ) : (
-          <div className="min-w-0 overflow-hidden rounded-xl border border-border bg-surface shadow-xs">
+          <div className="min-w-0 overflow-hidden rounded-2xl border border-ink/20 bg-surface shadow-[3px_3px_0_0_rgba(33,25,21,0.07)]">
             {/* Desktop / tablet semantic table */}
             <div className="hidden overflow-x-auto sm:block">
               <table className="w-full table-fixed border-collapse text-left text-sm">

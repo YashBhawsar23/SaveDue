@@ -23,7 +23,8 @@ import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
 import { queryKeys } from "../lib/query-keys.js";
 import { useRouter } from "../router-hooks.js";
 
-const CARD_CLASS = "rounded-xl border border-border bg-surface p-5 sm:p-6";
+const CARD_CLASS =
+  "rounded-2xl border border-ink/20 bg-surface p-5 shadow-[3px_3px_0_0_rgba(33,25,21,0.07)] sm:p-6";
 
 function formatUtcTimestamp(iso: string): string {
   const date = new Date(iso);
@@ -66,7 +67,7 @@ export function AccountOverviewPage() {
           <p className="text-xs font-semibold tracking-wider text-accent uppercase">Account</p>
           <h1
             id="account-home-heading"
-            className="mt-1 break-words text-2xl font-semibold tracking-tight text-ink sm:text-3xl"
+            className="mt-1 font-display break-words text-2xl font-bold tracking-tight text-ink sm:text-3xl"
           >
             Welcome, {account.user.name}
           </h1>
@@ -208,7 +209,7 @@ export function ProfileSettingsPage() {
 
   return (
     <section aria-labelledby="profile-heading" className={`mx-auto max-w-2xl ${CARD_CLASS}`}>
-      <h1 id="profile-heading" className="text-2xl font-semibold tracking-tight text-ink">
+      <h1 id="profile-heading" className="font-display text-2xl font-bold tracking-tight text-ink">
         Profile settings
       </h1>
       <p className="mt-1.5 text-sm text-ink-secondary">
@@ -356,7 +357,10 @@ export function ChangePasswordPage() {
 
   return (
     <section aria-labelledby="change-pw-heading" className={`mx-auto max-w-2xl ${CARD_CLASS}`}>
-      <h1 id="change-pw-heading" className="text-2xl font-semibold tracking-tight text-ink">
+      <h1
+        id="change-pw-heading"
+        className="font-display text-2xl font-bold tracking-tight text-ink"
+      >
         Change password
       </h1>
       <p className="mt-1.5 text-sm text-ink-secondary">
@@ -518,7 +522,10 @@ export function SessionsPage() {
     <section aria-labelledby="sessions-heading" className={`mx-auto max-w-2xl ${CARD_CLASS}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 id="sessions-heading" className="text-2xl font-semibold tracking-tight text-ink">
+          <h1
+            id="sessions-heading"
+            className="font-display text-2xl font-bold tracking-tight text-ink"
+          >
             Active sessions
           </h1>
           <p className="mt-1 text-sm text-ink-secondary">
@@ -648,9 +655,12 @@ export function DeleteAccountPage() {
   return (
     <section
       aria-labelledby="delete-heading"
-      className="mx-auto max-w-2xl rounded-xl border border-danger-border bg-surface p-5 sm:p-6"
+      className="mx-auto max-w-2xl rounded-2xl border-2 border-danger-border bg-surface p-5 shadow-[3px_3px_0_0_rgba(166,27,27,0.1)] sm:p-6"
     >
-      <h1 id="delete-heading" className="text-2xl font-semibold tracking-tight text-danger">
+      <h1
+        id="delete-heading"
+        className="font-display text-2xl font-bold tracking-tight text-danger"
+      >
         Delete account permanently
       </h1>
       <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
