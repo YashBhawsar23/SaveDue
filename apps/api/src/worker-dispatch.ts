@@ -5,6 +5,19 @@ import { fileURLToPath } from "node:url";
 import { inspectQueueStats, parseEffectiveConnectionTarget } from "@saved-resources/database";
 
 type QueueInspectionStats = Awaited<ReturnType<typeof inspectQueueStats>>;
+import {
+  AI_ERROR_CODES,
+  APPROVED_PROVIDER_MODEL_LIMITS,
+  sanitizeAiFinishReason,
+  sanitizeAiProviderErrorCode,
+  sanitizeAiValidationCategory,
+  sanitizeAiValidationField,
+  type AiErrorCode,
+  type AiFinishReason,
+  type AiProviderErrorCode,
+  type AiValidationCategory,
+  type AiValidationField,
+} from "@saved-resources/shared/enrichment";
 import { toSafeErrorMeta } from "@saved-resources/shared/logging";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
@@ -32,6 +45,137 @@ export const DEFAULT_DISPATCH_MIN_CLAIM_BUDGET_MS = 25_000;
 
 const MAX_WORKER_LINE_BYTES = 4_096;
 const MAX_WORKER_LINES_PER_RUN = 200;
+const MAX_AI_DIAGNOSTIC_LOGS_PER_RUN = 10;
+
+const ALLOWED_AI_PROVIDERS = new Set(["groq", "disabled", "test-deterministic"]);
+const ALLOWED_AI_MODELS = new Set<string>([
+  ...Object.keys(APPROVED_PROVIDER_MODEL_LIMITS.groq),
+  "deterministic-fixture-v1",
+  "none",
+]);
+const ALLOWED_AI_ERROR_CODES = new Set<string>(AI_ERROR_CODES);
+
+export interface AiFailureDiagnostic {
+  event: "enrichment.provider_failed" | "enrichment.invalid_output";
+  provider: string | null;
+  model: string | null;
+  errorCode: AiErrorCode | "unknown";
+  retryable: boolean | null;
+  httpStatus: number | null;
+  finishReason: AiFinishReason | null;
+  providerErrorCode: AiProviderErrorCode | null;
+  validationCategory: AiValidationCategory | null;
+  validationField: AiValidationField | null;
+  attempt: number | null;
+  maxAttempts: number | null;
+  isFinalAttempt: boolean | null;
+  durationMs: number | null;
+  responseBytes: number | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  reasoningTokens: number | null;
+  totalTokens: number | null;
+  estimatedTokens: number | null;
+}
+
+export interface AiSuccessDiagnostic {
+  event: "enrichment.completed";
+  provider: string | null;
+  model: string | null;
+  isSynthetic: boolean | null;
+  finishReason: AiFinishReason | null;
+  attempt: number | null;
+  durationMs: number | null;
+  responseBytes: number | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  reasoningTokens: number | null;
+  totalTokens: number | null;
+  estimatedTokens: number | null;
+}
+
+function safeNullableInt(value: unknown, max = 10_000_000): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max
+    ? value
+    : null;
+}
+
+function safeNullableHttpStatus(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599
+    ? value
+    : null;
+}
+
+function extractAllowlistedAiDiagnostic(
+  event: "enrichment.provider_failed" | "enrichment.invalid_output",
+  obj: Record<string, unknown>,
+): AiFailureDiagnostic {
+  const provider =
+    typeof obj.provider === "string" && ALLOWED_AI_PROVIDERS.has(obj.provider)
+      ? obj.provider
+      : null;
+  const model =
+    typeof obj.model === "string" && ALLOWED_AI_MODELS.has(obj.model) ? obj.model : null;
+  const errorCode =
+    typeof obj.errorCode === "string" && ALLOWED_AI_ERROR_CODES.has(obj.errorCode)
+      ? (obj.errorCode as AiErrorCode)
+      : "unknown";
+  return {
+    event,
+    provider,
+    model,
+    errorCode,
+    retryable: typeof obj.retryable === "boolean" ? obj.retryable : null,
+    httpStatus: safeNullableHttpStatus(obj.httpStatus),
+    finishReason:
+      obj.finishReason === null || obj.finishReason === undefined
+        ? null
+        : sanitizeAiFinishReason(obj.finishReason),
+    providerErrorCode:
+      obj.providerErrorCode === null || obj.providerErrorCode === undefined
+        ? null
+        : sanitizeAiProviderErrorCode(obj.providerErrorCode),
+    validationCategory: sanitizeAiValidationCategory(obj.validationCategory),
+    validationField: sanitizeAiValidationField(obj.validationField),
+    attempt: safeNullableInt(obj.attempt, 100),
+    maxAttempts: safeNullableInt(obj.maxAttempts, 100),
+    isFinalAttempt: typeof obj.isFinalAttempt === "boolean" ? obj.isFinalAttempt : null,
+    durationMs: safeNullableInt(obj.durationMs, 300_000),
+    responseBytes: safeNullableInt(obj.responseBytes, 10_000_000),
+    promptTokens: safeNullableInt(obj.promptTokens),
+    completionTokens: safeNullableInt(obj.completionTokens),
+    reasoningTokens: safeNullableInt(obj.reasoningTokens),
+    totalTokens: safeNullableInt(obj.totalTokens),
+    estimatedTokens: safeNullableInt(obj.estimatedTokens),
+  };
+}
+
+function extractAllowlistedAiSuccessDiagnostic(obj: Record<string, unknown>): AiSuccessDiagnostic {
+  const provider =
+    typeof obj.provider === "string" && ALLOWED_AI_PROVIDERS.has(obj.provider)
+      ? obj.provider
+      : null;
+  const model =
+    typeof obj.model === "string" && ALLOWED_AI_MODELS.has(obj.model) ? obj.model : null;
+  return {
+    event: "enrichment.completed",
+    provider,
+    model,
+    isSynthetic: typeof obj.isSynthetic === "boolean" ? obj.isSynthetic : null,
+    finishReason:
+      obj.finishReason === null || obj.finishReason === undefined
+        ? null
+        : sanitizeAiFinishReason(obj.finishReason),
+    attempt: safeNullableInt(obj.attempt, 100),
+    durationMs: safeNullableInt(obj.durationMs, 300_000),
+    responseBytes: safeNullableInt(obj.responseBytes, 10_000_000),
+    promptTokens: safeNullableInt(obj.promptTokens),
+    completionTokens: safeNullableInt(obj.completionTokens),
+    reasoningTokens: safeNullableInt(obj.reasoningTokens),
+    totalTokens: safeNullableInt(obj.totalTokens),
+    estimatedTokens: safeNullableInt(obj.estimatedTokens),
+  };
+}
 
 const dispatchBodySchema = z
   .object({
@@ -315,6 +459,9 @@ export interface WorkerEventCounters {
   droppedLogLines: number;
   lastWorkerRssMb: number | null;
   peakWorkerRssMb: number | null;
+  aiFailureCounts?: Record<string, number>;
+  lastAiDiagnostic?: AiFailureDiagnostic | null;
+  lastAiSuccessDiagnostic?: AiSuccessDiagnostic | null;
 }
 
 export interface WorkerBatchRunSummary {
@@ -396,6 +543,7 @@ export function ingestAllowlistedWorkerLogLine(
   line: string,
   totals: WorkerEventCounters,
   run: WorkerBatchRunSummary,
+  onAiDiagnostic?: (diag: AiFailureDiagnostic) => void,
 ): boolean {
   const trimmed = line.trim();
   if (!trimmed.startsWith("{") || trimmed.length > MAX_WORKER_LINE_BYTES) return false;
@@ -420,12 +568,21 @@ export function ingestAllowlistedWorkerLogLine(
       return true;
     case "enrichment.completed":
       totals.aiSucceeded += 1;
+      totals.lastAiSuccessDiagnostic = extractAllowlistedAiSuccessDiagnostic(obj);
       return true;
     case "enrichment.budget_denied":
       totals.aiQuotaExhausted += 1;
       return true;
     case "enrichment.provider_failed":
-    case "enrichment.invalid_output":
+    case "enrichment.invalid_output": {
+      totals.aiProviderFailed += 1;
+      const diag = extractAllowlistedAiDiagnostic(event, obj);
+      if (!totals.aiFailureCounts) totals.aiFailureCounts = {};
+      totals.aiFailureCounts[diag.errorCode] = (totals.aiFailureCounts[diag.errorCode] ?? 0) + 1;
+      totals.lastAiDiagnostic = diag;
+      onAiDiagnostic?.(diag);
+      return true;
+    }
     case "enrichment.terminal_record_error":
       totals.aiProviderFailed += 1;
       return true;
@@ -816,6 +973,7 @@ function defaultRunWorkerChild(params: {
   maxOldSpaceMb: number;
   signal: AbortSignal;
   eventTotals: WorkerEventCounters;
+  onAiDiagnostic?: (diag: AiFailureDiagnostic) => void;
 }): Promise<WorkerDispatchOutcome> {
   const startedAt = Date.now();
   const env = buildSanitizedWorkerDispatchEnv(params.sourceEnv, params.mode, params.timeoutMs);
@@ -924,8 +1082,14 @@ function defaultRunWorkerChild(params: {
       });
     };
 
+    let aiDiagLogged = 0;
     const handleLine = (line: string) => {
-      ingestAllowlistedWorkerLogLine(line, params.eventTotals, runSummary);
+      ingestAllowlistedWorkerLogLine(line, params.eventTotals, runSummary, (diag) => {
+        if (aiDiagLogged < MAX_AI_DIAGNOSTIC_LOGS_PER_RUN) {
+          aiDiagLogged += 1;
+          params.onAiDiagnostic?.(diag);
+        }
+      });
     };
     const handleDropped = () => {
       params.eventTotals.droppedLogLines += 1;
@@ -1104,7 +1268,18 @@ export function registerWorkerDispatchRoutes(
       },
     },
     cleanup: { ...cleanupMetrics },
-    workerEvents: { ...eventTotals },
+    workerEvents: {
+      ...eventTotals,
+      ...(eventTotals.aiFailureCounts
+        ? { aiFailureCounts: { ...eventTotals.aiFailureCounts } }
+        : {}),
+      ...(eventTotals.lastAiDiagnostic
+        ? { lastAiDiagnostic: { ...eventTotals.lastAiDiagnostic } }
+        : {}),
+      ...(eventTotals.lastAiSuccessDiagnostic
+        ? { lastAiSuccessDiagnostic: { ...eventTotals.lastAiSuccessDiagnostic } }
+        : {}),
+    },
   });
 
   const recordRunDuration = (durationMs: number | undefined): void => {
@@ -1427,6 +1602,18 @@ export function registerWorkerDispatchRoutes(
             maxOldSpaceMb: config.WORKER_MAX_OLD_SPACE_MB,
             signal: controller.signal,
             eventTotals,
+            onAiDiagnostic: (diag) => {
+              const { event: sourceEvent, ...diagFields } = diag;
+              app.log.warn(
+                {
+                  ...(params.requestId ? { requestId: params.requestId } : {}),
+                  event: "worker_dispatch.ai_diagnostic",
+                  sourceEvent,
+                  ...diagFields,
+                },
+                "Sanitised AI enrichment failure diagnostic",
+              );
+            },
           });
 
       holdUntilChildExits = outcome.childExited === false ? outcome.exitedPromise : undefined;

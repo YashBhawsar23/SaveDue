@@ -1,11 +1,92 @@
 import { performance } from "node:perf_hooks";
-import { AI_LIMITS, type AllowlistedAiInput } from "@saved-resources/shared/enrichment";
+import {
+  AI_LIMITS,
+  sanitizeAiFinishReason,
+  sanitizeAiProviderErrorCode,
+  type AiProviderErrorCode,
+  type AllowlistedAiInput,
+} from "@saved-resources/shared/enrichment";
 import {
   ENRICHMENT_JSON_SCHEMA,
   ENRICHMENT_SYSTEM_PROMPT,
   buildBoundedEnrichmentUserPrompt,
 } from "../prompt.js";
-import type { AiAdapterCallOptions, AiAdapterCallResult, AiEnrichmentAdapter } from "../types.js";
+import type {
+  AiAdapterCallOptions,
+  AiAdapterCallResult,
+  AiEnrichmentAdapter,
+  AiTokenUsage,
+} from "../types.js";
+
+/** Strict hard cap (UTF-8 bytes) when inspecting non-2xx provider error bodies. */
+export const MAX_ERROR_BODY_BYTES = 4_096;
+/**
+ * Explicit hard cap (UTF-8 bytes) for the outer successful chat-completion JSON envelope.
+ * Allows overhead around the `AI_LIMITS.MAX_PROVIDER_RESPONSE_BYTES` (32 KiB) inner content,
+ * which is independently enforced by `validateAndNormalizeAiOutput`.
+ */
+export const MAX_PROVIDER_ENVELOPE_BYTES = AI_LIMITS.MAX_PROVIDER_RESPONSE_BYTES * 2;
+
+function safeTokenCount(raw: unknown): number | null {
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw <= 10_000_000
+    ? raw
+    : null;
+}
+
+function extractAllowlistedUsage(envelope: unknown): AiTokenUsage | undefined {
+  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) return undefined;
+  const rawUsage = (envelope as { usage?: unknown }).usage;
+  if (!rawUsage || typeof rawUsage !== "object" || Array.isArray(rawUsage)) return undefined;
+  const u = rawUsage as {
+    prompt_tokens?: unknown;
+    completion_tokens?: unknown;
+    total_tokens?: unknown;
+    completion_tokens_details?: { reasoning_tokens?: unknown } | null;
+  };
+  return {
+    promptTokens: safeTokenCount(u.prompt_tokens),
+    completionTokens: safeTokenCount(u.completion_tokens),
+    reasoningTokens: safeTokenCount(u.completion_tokens_details?.reasoning_tokens),
+    totalTokens: safeTokenCount(u.total_tokens),
+  };
+}
+
+/**
+ * Reads a bounded non-2xx provider error body strictly to classify an
+ * allowlisted provider error code.
+ * - Enforces an exact `MAX_ERROR_BODY_BYTES` (4,096 B) cap and cancels unread/oversized bodies.
+ * - Safe fallback: oversized, non-JSON, missing, or unallowlisted bodies yield `"unknown"`,
+ *   which callers classify conservatively as non-retryable `PROVIDER_REQUEST_FAILED`.
+ * - Timeout, cancellation, and stream-transport errors are intentionally NOT swallowed so
+ *   the outer catch preserves `PROVIDER_TIMEOUT`, `ENRICHMENT_CANCELLED`, and `PROVIDER_UNAVAILABLE`.
+ * - Raw messages, `failed_generation` text, and bodies are discarded immediately and NEVER
+ *   returned, logged, or trusted as structured error codes.
+ */
+async function readAllowlistedProviderErrorCode(response: Response): Promise<AiProviderErrorCode> {
+  try {
+    if (
+      !response.body ||
+      typeof (response.body as { getReader?: unknown }).getReader !== "function"
+    ) {
+      return "unknown";
+    }
+    const readRes = await readResponseTextBounded(response, MAX_ERROR_BODY_BYTES);
+    if (!readRes.ok) return "unknown";
+    try {
+      const parsed = JSON.parse(readRes.text) as {
+        error?: { code?: unknown; type?: unknown } | null;
+      };
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "unknown";
+      const code = sanitizeAiProviderErrorCode(parsed?.error?.code);
+      if (code !== "unknown") return code;
+      return sanitizeAiProviderErrorCode(parsed?.error?.type);
+    } catch {
+      return "unknown";
+    }
+  } finally {
+    await response.body?.cancel().catch(() => {});
+  }
+}
 
 export const GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions";
 
@@ -32,20 +113,28 @@ function parseBoundedRetryAfterMs(headerVal: string | null): number | undefined 
   return undefined;
 }
 
+/**
+ * Reads a UTF-8 response body strictly up to `maxBytes` (inclusive).
+ * Cancels the underlying stream immediately when `Content-Length` or streamed
+ * bytes exceed `maxBytes`. Propagates abort/timeout/transport exceptions so
+ * callers can classify them accurately.
+ */
 async function readResponseTextBounded(
   response: Response,
   maxBytes: number,
 ): Promise<{ ok: true; text: string } | { ok: false }> {
   const cl = response.headers.get("content-length");
   if (cl !== null) {
-    const num = Number(cl.trim());
-    if (!Number.isFinite(num) || num < 0 || num > maxBytes * 2) {
+    const trimmed = cl.trim();
+    const num = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+    if (!Number.isSafeInteger(num) || num < 0 || num > maxBytes) {
+      await response.body?.cancel().catch(() => {});
       return { ok: false };
     }
   }
   if (!response.body) {
     const text = await response.text();
-    if (Buffer.byteLength(text, "utf8") > maxBytes * 2) return { ok: false };
+    if (Buffer.byteLength(text, "utf8") > maxBytes) return { ok: false };
     return { ok: true, text };
   }
   const reader = response.body.getReader();
@@ -56,7 +145,7 @@ async function readResponseTextBounded(
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > maxBytes * 2) {
+      if (total > maxBytes) {
         await reader.cancel().catch(() => {});
         return { ok: false };
       }
@@ -124,10 +213,19 @@ export function createGroqAiAdapter(options: GroqAdapterOptions): AiEnrichmentAd
           };
         }
 
+        const isGptOssModel = options.model.startsWith("openai/gpt-oss-");
         const body = JSON.stringify({
           model: options.model,
           temperature: 0.1,
           max_completion_tokens: AI_LIMITS.MAX_COMPLETION_TOKENS,
+          // GPT-OSS models on Groq do NOT support `reasoning_format`; use
+          // `reasoning_effort` + `include_reasoning` per official Groq docs.
+          ...(isGptOssModel
+            ? {
+                reasoning_effort: "low",
+                include_reasoning: false,
+              }
+            : {}),
           messages: [
             { role: "system", content: ENRICHMENT_SYSTEM_PROMPT },
             { role: "user", content: builtPrompt.prompt },
@@ -188,27 +286,43 @@ export function createGroqAiAdapter(options: GroqAdapterOptions): AiEnrichmentAd
           };
         }
         if (!res.ok) {
-          await res.body?.cancel().catch(() => {});
+          const providerErrorCode = await readAllowlistedProviderErrorCode(res);
+          // Groq returns HTTP 400 with `error.code = "json_validate_failed"` when the model
+          // emits malformed JSON that fails structured-output validation — a recoverable glitch.
+          if (res.status === 400 && providerErrorCode === "json_validate_failed") {
+            return {
+              ok: false,
+              code: "INVALID_AI_OUTPUT",
+              retryable: true,
+              httpStatus: res.status,
+              providerErrorCode,
+              validationCategory: "provider_json_validate_failed",
+              durationMs: elapsed(),
+            };
+          }
           return {
             ok: false,
             code: "PROVIDER_REQUEST_FAILED",
             retryable: false,
             httpStatus: res.status,
+            providerErrorCode,
             durationMs: elapsed(),
           };
         }
 
-        const readRes = await readResponseTextBounded(res, AI_LIMITS.MAX_PROVIDER_RESPONSE_BYTES);
+        const readRes = await readResponseTextBounded(res, MAX_PROVIDER_ENVELOPE_BYTES);
         if (!readRes.ok) {
           return {
             ok: false,
             code: "RESPONSE_TOO_LARGE",
             retryable: false,
             httpStatus: res.status,
+            validationCategory: "response_too_large",
             durationMs: elapsed(),
           };
         }
 
+        const responseBytes = Buffer.byteLength(readRes.text, "utf8");
         let envelope: unknown;
         try {
           envelope = JSON.parse(readRes.text);
@@ -216,20 +330,77 @@ export function createGroqAiAdapter(options: GroqAdapterOptions): AiEnrichmentAd
           return {
             ok: false,
             code: "INVALID_AI_OUTPUT",
-            retryable: false,
+            retryable: true,
             httpStatus: res.status,
+            validationCategory: "envelope_invalid_json",
+            responseBytes,
             durationMs: elapsed(),
           };
         }
 
-        const content = (envelope as { choices?: Array<{ message?: { content?: unknown } }> })
-          ?.choices?.[0]?.message?.content;
-        if (typeof content !== "string" || content.length === 0) {
+        const usage = extractAllowlistedUsage(envelope);
+        const choices = (envelope as { choices?: unknown })?.choices;
+        const firstChoice =
+          Array.isArray(choices) &&
+          choices.length > 0 &&
+          choices[0] &&
+          typeof choices[0] === "object"
+            ? (choices[0] as {
+                finish_reason?: unknown;
+                message?: { content?: unknown } | null;
+              })
+            : null;
+        if (!firstChoice) {
           return {
             ok: false,
             code: "INVALID_AI_OUTPUT",
+            retryable: true,
+            httpStatus: res.status,
+            finishReason: "missing",
+            validationCategory: "envelope_malformed",
+            ...(usage ? { usage } : {}),
+            responseBytes,
+            durationMs: elapsed(),
+          };
+        }
+
+        const finishReason = sanitizeAiFinishReason(firstChoice.finish_reason);
+        if (finishReason === "length") {
+          return {
+            ok: false,
+            code: "PROVIDER_OUTPUT_TRUNCATED",
+            retryable: true,
+            httpStatus: res.status,
+            finishReason,
+            ...(usage ? { usage } : {}),
+            responseBytes,
+            durationMs: elapsed(),
+          };
+        }
+        if (finishReason === "content_filter") {
+          return {
+            ok: false,
+            code: "PROVIDER_CONTENT_FILTERED",
             retryable: false,
             httpStatus: res.status,
+            finishReason,
+            ...(usage ? { usage } : {}),
+            responseBytes,
+            durationMs: elapsed(),
+          };
+        }
+
+        const content = firstChoice.message?.content;
+        if (typeof content !== "string" || content.trim().length === 0) {
+          return {
+            ok: false,
+            code: "INVALID_AI_OUTPUT",
+            retryable: true,
+            httpStatus: res.status,
+            finishReason,
+            validationCategory: "empty_content",
+            ...(usage ? { usage } : {}),
+            responseBytes,
             durationMs: elapsed(),
           };
         }
@@ -240,6 +411,9 @@ export function createGroqAiAdapter(options: GroqAdapterOptions): AiEnrichmentAd
           model: options.model,
           isSynthetic: false,
           rawJsonText: content,
+          finishReason,
+          ...(usage ? { usage } : {}),
+          responseBytes,
           durationMs: elapsed(),
         };
       } catch {

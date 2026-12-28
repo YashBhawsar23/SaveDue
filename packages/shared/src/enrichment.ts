@@ -1,7 +1,7 @@
 import { isValidCalendarDate } from "./search-validation.js";
 
 export const ENRICHMENT_JOB_TYPE = "resource.enrich";
-export const ENRICHMENT_PROMPT_VERSION = "v1";
+export const ENRICHMENT_PROMPT_VERSION = "v2";
 export const ENRICHMENT_SCHEMA_VERSION = "1.0";
 
 export const ENRICHMENT_STATUSES = [
@@ -61,6 +61,8 @@ export const AI_ERROR_CODES = [
   "PROVIDER_UNAVAILABLE",
   "PROVIDER_TIMEOUT",
   "PROVIDER_REQUEST_FAILED",
+  "PROVIDER_OUTPUT_TRUNCATED",
+  "PROVIDER_CONTENT_FILTERED",
   "RESPONSE_TOO_LARGE",
   "INVALID_AI_OUTPUT",
   "ENRICHMENT_CANCELLED",
@@ -68,6 +70,101 @@ export const AI_ERROR_CODES = [
   "RETRIES_EXHAUSTED",
 ] as const;
 export type AiErrorCode = (typeof AI_ERROR_CODES)[number];
+
+export const AI_FINISH_REASONS = [
+  "stop",
+  "length",
+  "content_filter",
+  "tool_calls",
+  "function_call",
+  "other",
+  "missing",
+] as const;
+export type AiFinishReason = (typeof AI_FINISH_REASONS)[number];
+
+export const AI_PROVIDER_ERROR_CODES = [
+  "json_validate_failed",
+  "rate_limit_exceeded",
+  "invalid_api_key",
+  "model_not_found",
+  "model_decommissioned",
+  "context_length_exceeded",
+  "invalid_request_error",
+  "request_too_large",
+  "server_error",
+  "service_unavailable",
+  "unknown",
+] as const;
+export type AiProviderErrorCode = (typeof AI_PROVIDER_ERROR_CODES)[number];
+
+export const AI_VALIDATION_CATEGORIES = [
+  "empty_content",
+  "response_too_large",
+  "envelope_invalid_json",
+  "envelope_malformed",
+  "provider_json_validate_failed",
+  "invalid_json",
+  "non_object",
+  "forbidden_key",
+  "schema_invalid_type",
+  "schema_too_big",
+  "schema_too_small",
+  "schema_invalid_value",
+  "schema_unrecognized_keys",
+  "schema_invalid_date",
+  "schema_other",
+] as const;
+export type AiValidationCategory = (typeof AI_VALIDATION_CATEGORIES)[number];
+
+export const AI_VALIDATION_FIELDS = [
+  "root",
+  "suggestedTitle",
+  "summary",
+  "purpose",
+  "purposeDetail",
+  "categorySuggestions",
+  "tagSuggestions",
+  "nextActions",
+  "deadlineCandidates",
+  "deadlineCandidates.label",
+  "deadlineCandidates.dateIso",
+  "deadlineCandidates.rawText",
+  "deadlineCandidates.precision",
+  "deadlineCandidates.timeText",
+  "deadlineCandidates.timezoneMentioned",
+  "deadlineCandidates.evidence",
+  "deadlineCandidates.isExpired",
+  "uncertaintyNotes",
+  "unknown",
+] as const;
+export type AiValidationField = (typeof AI_VALIDATION_FIELDS)[number];
+
+const FINISH_REASON_SET = new Set<string>(AI_FINISH_REASONS);
+const PROVIDER_ERROR_CODE_SET = new Set<string>(AI_PROVIDER_ERROR_CODES);
+const VALIDATION_CATEGORY_SET = new Set<string>(AI_VALIDATION_CATEGORIES);
+const VALIDATION_FIELD_SET = new Set<string>(AI_VALIDATION_FIELDS);
+
+export function sanitizeAiFinishReason(raw: unknown): AiFinishReason {
+  if (typeof raw !== "string" || raw.trim().length === 0) return "missing";
+  const normalized = raw.trim().toLowerCase();
+  return FINISH_REASON_SET.has(normalized) ? (normalized as AiFinishReason) : "other";
+}
+
+export function sanitizeAiProviderErrorCode(raw: unknown): AiProviderErrorCode {
+  if (typeof raw !== "string" || raw.trim().length === 0) return "unknown";
+  const normalized = raw.trim().toLowerCase();
+  return PROVIDER_ERROR_CODE_SET.has(normalized) ? (normalized as AiProviderErrorCode) : "unknown";
+}
+
+export function sanitizeAiValidationCategory(raw: unknown): AiValidationCategory | null {
+  if (typeof raw !== "string") return null;
+  return VALIDATION_CATEGORY_SET.has(raw) ? (raw as AiValidationCategory) : null;
+}
+
+export function sanitizeAiValidationField(raw: unknown): AiValidationField | null {
+  if (typeof raw !== "string") return null;
+  return VALIDATION_FIELD_SET.has(raw) ? (raw as AiValidationField) : null;
+}
 
 /**
  * Verified free-tier hard ceilings per approved provider/model as of 2026-12-25.
@@ -103,15 +200,15 @@ export const AI_LIMITS = {
   CONCURRENCY: 1,
   PROVIDER_TIMEOUT_MS: 12_000,
   MAX_RETRY_AFTER_MS: 300_000,
-  MAX_COMPLETION_TOKENS: 900,
-  PROMPT_OVERHEAD_TOKENS: 650,
+  MAX_COMPLETION_TOKENS: 1_600,
+  PROMPT_OVERHEAD_TOKENS: 1_050,
   MAX_INPUT_TITLE_CHARS: 200,
   MAX_INPUT_DESCRIPTION_CHARS: 500,
   MAX_INPUT_SITE_NAME_CHARS: 100,
   MAX_INPUT_LANGUAGE_CHARS: 24,
   MAX_INPUT_HOST_CHARS: 253,
   MAX_INPUT_TEXT_CHARS: 6_000,
-  MAX_INPUT_PAYLOAD_BYTES: 8_192,
+  MAX_INPUT_PAYLOAD_BYTES: 7_500,
   MAX_PROVIDER_RESPONSE_BYTES: 32_768,
   MAX_SUGGESTED_TITLE_CHARS: 200,
   MAX_SUMMARY_CHARS: 800,
@@ -332,6 +429,10 @@ export function describeAiErrorCode(code: string | null | undefined): string | n
       return "The AI provider free-tier quota is exhausted for now. Try again later.";
     case "PROVIDER_TIMEOUT":
       return "The AI provider took too long to respond.";
+    case "PROVIDER_OUTPUT_TRUNCATED":
+      return "The AI response was cut short before finishing. You can retry later or edit details manually.";
+    case "PROVIDER_CONTENT_FILTERED":
+      return "The AI provider declined to generate suggestions for this page.";
     case "INVALID_AI_OUTPUT":
     case "RESPONSE_TOO_LARGE":
       return "The AI provider returned an unexpected response and it was safely discarded.";
