@@ -345,8 +345,8 @@ describe("Cloudflare Worker Scheduler (FIX-S19R-03 & FIX-S19R2-03)", () => {
     expect(logger.warn).toHaveBeenCalledTimes(1);
   });
 
-  it("retries bounded 409 overlap to avoid starving cleanup, recovers on 200, and never reports persistent 409 as success", async () => {
-    // 409 with priorityReserved + Retry-After -> retries and succeeds once active batch finishes.
+  it("retries bounded 409 overlap to avoid starving cleanup, never lets short Retry-After shrink floor, and never reports persistent 409 as success", async () => {
+    // Short Retry-After: 3 MUST NOT shrink the 10s first overlap backoff floor.
     const sleepRecover = vi.fn().mockResolvedValue(undefined);
     const fetchRecover = vi
       .fn()
@@ -364,7 +364,7 @@ describe("Cloudflare Worker Scheduler (FIX-S19R-03 & FIX-S19R2-03)", () => {
       { fetchFn: fetchRecover, sleepFn: sleepRecover, logger: makeLogger() },
     );
     expect(recovered).toEqual({ ok: true, outcome: "completed", attempts: 2, status: 200 });
-    expect(sleepRecover.mock.calls.map((c) => c[0])).toEqual([3_000]);
+    expect(sleepRecover.mock.calls.map((c) => c[0])).toEqual([10_000]);
 
     // Persistent 409 (e.g. terminating worker or old API without priorityReserved) exhausts bounded retries,
     // emits scheduler.cleanup_missed, and NEVER classifies as success.
@@ -385,6 +385,82 @@ describe("Cloudflare Worker Scheduler (FIX-S19R-03 & FIX-S19R2-03)", () => {
     const missedLog = JSON.parse(logger.error.mock.calls[0][0]);
     expect(missedLog.event).toBe("scheduler.cleanup_missed");
     expect(missedLog.failureClass).toBe("active_worker_overlap");
+  });
+
+  it("recovers scheduled cleanup with fake clock across 40s, 55s, and 62.5s active workers even when API sends Retry-After: 5", async () => {
+    for (const activeDurationMs of [40_000, 55_000, 62_500]) {
+      let clock = 0;
+      const delays = [];
+      const sleepFn = vi.fn(async (ms) => {
+        delays.push(ms);
+        clock += ms;
+      });
+      const fetchFn = vi.fn(async () => {
+        if (clock < activeDurationMs) {
+          return makeResponse(
+            409,
+            { status: "already_running", mode: "cleanup", priorityReserved: true },
+            { "retry-after": "5" },
+          );
+        }
+        return makeResponse(200, validCleanupBody());
+      });
+      const res = await runScheduledDispatch(
+        { cron: CLEANUP_PRIMARY_CRON },
+        { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+        { fetchFn, sleepFn, logger: makeLogger(), nowFn: () => clock },
+      );
+      expect(res.ok).toBe(true);
+      expect(res.outcome).toBe("completed");
+      // Strictly leaves at least 80s inside the 150s budget for the cleanup execution itself.
+      expect(clock).toBeLessThanOrEqual(70_000);
+      expect(150_000 - clock).toBeGreaterThanOrEqual(80_000);
+      // Every wait honors the intended backoff floor (never shrunk to 5s).
+      expect(delays.every((d, i) => d >= OVERLAP_RETRY_DELAYS_MS[i])).toBe(true);
+    }
+  });
+
+  it("handles mixed transient gateway 502 and 409 overlap retries within bounded total budget", async () => {
+    let clock = 0;
+    const delays = [];
+    const sleepFn = vi.fn(async (ms) => {
+      delays.push(ms);
+      clock += ms;
+    });
+    const fetchMixed = vi
+      .fn()
+      .mockImplementationOnce(
+        async () =>
+          new Response("<html>Bad Gateway</html>", {
+            status: 502,
+            headers: { "content-type": "text/html" },
+          }),
+      )
+      .mockImplementationOnce(async () =>
+        makeResponse(
+          409,
+          { status: "already_running", mode: "cleanup", priorityReserved: true },
+          { "retry-after": "5" },
+        ),
+      )
+      .mockImplementationOnce(async () =>
+        makeResponse(
+          409,
+          { status: "cleanup_priority_reserved", mode: "batch", priorityReserved: true },
+          { "retry-after": "10" },
+        ),
+      )
+      .mockImplementationOnce(async () => makeResponse(200, validCleanupBody()));
+
+    const res = await runScheduledDispatch(
+      { cron: CLEANUP_PRIMARY_CRON },
+      { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+      { fetchFn: fetchMixed, sleepFn, logger: makeLogger(), nowFn: () => clock },
+    );
+    expect(res).toEqual({ ok: true, outcome: "completed", attempts: 4, status: 200 });
+    // Transient 502 -> 5s; Overlap #1 -> 10s (not shrunk to 5s); Overlap #2 -> 15s (not shrunk to 10s).
+    expect(delays).toEqual([5_000, 10_000, 15_000]);
+    expect(clock).toBe(30_000);
   });
 
   it("honors bounded 429 Retry-After with at most 1 retry and defers when wait is too long", async () => {

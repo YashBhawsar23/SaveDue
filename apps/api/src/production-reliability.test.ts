@@ -326,12 +326,12 @@ describe("Production reliability — immediate worker coordination & container m
       payload: { mode: "cleanup" },
     });
     expect(overlap.statusCode).toBe(409);
-    expect(overlap.headers["retry-after"]).toBe("5");
+    expect(overlap.headers["retry-after"]).toBe("10");
     expect(overlap.json()).toMatchObject({
       status: "already_running",
       mode: "cleanup",
       priorityReserved: true,
-      retryAfterSeconds: 5,
+      retryAfterSeconds: 10,
     });
 
     // Repeated incoming user saves arrive while cleanup is waiting.
@@ -357,6 +357,26 @@ describe("Production reliability — immediate worker coordination & container m
     controller.requestImmediateWakeup("enrichment_requested");
     await new Promise((r) => setTimeout(r, 40));
     expect(observedOrder).toEqual(["batch"]);
+
+    // Lower-priority scheduled batch MUST NOT consume the active cleanup reservation!
+    const stolenBatchAttempt = await app.inject({
+      method: "POST",
+      url: "/internal/worker/dispatch",
+      headers: { authorization: `Bearer ${DISPATCH_SECRET}` },
+      payload: { mode: "batch" },
+    });
+    expect(stolenBatchAttempt.statusCode).toBe(409);
+    expect(stolenBatchAttempt.headers["retry-after"]).toBe("10");
+    expect(stolenBatchAttempt.json()).toMatchObject({
+      status: "cleanup_priority_reserved",
+      mode: "batch",
+      reservedMode: "cleanup",
+      priorityReserved: true,
+      retryAfterSeconds: 10,
+    });
+    expect(observedOrder).toEqual(["batch"]);
+    expect(controller.getStats().bySource.scheduled.pendingPriorityMode).toBe("cleanup");
+    expect(controller.getStats().bySource.scheduled.priorityYieldedBatch).toBe(1);
 
     // Scheduled cleanup retry acquires the slot immediately and succeeds!
     const cleanupRes = await app.inject({

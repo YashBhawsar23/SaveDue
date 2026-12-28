@@ -697,9 +697,9 @@ export type WorkerDispatchOutcomeLabel =
 export type ImmediateDeferredReason = "follow_up_limit" | "failure_cooldown" | "scheduled_priority";
 
 /** Default bounded window a scheduled caller reserves the next worker slot after hitting 409. */
-export const DEFAULT_SCHEDULED_PRIORITY_HOLD_MS = 30_000;
+export const DEFAULT_SCHEDULED_PRIORITY_HOLD_MS = 90_000;
 /** Default Retry-After seconds returned on 409 overlap with priority reserved. */
-export const DEFAULT_OVERLAP_RETRY_AFTER_SECONDS = 5;
+export const DEFAULT_OVERLAP_RETRY_AFTER_SECONDS = 10;
 
 export interface ImmediateDispatchMetrics extends WorkerSourceMetrics {
   wakeupRequests: number;
@@ -721,6 +721,7 @@ export interface ScheduledDispatchMetrics extends WorkerSourceMetrics {
   priorityReservations: number;
   priorityReservationsFulfilled: number;
   priorityReservationsExpired: number;
+  priorityYieldedBatch: number;
   pendingPriorityMode: DispatchWorkerMode | null;
 }
 
@@ -1009,6 +1010,7 @@ export function registerWorkerDispatchRoutes(
     priorityReservations: 0,
     priorityReservationsFulfilled: 0,
     priorityReservationsExpired: 0,
+    priorityYieldedBatch: 0,
     pendingPriorityMode: null,
     lastOutcome: null,
     lastDurationMs: null,
@@ -1753,9 +1755,38 @@ export function registerWorkerDispatchRoutes(
       });
     }
 
-    // Scheduled caller claimed the slot: fulfill any active reservation.
+    // Enforce mode-aware scheduled priority: a lower-priority scheduled batch
+    // MUST NOT consume an active cleanup reservation even when the slot is free.
+    if (isScheduledPriorityActive() && pendingScheduledMode === "cleanup" && mode !== "cleanup") {
+      stats.totalRejectedOverlap += 1;
+      scheduledMetrics.rejectedOverlap += 1;
+      scheduledMetrics.priorityYieldedBatch += 1;
+      reply.header("retry-after", String(DEFAULT_OVERLAP_RETRY_AFTER_SECONDS));
+      request.log.info(
+        {
+          event: "worker_dispatch.batch_yielded_to_cleanup_priority",
+          mode,
+          reservedMode: "cleanup",
+        },
+        "Rejected scheduled batch to preserve active cleanup priority reservation",
+      );
+      return reply.status(409).send({
+        status: "cleanup_priority_reserved",
+        mode,
+        reservedMode: "cleanup",
+        priorityReserved: true,
+        retryAfterSeconds: DEFAULT_OVERLAP_RETRY_AFTER_SECONDS,
+        requestId: request.id,
+      });
+    }
+
+    // Scheduled caller matches the reserved mode (or cleanup outranks a batch reservation).
     if (pendingScheduledMode !== null) {
-      clearScheduledPriority(true);
+      if (isScheduledPriorityActive() && (pendingScheduledMode === mode || mode === "cleanup")) {
+        clearScheduledPriority(true);
+      } else if (!isScheduledPriorityActive()) {
+        clearScheduledPriority(false);
+      }
     }
     try {
       const res = await executeWorkerRun({

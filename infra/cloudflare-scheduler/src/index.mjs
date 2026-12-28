@@ -33,7 +33,7 @@ export const SCHEDULE_MODE_MAP = Object.freeze({
 export const MAX_RETRY_AFTER_SLEEP_MS = 15_000;
 export const TRANSIENT_RETRY_DELAY_MS = 3_000;
 export const TRANSIENT_RETRY_DELAYS_MS = Object.freeze([5_000, 15_000, 25_000]);
-export const OVERLAP_RETRY_DELAYS_MS = Object.freeze([5_000, 10_000, 15_000]);
+export const OVERLAP_RETRY_DELAYS_MS = Object.freeze([10_000, 15_000, 20_000, 25_000]);
 export const MAX_TRANSIENT_ATTEMPTS = TRANSIENT_RETRY_DELAYS_MS.length + 1;
 export const MAX_OVERLAP_RETRIES = OVERLAP_RETRY_DELAYS_MS.length;
 export const FETCH_TIMEOUT_MS = 120_000;
@@ -527,18 +527,25 @@ export async function runScheduledDispatch(
 
     const body = parsedBody.ok ? parsedBody.value : null;
 
-    // 409 Conflict: active worker is running/terminating. Perform bounded overlap retries
-    // so immediate user processing cannot starve scheduled cleanup/maintenance.
-    // NEVER classifies unresolved 409 as successful execution!
+    // 409 Conflict: active worker is running/terminating, or slot is reserved for cleanup.
+    // Perform bounded overlap retries aligned with the 55s soft / 62.5s hard worker budget
+    // (cumulative waits: 10s, 25s, 45s, 70s inside 150s total budget) so immediate processing
+    // cannot starve scheduled cleanup/maintenance. A short Retry-After header never shrinks
+    // the intended backoff floor. NEVER classifies unresolved 409 as successful execution!
     if (status === 409) {
-      const conflictReason = body?.status === "terminating" ? "terminating" : "already_running";
+      const conflictReason =
+        body?.status === "terminating"
+          ? "terminating"
+          : body?.status === "cleanup_priority_reserved"
+            ? "cleanup_priority_reserved"
+            : "already_running";
       const priorityReserved = body?.priorityReserved === true;
       const retryAfterMs = parseBoundedRetryAfterMs(res.headers.get("retry-after"));
       if (overlapRetries < overlapRetryDelaysMs.length && attempts < maxTotalAttempts) {
-        const baseDelayMs = overlapRetryDelaysMs[overlapRetries] ?? 5_000;
+        const baseDelayMs = overlapRetryDelaysMs[overlapRetries] ?? 10_000;
         const chosenDelayMs =
           retryAfterMs !== null && retryAfterMs > 0
-            ? Math.min(Math.max(1_000, retryAfterMs), MAX_RETRY_AFTER_SLEEP_MS)
+            ? Math.max(baseDelayMs, Math.min(retryAfterMs, MAX_RETRY_AFTER_SLEEP_MS))
             : baseDelayMs;
         if (remainingBudgetMs() >= chosenDelayMs + minAttemptBudgetMs) {
           overlapRetries += 1;

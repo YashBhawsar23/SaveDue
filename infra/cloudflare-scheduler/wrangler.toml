@@ -13,8 +13,8 @@
 # (network wait inside `fetch()` does not count against CPU), and 50 subrequests/run.
 # There are NO built-in cron retries; transient cold-start/upstream 5xx/network failures
 # receive bounded backoff retries (5s, 15s, 25s; up to 4 attempts inside 150s total budget).
-# HTTP 409 overlap receives bounded retries (5s, 10s, 15s or bounded Retry-After) paired
-# with API-side scheduled priority reservation so immediate runs cannot starve cleanup.
+# HTTP 409 overlap receives bounded retries (10s, 15s, 20s, 25s; cumulative 70s inside 150s)
+# paired with API-side mode-aware priority reservation (cleanup > batch > immediate).
 # Structured application failures (e.g., 502 unverified_outcome, 500 failed, 401/403/404)
 # are NOT retried blindly.
 #
