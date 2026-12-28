@@ -1,6 +1,9 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { Pool } from "pg";
 
 const MAX_LATENCY_SAMPLES = 500;
+const CGROUP_MAX_SENTINEL_BYTES = 1n << 60n;
 
 export interface LatencySummary {
   sampleCount: number;
@@ -32,6 +35,14 @@ export interface ProcessMemorySnapshot {
   externalMb: number;
 }
 
+export interface ContainerMemorySnapshot {
+  available: boolean;
+  version: "v2" | "v1" | null;
+  currentMb: number | null;
+  limitMb: number | null;
+  peakMb: number | null;
+}
+
 export interface ApiMetricsCollector {
   onRequestStart: () => void;
   onRequestFinish: (statusCode: number, durationMs: number) => void;
@@ -40,8 +51,62 @@ export interface ApiMetricsCollector {
     uptimeSeconds: number;
     nodeVersion: string;
     memory: ProcessMemorySnapshot;
+    containerMemory: ContainerMemorySnapshot;
   };
   getPoolSnapshot: (pool?: Pool) => PoolMetricsSnapshot | null;
+}
+
+function readCgroupByteValue(filePath: string): number | null {
+  try {
+    const raw = fs.readFileSync(filePath, "utf8").trim();
+    if (!raw || raw === "max" || !/^\d+$/.test(raw)) return null;
+    const val = BigInt(raw);
+    if (val <= 0n || val >= CGROUP_MAX_SENTINEL_BYTES) return null;
+    const asNumber = Number(val);
+    if (!Number.isFinite(asNumber)) return null;
+    return bytesToMb(asNumber);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Safely reads Linux cgroup v2 or v1 container memory metrics on demand.
+ * Returns `{ available: false, ... }` when unavailable (e.g. Windows, restricted sysfs,
+ * or non-cgroup hosts). Never estimates or fabricates instance-level memory figures.
+ */
+export function readContainerMemorySnapshot(
+  cgroupRoot = "/sys/fs/cgroup",
+): ContainerMemorySnapshot {
+  const v2Current = readCgroupByteValue(path.join(cgroupRoot, "memory.current"));
+  if (v2Current !== null) {
+    return {
+      available: true,
+      version: "v2",
+      currentMb: v2Current,
+      limitMb: readCgroupByteValue(path.join(cgroupRoot, "memory.max")),
+      peakMb: readCgroupByteValue(path.join(cgroupRoot, "memory.peak")),
+    };
+  }
+
+  const v1Current = readCgroupByteValue(path.join(cgroupRoot, "memory", "memory.usage_in_bytes"));
+  if (v1Current !== null) {
+    return {
+      available: true,
+      version: "v1",
+      currentMb: v1Current,
+      limitMb: readCgroupByteValue(path.join(cgroupRoot, "memory", "memory.limit_in_bytes")),
+      peakMb: readCgroupByteValue(path.join(cgroupRoot, "memory", "memory.max_usage_in_bytes")),
+    };
+  }
+
+  return {
+    available: false,
+    version: null,
+    currentMb: null,
+    limitMb: null,
+    peakMb: null,
+  };
 }
 
 function bytesToMb(bytes: number): number {
@@ -62,8 +127,9 @@ function percentile(sorted: readonly number[], p: number): number {
  *   request payloads, or error stack traces.
  * - Retains at most `MAX_LATENCY_SAMPLES` numeric durations in a fixed ring buffer.
  */
-export function createApiMetricsCollector(): ApiMetricsCollector {
+export function createApiMetricsCollector(options?: { cgroupRoot?: string }): ApiMetricsCollector {
   const startedAtMs = Date.now();
+  const cgroupRoot = options?.cgroupRoot ?? "/sys/fs/cgroup";
   const samples: number[] = [];
   let writeIdx = 0;
 
@@ -126,6 +192,7 @@ export function createApiMetricsCollector(): ApiMetricsCollector {
           heapTotalMb: bytesToMb(mem.heapTotal),
           externalMb: bytesToMb(mem.external),
         },
+        containerMemory: readContainerMemorySnapshot(cgroupRoot),
       };
     },
 

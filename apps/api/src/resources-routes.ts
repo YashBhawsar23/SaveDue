@@ -48,6 +48,7 @@ import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import type { Pool } from "pg";
 import { z } from "zod";
 import type { ApiConfig } from "./config.js";
+import type { ImmediateWakeupReason } from "./worker-dispatch.js";
 
 export interface RegisterResourceRoutesOptions {
   config: ApiConfig;
@@ -61,6 +62,19 @@ export interface RegisterResourceRoutesOptions {
     identifier: string,
     rule: { windowSeconds: number; max: number },
   ) => Promise<boolean>;
+  onImmediateWorkerWakeup?: (reason: ImmediateWakeupReason) => void;
+}
+
+function notifyImmediateWakeup(
+  callback: RegisterResourceRoutesOptions["onImmediateWorkerWakeup"],
+  reason: ImmediateWakeupReason,
+): void {
+  if (!callback) return;
+  try {
+    callback(reason);
+  } catch {
+    // Immediate wake-up is strictly best-effort; durable PostgreSQL jobs stay authoritative.
+  }
 }
 
 /**
@@ -354,6 +368,9 @@ export function registerResourceRoutes(
         { requestId: request.id, event: "resource.created" },
         "Resource operation completed",
       );
+      if (result.resource.extraction.status === "queued") {
+        notifyImmediateWakeup(options.onImmediateWorkerWakeup, "resource_created");
+      }
       return reply.status(201).send(toResourceResponse(result.resource));
     },
   );
@@ -741,6 +758,9 @@ export function registerResourceRoutes(
         { requestId: request.id, event: "resource.updated" },
         "Resource operation completed",
       );
+      if (result.extractionEnqueued === true) {
+        notifyImmediateWakeup(options.onImmediateWorkerWakeup, "resource_url_changed");
+      }
       return reply.status(200).send(toResourceResponse(result.resource));
     },
   );
@@ -916,6 +936,9 @@ export function registerResourceRoutes(
         { requestId: request.id, event: "resource.extraction_requested", outcome: outcome.outcome },
         "Extraction request processed",
       );
+      if (outcome.outcome === "queued") {
+        notifyImmediateWakeup(options.onImmediateWorkerWakeup, "extraction_requested");
+      }
       return reply
         .status(outcome.outcome === "already_active" ? 200 : 202)
         .send(toResourceResponse(refreshed));

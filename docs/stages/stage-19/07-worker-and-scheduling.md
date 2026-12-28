@@ -32,4 +32,6 @@ Implemented in `infra/cloudflare-scheduler/` (zero deps, `10 ms` CPU cap, `50` s
   - `0,30 * * * *` → `batch` (tested cost-saving fallback, ~33% fewer Neon wakes)
   - `10 3 * * *` → `cleanup` (primary)
   - `10 15 * * *` → `cleanup` (idempotent recovery window)
-- `409` → `deferred_overlap` (0 retries); `429` → 1 bounded retry if `Retry-After <= 15s` else `deferred_cooldown`; `502`/`503`/`504`/network → 1 bounded retry after `3s`; `400`/`401`/`403`/`404`/`500` → 0 retries.
+- `409` → `deferred_overlap` (0 retries); `429` → 1 bounded retry if `Retry-After <= 15s` else `deferred_cooldown`; upstream non-JSON `502`/`503`/`504`/network → bounded cold-start backoff (`5s, 15s, 25s`, max 4 attempts inside `150s`); structured app `502 unverified_outcome` / `504 timeout` / `400`/`401`/`403`/`404`/`500` → 0 retries.
+
+> Updated in [21-production-reliability-and-immediate-processing.md](21-production-reliability-and-immediate-processing.md) with hybrid post-commit immediate worker wake-up coordination, `workers_dev = false` / `preview_urls = false`, and structured failure classification.

@@ -51,6 +51,8 @@ export interface WorkerBatchSummary {
   abandonedOnShutdown: number;
   unresolvedNonCooperative: number;
   hasUnresolvedWork: boolean;
+  /** True when the batch stopped claiming due to batchSize cap or remaining time budget (not an empty queue). */
+  drainIncomplete?: boolean;
   maxConcurrentHandlers: number;
   maxOutstandingClaims: number;
   durationMs: number;
@@ -1021,6 +1023,7 @@ export async function runWorkerBatch({
     abandonedOnShutdown: 0,
     unresolvedNonCooperative: 0,
     hasUnresolvedWork: false,
+    drainIncomplete: false,
     maxConcurrentHandlers: 0,
     maxOutstandingClaims: 0,
     durationMs: 0,
@@ -1121,6 +1124,7 @@ export async function runWorkerBatch({
             : explicitMinClaimMs;
         if (requiredClaimBudgetMs > 0 && remainingBeforeClaimMs < requiredClaimBudgetMs) {
           batchControl.noMoreClaims = true;
+          summary.drainIncomplete = true;
           if (summary.claimed === 0) {
             setNonFatalStatus("budget_exhausted");
           }
@@ -1132,6 +1136,7 @@ export async function runWorkerBatch({
           return;
         }
         if (totalReserved >= config.WORKER_BATCH_SIZE) {
+          summary.drainIncomplete = true;
           return;
         }
 

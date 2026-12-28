@@ -13,6 +13,17 @@ import type { ApiConfig } from "./config.js";
 import type { ApiMetricsCollector } from "./metrics.js";
 
 export type DispatchWorkerMode = "batch" | "cleanup";
+export type DispatchSource = "scheduled" | "immediate";
+export type ImmediateWakeupReason =
+  | "resource_created"
+  | "resource_url_changed"
+  | "extraction_requested"
+  | "enrichment_requested"
+  | "follow_up";
+
+export type ImmediateWakeupResult =
+  | { accepted: true; status: "scheduled" | "coalesced" | "queued_behind_active" }
+  | { accepted: false; reason: "disabled" | "closed" };
 
 /** Default legitimate handler timeout (exceeds 15s fetch + 5s parse and 12s AI provider). */
 export const DEFAULT_DISPATCH_HANDLER_TIMEOUT_MS = 30_000;
@@ -323,6 +334,7 @@ export interface WorkerBatchRunSummary {
   interrupted: number;
   workerRssMb: number | null;
   hasJobFailures: boolean;
+  drainIncomplete: boolean;
 }
 
 function emptyEventCounters(): WorkerEventCounters {
@@ -488,6 +500,7 @@ export function ingestAllowlistedWorkerLogLine(
         abandonedOnShutdown,
         unresolvedNonCooperative,
         hasUnresolvedWork,
+        drainIncomplete,
       } = obj;
       if (
         !isStrictNonNegInt(claimed) ||
@@ -500,7 +513,8 @@ export function ingestAllowlistedWorkerLogLine(
         !isStrictNonNegInt(abandonedOnBudget) ||
         !isStrictNonNegInt(abandonedOnShutdown) ||
         !isStrictNonNegInt(unresolvedNonCooperative) ||
-        (hasUnresolvedWork !== undefined && typeof hasUnresolvedWork !== "boolean")
+        (hasUnresolvedWork !== undefined && typeof hasUnresolvedWork !== "boolean") ||
+        (drainIncomplete !== undefined && typeof drainIncomplete !== "boolean")
       ) {
         run.summaryValid = false;
         run.batchStatus = null;
@@ -539,6 +553,7 @@ export function ingestAllowlistedWorkerLogLine(
       run.leaseLost = leaseLost;
       run.skippedStaleBeforeStart = skippedStaleBeforeStart;
       run.interrupted = interrupted;
+      run.drainIncomplete = drainIncomplete === true;
       run.hasJobFailures =
         run.discoveryFailed ||
         run.reconcileFailed ||
@@ -668,6 +683,57 @@ export interface WorkerDispatchOutcome {
   childExited?: boolean;
 }
 
+export interface WorkerSourceMetrics {
+  runs: number;
+  failures: number;
+  degradedRuns: number;
+  lastOutcome: WorkerDispatchOutcomeLabel | null;
+  lastDurationMs: number | null;
+}
+
+export type WorkerDispatchOutcomeLabel =
+  "completed" | "completed_with_failures" | "unverified_outcome" | "failed" | "timeout";
+
+export type ImmediateDeferredReason = "follow_up_limit" | "failure_cooldown" | "scheduled_priority";
+
+/** Default bounded window a scheduled caller reserves the next worker slot after hitting 409. */
+export const DEFAULT_SCHEDULED_PRIORITY_HOLD_MS = 90_000;
+/** Default Retry-After seconds returned on 409 overlap with priority reserved. */
+export const DEFAULT_OVERLAP_RETRY_AFTER_SECONDS = 10;
+
+export interface ImmediateDispatchMetrics extends WorkerSourceMetrics {
+  wakeupRequests: number;
+  coalescedWakeups: number;
+  wakeupsDroppedDisabled: number;
+  wakeupsDeferredBusy: number;
+  wakeupsDeferredCooldown: number;
+  wakeupsDeferredToSchedule: number;
+  lastDeferredReason: ImmediateDeferredReason | null;
+  followUpRuns: number;
+  pendingWakeup: boolean;
+  timerScheduled: boolean;
+  followUpChainCount: number;
+}
+
+export interface ScheduledDispatchMetrics extends WorkerSourceMetrics {
+  rejectedOverlap: number;
+  rejectedCooldown: number;
+  priorityReservations: number;
+  priorityReservationsFulfilled: number;
+  priorityReservationsExpired: number;
+  priorityYieldedBatch: number;
+  pendingPriorityMode: DispatchWorkerMode | null;
+}
+
+export interface CleanupDispatchMetrics {
+  totalRuns: number;
+  totalSucceeded: number;
+  totalFailed: number;
+  lastRunAt: string | null;
+  lastOutcome: WorkerDispatchOutcomeLabel | null;
+  lastDurationMs: number | null;
+}
+
 export interface WorkerDispatchStats {
   running: boolean;
   terminating: boolean;
@@ -676,13 +742,29 @@ export interface WorkerDispatchStats {
   totalDegradedRuns: number;
   totalRejectedOverlap: number;
   totalRejectedCooldown: number;
+  infrastructureFailures: number;
+  applicationFailures: number;
+  interruptedRuns: number;
+  totalDurationMs: number;
+  avgDurationMs: number | null;
+  maxDurationMs: number | null;
+  lastSource: DispatchSource | null;
   lastMode: DispatchWorkerMode | null;
-  lastOutcome:
-    "completed" | "completed_with_failures" | "unverified_outcome" | "failed" | "timeout" | null;
+  lastOutcome: WorkerDispatchOutcomeLabel | null;
   lastStartedAt: string | null;
   lastCompletedAt: string | null;
   lastDurationMs: number | null;
+  bySource: {
+    scheduled: ScheduledDispatchMetrics;
+    immediate: ImmediateDispatchMetrics;
+  };
+  cleanup: CleanupDispatchMetrics;
   workerEvents: WorkerEventCounters;
+}
+
+export interface WorkerDispatchController {
+  getStats: () => WorkerDispatchStats;
+  requestImmediateWakeup: (reason: ImmediateWakeupReason) => ImmediateWakeupResult;
 }
 
 export interface RegisterWorkerDispatchOptions {
@@ -701,6 +783,7 @@ export interface RegisterWorkerDispatchOptions {
   }) => Promise<WorkerDispatchOutcome>;
   inspectQueueFn?: () => Promise<QueueInspectionStats>;
   nowMs?: () => number;
+  scheduledPriorityHoldMs?: number;
 }
 
 function emptyRunSummary(): WorkerBatchRunSummary {
@@ -721,6 +804,7 @@ function emptyRunSummary(): WorkerBatchRunSummary {
     interrupted: 0,
     workerRssMb: null,
     hasJobFailures: false,
+    drainIncomplete: false,
   };
 }
 
@@ -903,13 +987,60 @@ function sendNotFound(request: FastifyRequest, reply: FastifyReply) {
 export function registerWorkerDispatchRoutes(
   app: FastifyInstance,
   options: RegisterWorkerDispatchOptions,
-): { getStats: () => WorkerDispatchStats } {
+): WorkerDispatchController {
   const { config, metrics } = options;
   const nowMs = options.nowMs ?? (() => Date.now());
   const sourceEnv = options.sourceEnv ?? process.env;
   const workerEntryPath = options.workerEntryPath ?? resolveDefaultWorkerEntryPath();
 
   const eventTotals = emptyEventCounters();
+  const scheduledPriorityHoldMs = Math.max(
+    100,
+    Math.min(
+      120_000,
+      Math.floor(options.scheduledPriorityHoldMs ?? DEFAULT_SCHEDULED_PRIORITY_HOLD_MS),
+    ),
+  );
+  const scheduledMetrics: ScheduledDispatchMetrics = {
+    runs: 0,
+    failures: 0,
+    degradedRuns: 0,
+    rejectedOverlap: 0,
+    rejectedCooldown: 0,
+    priorityReservations: 0,
+    priorityReservationsFulfilled: 0,
+    priorityReservationsExpired: 0,
+    priorityYieldedBatch: 0,
+    pendingPriorityMode: null,
+    lastOutcome: null,
+    lastDurationMs: null,
+  };
+  const immediateMetrics: ImmediateDispatchMetrics = {
+    wakeupRequests: 0,
+    coalescedWakeups: 0,
+    wakeupsDroppedDisabled: 0,
+    wakeupsDeferredBusy: 0,
+    wakeupsDeferredCooldown: 0,
+    wakeupsDeferredToSchedule: 0,
+    lastDeferredReason: null,
+    followUpRuns: 0,
+    pendingWakeup: false,
+    timerScheduled: false,
+    followUpChainCount: 0,
+    runs: 0,
+    failures: 0,
+    degradedRuns: 0,
+    lastOutcome: null,
+    lastDurationMs: null,
+  };
+  const cleanupMetrics: CleanupDispatchMetrics = {
+    totalRuns: 0,
+    totalSucceeded: 0,
+    totalFailed: 0,
+    lastRunAt: null,
+    lastOutcome: null,
+    lastDurationMs: null,
+  };
   const stats: WorkerDispatchStats = {
     running: false,
     terminating: false,
@@ -918,76 +1049,363 @@ export function registerWorkerDispatchRoutes(
     totalDegradedRuns: 0,
     totalRejectedOverlap: 0,
     totalRejectedCooldown: 0,
+    infrastructureFailures: 0,
+    applicationFailures: 0,
+    interruptedRuns: 0,
+    totalDurationMs: 0,
+    avgDurationMs: null,
+    maxDurationMs: null,
+    lastSource: null,
     lastMode: null,
     lastOutcome: null,
     lastStartedAt: null,
     lastCompletedAt: null,
     lastDurationMs: null,
+    bySource: {
+      scheduled: scheduledMetrics,
+      immediate: immediateMetrics,
+    },
+    cleanup: cleanupMetrics,
     workerEvents: eventTotals,
   };
 
   let activeAbort: AbortController | null = null;
-  let lastAcceptedAtMs = 0;
+  let lastScheduledAcceptedAtMs = 0;
+  let lastImmediateAcceptedAtMs = 0;
+  let lastImmediateFailedAtMs = 0;
+  let pendingImmediateWakeup = false;
+  let immediateTimer: NodeJS.Timeout | null = null;
+  let immediateFollowUpCount = 0;
+  let pendingScheduledMode: DispatchWorkerMode | null = null;
+  let scheduledReservationExpiresAtMs = 0;
+  let scheduledReservationTimer: NodeJS.Timeout | null = null;
+  let closed = false;
 
-  app.addHook("onClose", async () => {
-    if (activeAbort && !activeAbort.signal.aborted) {
-      activeAbort.abort();
+  const isScheduledPriorityActive = (): boolean => {
+    if (pendingScheduledMode === null) return false;
+    if (nowMs() >= scheduledReservationExpiresAtMs) {
+      return false;
     }
+    return true;
+  };
+
+  const snapshotStats = (): WorkerDispatchStats => ({
+    ...stats,
+    bySource: {
+      scheduled: {
+        ...scheduledMetrics,
+        pendingPriorityMode: isScheduledPriorityActive() ? pendingScheduledMode : null,
+      },
+      immediate: {
+        ...immediateMetrics,
+        pendingWakeup: pendingImmediateWakeup,
+        timerScheduled: immediateTimer !== null,
+        followUpChainCount: immediateFollowUpCount,
+      },
+    },
+    cleanup: { ...cleanupMetrics },
+    workerEvents: { ...eventTotals },
   });
 
-  app.post("/internal/worker/dispatch", { schema: { hide: true } }, async (request, reply) => {
-    reply.header("cache-control", "no-store");
-    if (!config.WORKER_DISPATCH_ENABLED) {
-      return sendNotFound(request, reply);
-    }
-    if (!verifyBearerSecret(request.headers.authorization, config.WORKER_DISPATCH_SECRET)) {
-      request.log.warn({ event: "worker_dispatch.unauthorized" }, "Rejected worker dispatch call");
-      return sendUnauthorized(request, reply);
-    }
+  const recordRunDuration = (durationMs: number | undefined): void => {
+    if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) return;
+    stats.totalDurationMs += durationMs;
+    stats.avgDurationMs =
+      stats.totalRuns > 0 ? Number((stats.totalDurationMs / stats.totalRuns).toFixed(2)) : null;
+    stats.maxDurationMs =
+      stats.maxDurationMs === null ? durationMs : Math.max(stats.maxDurationMs, durationMs);
+  };
 
-    const parsedBody = dispatchBodySchema.safeParse(request.body ?? {});
-    if (!parsedBody.success) {
-      return reply.status(400).send({
-        error: { code: "INVALID_INPUT", message: "Invalid worker dispatch payload" },
-        requestId: request.id,
-      });
+  const clearImmediateTimer = (): void => {
+    if (immediateTimer !== null) {
+      clearTimeout(immediateTimer);
+      immediateTimer = null;
     }
+    immediateMetrics.timerScheduled = false;
+  };
 
-    if (stats.running || stats.terminating) {
-      stats.totalRejectedOverlap += 1;
-      return reply.status(409).send({
-        status: stats.terminating ? "terminating" : "already_running",
-        requestId: request.id,
-      });
+  const clearScheduledReservationTimer = (): void => {
+    if (scheduledReservationTimer !== null) {
+      clearTimeout(scheduledReservationTimer);
+      scheduledReservationTimer = null;
     }
+  };
 
-    const now = nowMs();
-    const minIntervalMs = config.WORKER_DISPATCH_MIN_INTERVAL_MS;
-    if (lastAcceptedAtMs > 0 && minIntervalMs > 0 && now - lastAcceptedAtMs < minIntervalMs) {
-      const retryAfterSeconds = Math.max(
-        1,
-        Math.ceil((minIntervalMs - (now - lastAcceptedAtMs)) / 1000),
+  const clearScheduledPriority = (fulfilled: boolean): void => {
+    clearScheduledReservationTimer();
+    if (pendingScheduledMode !== null && fulfilled) {
+      scheduledMetrics.priorityReservationsFulfilled += 1;
+    }
+    pendingScheduledMode = null;
+    scheduledReservationExpiresAtMs = 0;
+    scheduledMetrics.pendingPriorityMode = null;
+  };
+
+  const reserveScheduledPriority = (mode: DispatchWorkerMode): void => {
+    // Cleanup strictly outranks batch if both contend for the reserved slot.
+    const nextMode: DispatchWorkerMode =
+      pendingScheduledMode === "cleanup" || mode === "cleanup" ? "cleanup" : "batch";
+    const wasActive = pendingScheduledMode !== null;
+    pendingScheduledMode = nextMode;
+    scheduledMetrics.pendingPriorityMode = nextMode;
+    scheduledReservationExpiresAtMs = nowMs() + scheduledPriorityHoldMs;
+    if (!wasActive) {
+      scheduledMetrics.priorityReservations += 1;
+    }
+    // Pause any pending immediate timer so follow-ups cannot cut ahead of maintenance.
+    if (immediateTimer !== null) {
+      clearImmediateTimer();
+      pendingImmediateWakeup = true;
+      immediateMetrics.pendingWakeup = true;
+      immediateMetrics.lastDeferredReason = "scheduled_priority";
+    }
+    clearScheduledReservationTimer();
+    scheduledReservationTimer = setTimeout(() => {
+      scheduledReservationTimer = null;
+      if (closed || pendingScheduledMode === null) return;
+      const expiredMode = pendingScheduledMode;
+      pendingScheduledMode = null;
+      scheduledReservationExpiresAtMs = 0;
+      scheduledMetrics.pendingPriorityMode = null;
+      scheduledMetrics.priorityReservationsExpired += 1;
+      app.log.warn(
+        {
+          event: "worker_dispatch.scheduled_priority_expired",
+          mode: expiredMode,
+          holdMs: scheduledPriorityHoldMs,
+        },
+        "Scheduled worker priority reservation expired without caller retry",
       );
-      stats.totalRejectedCooldown += 1;
-      reply.header("retry-after", String(retryAfterSeconds));
-      return reply.status(429).send({
-        status: "cooldown",
-        retryAfterSeconds,
-        requestId: request.id,
-      });
+      if (!stats.running && !stats.terminating && pendingImmediateWakeup) {
+        pendingImmediateWakeup = false;
+        immediateMetrics.pendingWakeup = false;
+        scheduleImmediateTimer("follow_up", false);
+      }
+    }, scheduledPriorityHoldMs);
+    scheduledReservationTimer.unref();
+    app.log.info(
+      {
+        event: "worker_dispatch.scheduled_priority_reserved",
+        mode: nextMode,
+        holdMs: scheduledPriorityHoldMs,
+      },
+      "Reserved next worker slot for scheduled maintenance",
+    );
+  };
+
+  const computeImmediateDelayMs = (isFollowUp: boolean): number => {
+    const now = nowMs();
+    const coalesceMs = Math.max(0, config.WORKER_IMMEDIATE_COALESCE_MS);
+    const minIntervalMs = isFollowUp
+      ? Math.min(Math.max(0, config.WORKER_IMMEDIATE_MIN_INTERVAL_MS), 2_000)
+      : Math.max(0, config.WORKER_IMMEDIATE_MIN_INTERVAL_MS);
+    const failureCooldownMs = Math.max(0, config.WORKER_IMMEDIATE_FAILURE_COOLDOWN_MS);
+
+    let delay = coalesceMs;
+    if (lastImmediateAcceptedAtMs > 0 && minIntervalMs > 0) {
+      const remainingMin = minIntervalMs - (now - lastImmediateAcceptedAtMs);
+      if (remainingMin > delay) delay = remainingMin;
+    }
+    if (lastImmediateFailedAtMs > 0 && failureCooldownMs > 0) {
+      const remainingFailure = failureCooldownMs - (now - lastImmediateFailedAtMs);
+      if (remainingFailure > delay) delay = remainingFailure;
+    }
+    return Math.max(0, Math.ceil(delay));
+  };
+
+  const scheduleImmediateTimer = (reason: ImmediateWakeupReason, isFollowUp: boolean): void => {
+    if (closed || !config.WORKER_DISPATCH_ENABLED || !config.IMMEDIATE_WORKER_DISPATCH_ENABLED) {
+      return;
+    }
+    if (isScheduledPriorityActive()) {
+      // Hold wake-up safely until scheduled maintenance finishes or reservation expires.
+      pendingImmediateWakeup = true;
+      immediateMetrics.pendingWakeup = true;
+      immediateMetrics.lastDeferredReason = "scheduled_priority";
+      return;
+    }
+    if (immediateTimer !== null) {
+      return;
+    }
+    const delayMs = computeImmediateDelayMs(isFollowUp);
+    if (delayMs > config.WORKER_IMMEDIATE_COALESCE_MS) {
+      immediateMetrics.wakeupsDeferredCooldown += 1;
+    }
+    immediateMetrics.timerScheduled = true;
+    immediateTimer = setTimeout(() => {
+      immediateTimer = null;
+      immediateMetrics.timerScheduled = false;
+      void runImmediateBatch(reason, isFollowUp);
+    }, delayMs);
+    immediateTimer.unref();
+  };
+
+  const maybeScheduleAfterRelease = (
+    source: DispatchSource,
+    mode: DispatchWorkerMode,
+    runLabel: WorkerDispatchOutcomeLabel,
+    summary: WorkerBatchRunSummary,
+  ): void => {
+    if (closed || !config.WORKER_DISPATCH_ENABLED || !config.IMMEDIATE_WORKER_DISPATCH_ENABLED) {
+      pendingImmediateWakeup = false;
+      immediateMetrics.pendingWakeup = false;
+      return;
+    }
+    const isFailedOrDegradedZero =
+      runLabel === "failed" ||
+      runLabel === "timeout" ||
+      runLabel === "unverified_outcome" ||
+      (runLabel === "completed_with_failures" && summary.succeeded === 0);
+
+    if (source === "immediate" && isFailedOrDegradedZero) {
+      lastImmediateFailedAtMs = nowMs();
+      // Never loop immediately on failing/degraded runs; leave retries to PostgreSQL backoff
+      // or the Cloudflare recovery schedule — explicitly record deferral when work was waiting.
+      if (pendingImmediateWakeup) {
+        immediateMetrics.wakeupsDeferredToSchedule += 1;
+        immediateMetrics.lastDeferredReason = "failure_cooldown";
+        app.log.warn(
+          {
+            event: "worker_dispatch.immediate_deferred_failure_cooldown",
+            runOutcome: runLabel,
+            cooldownMs: config.WORKER_IMMEDIATE_FAILURE_COOLDOWN_MS,
+          },
+          "Deferred pending immediate wake-up after failed run; durable queue remains recoverable",
+        );
+      }
+      pendingImmediateWakeup = false;
+      immediateMetrics.pendingWakeup = false;
+      immediateFollowUpCount = 0;
+      immediateMetrics.followUpChainCount = 0;
+      return;
     }
 
-    const mode = parsedBody.data.mode;
-    lastAcceptedAtMs = now;
+    // Scheduled maintenance priority: keep pending immediate wake-up intact while waiting
+    // for the reserved scheduled retry to claim the newly released slot.
+    if (isScheduledPriorityActive()) {
+      if (summary.drainIncomplete) {
+        pendingImmediateWakeup = true;
+      }
+      if (pendingImmediateWakeup) {
+        immediateMetrics.pendingWakeup = true;
+        immediateMetrics.lastDeferredReason = "scheduled_priority";
+      }
+      immediateFollowUpCount = 0;
+      immediateMetrics.followUpChainCount = 0;
+      app.log.info(
+        {
+          event: "worker_dispatch.immediate_yielded_to_scheduled",
+          reservedMode: pendingScheduledMode,
+          hasPendingImmediate: pendingImmediateWakeup,
+        },
+        "Yielded released worker slot to pending scheduled maintenance",
+      );
+      return;
+    }
+
+    const maxFollowUps = config.WORKER_IMMEDIATE_MAX_FOLLOW_UPS;
+    if (pendingImmediateWakeup) {
+      pendingImmediateWakeup = false;
+      immediateMetrics.pendingWakeup = false;
+      if (source === "immediate") {
+        if (immediateFollowUpCount >= maxFollowUps) {
+          // Deliberately cap chained immediate execution to preserve fairness and leave
+          // durable queued jobs for scheduled recovery or the next fresh save.
+          immediateMetrics.wakeupsDeferredToSchedule += 1;
+          immediateMetrics.lastDeferredReason = "follow_up_limit";
+          immediateFollowUpCount = 0;
+          immediateMetrics.followUpChainCount = 0;
+          app.log.warn(
+            {
+              event: "worker_dispatch.immediate_deferred_followup_limit",
+              followUpLimit: maxFollowUps,
+            },
+            "Reached immediate follow-up limit; deferred remaining work to scheduled recovery",
+          );
+          return;
+        }
+        immediateFollowUpCount += 1;
+        immediateMetrics.followUpRuns += 1;
+        immediateMetrics.followUpChainCount = immediateFollowUpCount;
+        scheduleImmediateTimer("follow_up", true);
+      } else {
+        immediateFollowUpCount = 0;
+        immediateMetrics.followUpChainCount = 0;
+        scheduleImmediateTimer("follow_up", false);
+      }
+      return;
+    }
+
+    if (
+      source === "immediate" &&
+      mode === "batch" &&
+      runLabel === "completed" &&
+      summary.drainIncomplete &&
+      immediateFollowUpCount < maxFollowUps
+    ) {
+      immediateFollowUpCount += 1;
+      immediateMetrics.followUpRuns += 1;
+      immediateMetrics.followUpChainCount = immediateFollowUpCount;
+      scheduleImmediateTimer("follow_up", true);
+      return;
+    }
+
+    if (source === "immediate") {
+      if (mode === "batch" && runLabel === "completed" && summary.drainIncomplete) {
+        immediateMetrics.wakeupsDeferredToSchedule += 1;
+        immediateMetrics.lastDeferredReason = "follow_up_limit";
+        app.log.warn(
+          {
+            event: "worker_dispatch.immediate_deferred_followup_limit",
+            followUpLimit: maxFollowUps,
+          },
+          "Reached immediate follow-up limit with incomplete drain; deferred to scheduled recovery",
+        );
+      }
+      immediateFollowUpCount = 0;
+      immediateMetrics.followUpChainCount = 0;
+    }
+  };
+
+  const executeWorkerRun = async (params: {
+    source: DispatchSource;
+    mode: DispatchWorkerMode;
+    reason?: ImmediateWakeupReason;
+    log: FastifyInstance["log"] | FastifyRequest["log"];
+    requestId?: string;
+  }): Promise<{
+    outcome: WorkerDispatchOutcome;
+    summary: WorkerBatchRunSummary;
+    label: WorkerDispatchOutcomeLabel;
+    unverifiedReason: string | null;
+    holdUntilChildExits: Promise<void> | undefined;
+  }> => {
+    const { source, mode, log } = params;
+    const now = nowMs();
+    if (source === "scheduled") {
+      lastScheduledAcceptedAtMs = now;
+      scheduledMetrics.runs += 1;
+    } else {
+      lastImmediateAcceptedAtMs = now;
+      immediateMetrics.runs += 1;
+    }
     stats.running = true;
     stats.terminating = false;
     stats.totalRuns += 1;
+    stats.lastSource = source;
     stats.lastMode = mode;
     stats.lastStartedAt = new Date(now).toISOString();
+    if (mode === "cleanup") {
+      cleanupMetrics.totalRuns += 1;
+      cleanupMetrics.lastRunAt = stats.lastStartedAt;
+    }
+
     const controller = new AbortController();
     activeAbort = controller;
 
     let holdUntilChildExits: Promise<void> | undefined;
+    let finalLabel: WorkerDispatchOutcomeLabel = "failed";
+    let finalSummary = emptyRunSummary();
 
     try {
       const customRunSummary = emptyRunSummary();
@@ -1012,133 +1430,413 @@ export function registerWorkerDispatchRoutes(
           });
 
       holdUntilChildExits = outcome.childExited === false ? outcome.exitedPromise : undefined;
-      const summary = outcome.batchSummary ?? customRunSummary;
+      finalSummary = outcome.batchSummary ?? customRunSummary;
       stats.lastCompletedAt = new Date(nowMs()).toISOString();
       stats.lastDurationMs = outcome.durationMs;
+      recordRunDuration(outcome.durationMs);
+
+      const srcMetrics = source === "scheduled" ? scheduledMetrics : immediateMetrics;
+      srcMetrics.lastDurationMs = outcome.durationMs;
+
+      if (finalSummary.interrupted > 0) {
+        stats.interruptedRuns += 1;
+      }
 
       if (outcome.timedOut) {
+        finalLabel = "timeout";
         stats.totalFailures += 1;
-        stats.lastOutcome = "timeout";
+        stats.infrastructureFailures += 1;
+        stats.interruptedRuns += finalSummary.interrupted > 0 ? 0 : 1;
+        srcMetrics.failures += 1;
+        stats.lastOutcome = finalLabel;
+        srcMetrics.lastOutcome = finalLabel;
         stats.terminating = Boolean(holdUntilChildExits);
-        request.log.warn(
-          { event: "worker_dispatch.timeout", mode, durationMs: outcome.durationMs },
-          "Scheduled worker batch timed out",
+        if (mode === "cleanup") {
+          cleanupMetrics.totalFailed += 1;
+          cleanupMetrics.lastOutcome = finalLabel;
+          cleanupMetrics.lastDurationMs = outcome.durationMs;
+        }
+        log.warn(
+          { event: "worker_dispatch.timeout", source, mode, durationMs: outcome.durationMs },
+          "Worker batch timed out",
         );
-        return reply.status(504).send({
-          status: "timeout",
-          mode,
-          durationMs: outcome.durationMs,
-          jobs: summary,
-          requestId: request.id,
-        });
+        return {
+          outcome,
+          summary: finalSummary,
+          label: finalLabel,
+          unverifiedReason: null,
+          holdUntilChildExits,
+        };
       }
 
       if (outcome.exitCode !== 0) {
+        finalLabel = "failed";
         stats.totalFailures += 1;
-        stats.lastOutcome = "failed";
-        request.log.warn(
+        stats.infrastructureFailures += 1;
+        srcMetrics.failures += 1;
+        stats.lastOutcome = finalLabel;
+        srcMetrics.lastOutcome = finalLabel;
+        if (mode === "cleanup") {
+          cleanupMetrics.totalFailed += 1;
+          cleanupMetrics.lastOutcome = finalLabel;
+          cleanupMetrics.lastDurationMs = outcome.durationMs;
+        }
+        log.warn(
           {
             event: "worker_dispatch.failed",
+            source,
             mode,
             exitCode: outcome.exitCode,
             durationMs: outcome.durationMs,
           },
-          "Scheduled worker batch exited non-zero",
+          "Worker batch exited non-zero",
         );
-        return reply.status(500).send({
-          status: "failed",
-          mode,
-          durationMs: outcome.durationMs,
-          jobs: summary,
-          requestId: request.id,
-        });
+        return {
+          outcome,
+          summary: finalSummary,
+          label: finalLabel,
+          unverifiedReason: null,
+          holdUntilChildExits,
+        };
       }
 
       const hasRequiredSummary =
         mode === "batch"
-          ? summary.summaryValid && summary.batchStatus !== null && !summary.cleanupComplete
-          : summary.summaryValid && summary.cleanupComplete && summary.batchStatus === null;
+          ? finalSummary.summaryValid &&
+            finalSummary.batchStatus !== null &&
+            !finalSummary.cleanupComplete
+          : finalSummary.summaryValid &&
+            finalSummary.cleanupComplete &&
+            finalSummary.batchStatus === null;
       if (!hasRequiredSummary) {
+        finalLabel = "unverified_outcome";
         stats.totalFailures += 1;
-        stats.lastOutcome = "unverified_outcome";
-        const reason = summary.invalidSummaryReason ?? "missing_summary";
-        request.log.warn(
+        stats.applicationFailures += 1;
+        srcMetrics.failures += 1;
+        stats.lastOutcome = finalLabel;
+        srcMetrics.lastOutcome = finalLabel;
+        if (mode === "cleanup") {
+          cleanupMetrics.totalFailed += 1;
+          cleanupMetrics.lastOutcome = finalLabel;
+          cleanupMetrics.lastDurationMs = outcome.durationMs;
+        }
+        const reason = finalSummary.invalidSummaryReason ?? "missing_summary";
+        log.warn(
           {
             event: "worker_dispatch.unverified_outcome",
+            source,
             mode,
             durationMs: outcome.durationMs,
             reason,
           },
-          "Scheduled worker exited 0 without valid required completion summary",
+          "Worker exited 0 without valid required completion summary",
         );
-        return reply.status(502).send({
-          status: "unverified_outcome",
-          reason,
+        return {
+          outcome,
+          summary: finalSummary,
+          label: finalLabel,
+          unverifiedReason: reason,
+          holdUntilChildExits,
+        };
+      }
+
+      if (finalSummary.hasJobFailures) {
+        finalLabel = "completed_with_failures";
+        stats.totalDegradedRuns += 1;
+        stats.applicationFailures += 1;
+        srcMetrics.degradedRuns += 1;
+      } else {
+        finalLabel = "completed";
+      }
+      stats.lastOutcome = finalLabel;
+      srcMetrics.lastOutcome = finalLabel;
+      if (mode === "cleanup") {
+        cleanupMetrics.totalSucceeded += 1;
+        cleanupMetrics.lastOutcome = finalLabel;
+        cleanupMetrics.lastDurationMs = outcome.durationMs;
+      }
+      if (finalLabel === "completed") {
+        lastImmediateFailedAtMs = 0;
+      }
+
+      log.info(
+        {
+          event:
+            source === "immediate"
+              ? "worker_dispatch.immediate_completed"
+              : "worker_dispatch.completed",
+          source,
           mode,
+          ...(params.reason ? { reason: params.reason } : {}),
           durationMs: outcome.durationMs,
-          jobs: summary,
+          batchStatus: finalSummary.batchStatus,
+          claimed: finalSummary.claimed,
+          succeeded: finalSummary.succeeded,
+          retried: finalSummary.retried,
+          deadLettered: finalSummary.deadLettered,
+          timedOut: finalSummary.timedOut,
+          leaseLost: finalSummary.leaseLost,
+          skippedStaleBeforeStart: finalSummary.skippedStaleBeforeStart,
+          interrupted: finalSummary.interrupted,
+          drainIncomplete: finalSummary.drainIncomplete,
+          reconcileFailed: finalSummary.reconcileFailed,
+        },
+        source === "immediate"
+          ? "Immediate worker batch completed"
+          : "Scheduled worker batch completed",
+      );
+      return {
+        outcome,
+        summary: finalSummary,
+        label: finalLabel,
+        unverifiedReason: null,
+        holdUntilChildExits,
+      };
+    } catch (err) {
+      finalLabel = "failed";
+      stats.totalFailures += 1;
+      stats.infrastructureFailures += 1;
+      const srcMetrics = source === "scheduled" ? scheduledMetrics : immediateMetrics;
+      srcMetrics.failures += 1;
+      stats.lastOutcome = finalLabel;
+      srcMetrics.lastOutcome = finalLabel;
+      stats.lastCompletedAt = new Date(nowMs()).toISOString();
+      if (mode === "cleanup") {
+        cleanupMetrics.totalFailed += 1;
+        cleanupMetrics.lastOutcome = finalLabel;
+      }
+      log.error(
+        { event: "worker_dispatch.error", source, mode, ...toSafeErrorMeta(err) },
+        "Worker dispatch failed unexpectedly",
+      );
+      throw err;
+    } finally {
+      const releaseSlot = () => {
+        stats.running = false;
+        stats.terminating = false;
+        if (activeAbort === controller) activeAbort = null;
+        maybeScheduleAfterRelease(source, mode, finalLabel, finalSummary);
+      };
+      if (holdUntilChildExits) {
+        // Never permit another worker spawn until the OS child process actually exits.
+        void holdUntilChildExits.finally(releaseSlot);
+      } else {
+        releaseSlot();
+      }
+    }
+  };
+
+  const runImmediateBatch = async (
+    reason: ImmediateWakeupReason,
+    _isFollowUp: boolean,
+  ): Promise<void> => {
+    if (closed || !config.WORKER_DISPATCH_ENABLED || !config.IMMEDIATE_WORKER_DISPATCH_ENABLED) {
+      return;
+    }
+    if (stats.running || stats.terminating) {
+      pendingImmediateWakeup = true;
+      immediateMetrics.pendingWakeup = true;
+      immediateMetrics.wakeupsDeferredBusy += 1;
+      immediateMetrics.coalescedWakeups += 1;
+      return;
+    }
+    if (isScheduledPriorityActive()) {
+      pendingImmediateWakeup = true;
+      immediateMetrics.pendingWakeup = true;
+      immediateMetrics.lastDeferredReason = "scheduled_priority";
+      return;
+    }
+    try {
+      await executeWorkerRun({
+        source: "immediate",
+        mode: "batch",
+        reason,
+        log: app.log,
+      });
+    } catch {
+      // Best-effort: database queue remains durable source of truth for scheduled recovery.
+    }
+  };
+
+  const requestImmediateWakeup = (reason: ImmediateWakeupReason): ImmediateWakeupResult => {
+    if (closed) {
+      immediateMetrics.wakeupsDroppedDisabled += 1;
+      return { accepted: false, reason: "closed" };
+    }
+    if (!config.WORKER_DISPATCH_ENABLED || !config.IMMEDIATE_WORKER_DISPATCH_ENABLED) {
+      immediateMetrics.wakeupsDroppedDisabled += 1;
+      return { accepted: false, reason: "disabled" };
+    }
+    immediateMetrics.wakeupRequests += 1;
+    if (stats.running || stats.terminating) {
+      pendingImmediateWakeup = true;
+      immediateMetrics.pendingWakeup = true;
+      immediateMetrics.wakeupsDeferredBusy += 1;
+      immediateMetrics.coalescedWakeups += 1;
+      return { accepted: true, status: "queued_behind_active" };
+    }
+    if (isScheduledPriorityActive()) {
+      pendingImmediateWakeup = true;
+      immediateMetrics.pendingWakeup = true;
+      immediateMetrics.wakeupsDeferredBusy += 1;
+      immediateMetrics.lastDeferredReason = "scheduled_priority";
+      return { accepted: true, status: "queued_behind_active" };
+    }
+    if (immediateTimer !== null) {
+      immediateMetrics.coalescedWakeups += 1;
+      return { accepted: true, status: "coalesced" };
+    }
+    scheduleImmediateTimer(reason, false);
+    return { accepted: true, status: "scheduled" };
+  };
+
+  app.addHook("onClose", async () => {
+    closed = true;
+    pendingImmediateWakeup = false;
+    immediateMetrics.pendingWakeup = false;
+    clearImmediateTimer();
+    clearScheduledPriority(false);
+    if (activeAbort && !activeAbort.signal.aborted) {
+      activeAbort.abort();
+    }
+  });
+
+  app.post("/internal/worker/dispatch", { schema: { hide: true } }, async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    if (!config.WORKER_DISPATCH_ENABLED) {
+      return sendNotFound(request, reply);
+    }
+    if (!verifyBearerSecret(request.headers.authorization, config.WORKER_DISPATCH_SECRET)) {
+      request.log.warn({ event: "worker_dispatch.unauthorized" }, "Rejected worker dispatch call");
+      return sendUnauthorized(request, reply);
+    }
+
+    const parsedBody = dispatchBodySchema.safeParse(request.body ?? {});
+    if (!parsedBody.success) {
+      return reply.status(400).send({
+        error: { code: "INVALID_INPUT", message: "Invalid worker dispatch payload" },
+        requestId: request.id,
+      });
+    }
+
+    const mode = parsedBody.data.mode;
+    if (stats.running || stats.terminating) {
+      stats.totalRejectedOverlap += 1;
+      scheduledMetrics.rejectedOverlap += 1;
+      reserveScheduledPriority(mode);
+      reply.header("retry-after", String(DEFAULT_OVERLAP_RETRY_AFTER_SECONDS));
+      return reply.status(409).send({
+        status: stats.terminating ? "terminating" : "already_running",
+        mode,
+        priorityReserved: true,
+        retryAfterSeconds: DEFAULT_OVERLAP_RETRY_AFTER_SECONDS,
+        requestId: request.id,
+      });
+    }
+
+    const now = nowMs();
+    const minIntervalMs = config.WORKER_DISPATCH_MIN_INTERVAL_MS;
+    if (
+      lastScheduledAcceptedAtMs > 0 &&
+      minIntervalMs > 0 &&
+      now - lastScheduledAcceptedAtMs < minIntervalMs
+    ) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((minIntervalMs - (now - lastScheduledAcceptedAtMs)) / 1000),
+      );
+      stats.totalRejectedCooldown += 1;
+      scheduledMetrics.rejectedCooldown += 1;
+      reply.header("retry-after", String(retryAfterSeconds));
+      return reply.status(429).send({
+        status: "cooldown",
+        retryAfterSeconds,
+        requestId: request.id,
+      });
+    }
+
+    // Enforce mode-aware scheduled priority: a lower-priority scheduled batch
+    // MUST NOT consume an active cleanup reservation even when the slot is free.
+    if (isScheduledPriorityActive() && pendingScheduledMode === "cleanup" && mode !== "cleanup") {
+      stats.totalRejectedOverlap += 1;
+      scheduledMetrics.rejectedOverlap += 1;
+      scheduledMetrics.priorityYieldedBatch += 1;
+      reply.header("retry-after", String(DEFAULT_OVERLAP_RETRY_AFTER_SECONDS));
+      request.log.info(
+        {
+          event: "worker_dispatch.batch_yielded_to_cleanup_priority",
+          mode,
+          reservedMode: "cleanup",
+        },
+        "Rejected scheduled batch to preserve active cleanup priority reservation",
+      );
+      return reply.status(409).send({
+        status: "cleanup_priority_reserved",
+        mode,
+        reservedMode: "cleanup",
+        priorityReserved: true,
+        retryAfterSeconds: DEFAULT_OVERLAP_RETRY_AFTER_SECONDS,
+        requestId: request.id,
+      });
+    }
+
+    // Scheduled caller matches the reserved mode (or cleanup outranks a batch reservation).
+    if (pendingScheduledMode !== null) {
+      if (isScheduledPriorityActive() && (pendingScheduledMode === mode || mode === "cleanup")) {
+        clearScheduledPriority(true);
+      } else if (!isScheduledPriorityActive()) {
+        clearScheduledPriority(false);
+      }
+    }
+    try {
+      const res = await executeWorkerRun({
+        source: "scheduled",
+        mode,
+        log: request.log,
+        requestId: request.id,
+      });
+
+      if (res.label === "timeout") {
+        return reply.status(504).send({
+          status: "timeout",
+          mode,
+          durationMs: res.outcome.durationMs,
+          jobs: res.summary,
           requestId: request.id,
         });
       }
-
-      if (summary.hasJobFailures) {
-        stats.totalDegradedRuns += 1;
-        stats.lastOutcome = "completed_with_failures";
-      } else {
-        stats.lastOutcome = "completed";
-      }
-
-      request.log.info(
-        {
-          event: "worker_dispatch.completed",
+      if (res.label === "failed") {
+        return reply.status(500).send({
+          status: "failed",
           mode,
-          durationMs: outcome.durationMs,
-          batchStatus: summary.batchStatus,
-          claimed: summary.claimed,
-          succeeded: summary.succeeded,
-          retried: summary.retried,
-          deadLettered: summary.deadLettered,
-          timedOut: summary.timedOut,
-          leaseLost: summary.leaseLost,
-          skippedStaleBeforeStart: summary.skippedStaleBeforeStart,
-          interrupted: summary.interrupted,
-          reconcileFailed: summary.reconcileFailed,
-        },
-        "Scheduled worker batch completed",
-      );
+          durationMs: res.outcome.durationMs,
+          jobs: res.summary,
+          requestId: request.id,
+        });
+      }
+      if (res.label === "unverified_outcome") {
+        return reply.status(502).send({
+          status: "unverified_outcome",
+          reason: res.unverifiedReason ?? "missing_summary",
+          mode,
+          durationMs: res.outcome.durationMs,
+          jobs: res.summary,
+          requestId: request.id,
+        });
+      }
       return reply.status(200).send({
-        status: stats.lastOutcome,
+        status: res.label,
         mode,
-        durationMs: outcome.durationMs,
-        jobs: summary,
+        durationMs: res.outcome.durationMs,
+        jobs: res.summary,
         requestId: request.id,
       });
-    } catch (err) {
-      stats.totalFailures += 1;
-      stats.lastOutcome = "failed";
-      stats.lastCompletedAt = new Date(nowMs()).toISOString();
-      request.log.error(
-        { event: "worker_dispatch.error", mode, ...toSafeErrorMeta(err) },
-        "Scheduled worker dispatch failed unexpectedly",
-      );
+    } catch {
       return reply.status(500).send({
         status: "failed",
         mode,
         requestId: request.id,
       });
-    } finally {
-      if (holdUntilChildExits) {
-        // Never permit another worker spawn until the OS child process actually exits.
-        void holdUntilChildExits.finally(() => {
-          stats.running = false;
-          stats.terminating = false;
-          if (activeAbort === controller) activeAbort = null;
-        });
-      } else {
-        stats.running = false;
-        stats.terminating = false;
-        if (activeAbort === controller) activeAbort = null;
-      }
     }
   });
 
@@ -1171,18 +1869,13 @@ export function registerWorkerDispatchRoutes(
       process: metrics.getProcessSnapshot(),
       http: metrics.getHttpSnapshot(),
       databasePool: metrics.getPoolSnapshot(options.databasePool),
-      workerDispatch: {
-        ...stats,
-        workerEvents: { ...eventTotals },
-      },
+      workerDispatch: snapshotStats(),
       queue,
     });
   });
 
   return {
-    getStats: () => ({
-      ...stats,
-      workerEvents: { ...eventTotals },
-    }),
+    getStats: snapshotStats,
+    requestImmediateWakeup,
   };
 }

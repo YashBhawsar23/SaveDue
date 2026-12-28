@@ -375,6 +375,13 @@ export function registerEnrichmentRoutes(
           requestId: request.id,
         });
       }
+      if (outcome.outcome === "queued" && options.onImmediateWorkerWakeup) {
+        try {
+          options.onImmediateWorkerWakeup("enrichment_requested");
+        } catch {
+          // Best-effort wake-up only.
+        }
+      }
       return reply.status(202).send(toEnrichmentResponse(view));
     },
   );

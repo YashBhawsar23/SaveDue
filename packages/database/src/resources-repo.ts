@@ -943,7 +943,7 @@ export interface UpdateResourceInput extends OrganisationInput {
 }
 
 export type UpdateResourceResult =
-  | { ok: true; resource: ResourceRecord }
+  | { ok: true; resource: ResourceRecord; extractionEnqueued?: boolean }
   | { ok: false; reason: "not_found" }
   | { ok: false; reason: "version_conflict" }
   | { ok: false; reason: "duplicate"; existingResourceId?: string };
@@ -1097,6 +1097,7 @@ export async function updateResource(
         note !== current.note ? note : undefined,
       );
       const urlChanged = nextNormalisedUrl !== current.normalised_url;
+      let extractionEnqueued = false;
       let nextExtFields: Partial<RawResourceRow> = {};
       if (urlChanged) {
         const sched = await scheduleResourceExtractionTx(tx, {
@@ -1115,6 +1116,7 @@ export async function updateResource(
             ? { globalMaxPendingJobs: input.globalMaxPendingJobs }
             : {}),
         });
+        extractionEnqueued = sched.status === "queued";
         const now = new Date();
         nextExtFields = {
           ext_status: sched.status === "queued" ? "queued" : "not_requested",
@@ -1154,6 +1156,7 @@ export async function updateResource(
       await tx.query("RELEASE SAVEPOINT sp_resource_update");
       return {
         ok: true,
+        ...(extractionEnqueued ? { extractionEnqueued: true } : {}),
         resource: mapRow(
           {
             ...current,

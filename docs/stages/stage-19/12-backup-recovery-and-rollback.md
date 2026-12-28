@@ -22,6 +22,7 @@ SaveDue enables `FORCE ROW LEVEL SECURITY` on all 15 user-scoped/protected table
 - Reads passphrase strictly from `BACKUP_PASSPHRASE` env var (`>= 16` chars, never CLI args).
 - Refuses output paths inside the repository working tree, refuses overwriting existing `.enc` files, and **refuses restoring into any database that already contains schema `app`**.
 - Cleans up temporary plaintext dump files in `finally` even on failure; bounds `pg_dump`/`pg_restore` (`timeout: 60s`).
+- Supports explicit `--ssl-root-cert=PATH` or validated `PGSSLROOTCERT` PEM bundles consistently across `pg.Client` (`ssl.ca`) and `pg_dump`/`pg_restore` (keeping `sslmode=verify-full` and stripping all other `PG*` vars), with safe diagnostic error classification (`certificate_missing`, `certificate_invalid`, `authentication_failed`, `missing_executable`, `timeout`, `connection_failed`, `permission_denied`). See [21-production-reliability-and-immediate-processing.md](21-production-reliability-and-immediate-processing.md).
 
 ```bash
 # Encrypted backup (store .enc outside Git and Render!)

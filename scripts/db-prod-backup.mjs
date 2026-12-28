@@ -98,9 +98,124 @@ function findPgBin(toolName) {
   return exe;
 }
 
-function sanitizeExecError(label, err) {
+/**
+ * Classifies `pg_dump` / `pg_restore` subprocess errors into safe diagnostic
+ * categories without ever returning raw stderr, URLs, credentials, or DB data.
+ */
+export function classifyPgToolError(err) {
+  const code = typeof err?.code === "string" ? err.code : undefined;
+  if (code === "ENOENT") return "missing_executable";
+  if (code === "ETIMEDOUT" || err?.killed === true) return "timeout";
+
+  const rawStderr =
+    typeof err?.stderr === "string"
+      ? err.stderr
+      : Buffer.isBuffer(err?.stderr)
+        ? err.stderr.toString("utf8")
+        : "";
+  const lower = rawStderr.toLowerCase();
+
+  if (
+    lower.includes("root certificate file") ||
+    (lower.includes("ssl") && lower.includes("does not exist")) ||
+    (lower.includes("certificate") && lower.includes("no such file"))
+  ) {
+    return "certificate_missing";
+  }
+  if (
+    lower.includes("certificate verify failed") ||
+    lower.includes("unable to verify") ||
+    lower.includes("does not match host name") ||
+    lower.includes("does not match ip address") ||
+    lower.includes("server certificate for") ||
+    lower.includes("ssl error") ||
+    lower.includes("self signed certificate") ||
+    lower.includes("self-signed certificate")
+  ) {
+    return "certificate_invalid";
+  }
+  if (
+    lower.includes("password authentication failed") ||
+    lower.includes("no password supplied") ||
+    lower.includes("authentication failed")
+  ) {
+    return "authentication_failed";
+  }
+  if (lower.includes("permission denied")) {
+    return "permission_denied";
+  }
+  if (
+    lower.includes("could not connect to server") ||
+    lower.includes("could not translate host name") ||
+    lower.includes("connection refused") ||
+    lower.includes("connection timed out") ||
+    code === "ECONNREFUSED" ||
+    code === "ENOTFOUND"
+  ) {
+    return "connection_failed";
+  }
   const meta = toSafeErrorMeta(err);
-  return `${label} failed (${meta.code ?? meta.name ?? "error"})`;
+  return meta.code ?? meta.name ?? "error";
+}
+
+function sanitizeExecError(label, err) {
+  return `${label} failed (${classifyPgToolError(err)})`;
+}
+
+/**
+ * Resolves and strictly validates an optional custom CA root certificate path
+ * (`--ssl-root-cert=PATH` or explicit `PGSSLROOTCERT`). Fails closed before
+ * connecting or spawning `pg_dump`/`pg_restore` when configured improperly.
+ */
+export function resolveValidatedSslRootCert({
+  sslRootCertPath,
+  allowLocalDrill = false,
+  sourceEnv = process.env,
+} = {}) {
+  const explicitRaw = typeof sslRootCertPath === "string" ? sslRootCertPath.trim() : undefined;
+  const envRaw =
+    typeof sourceEnv?.PGSSLROOTCERT === "string" ? sourceEnv.PGSSLROOTCERT.trim() : undefined;
+  const chosen = explicitRaw && explicitRaw.length > 0 ? explicitRaw : envRaw;
+
+  if (!chosen) return undefined;
+  if (allowLocalDrill) {
+    if (explicitRaw && explicitRaw.length > 0) {
+      throw new Error("Refusing --ssl-root-cert with --allow-local-drill.");
+    }
+    return undefined;
+  }
+  for (let i = 0; i < chosen.length; i += 1) {
+    const ch = chosen.charCodeAt(i);
+    if (ch <= 0x1f || ch === 0x7f) {
+      throw new Error("Invalid PGSSLROOTCERT: path contains disallowed control characters.");
+    }
+  }
+  const resolved = path.resolve(chosen);
+  let stat;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    throw new Error(
+      "Configured SSL root certificate file (PGSSLROOTCERT) does not exist or is not accessible.",
+    );
+  }
+  if (!stat.isFile()) {
+    throw new Error(
+      "Configured SSL root certificate path (PGSSLROOTCERT) must point to a regular file.",
+    );
+  }
+  let contents;
+  try {
+    contents = fs.readFileSync(resolved, "utf8");
+  } catch {
+    throw new Error("Configured SSL root certificate file (PGSSLROOTCERT) could not be read.");
+  }
+  if (!contents.includes("-----BEGIN CERTIFICATE-----")) {
+    throw new Error(
+      "Configured SSL root certificate file (PGSSLROOTCERT) does not appear to be a valid PEM bundle.",
+    );
+  }
+  return { path: resolved, caPem: contents };
 }
 
 /**
@@ -176,7 +291,8 @@ export function validateBackupTargetUrl(rawUrl, allowLocalDrill = false) {
  * Builds explicit `pg.Client` connection parameters so inherited `PG*` env variables
  * (such as `PGHOSTADDR`, `PGSERVICE`, `PGOPTIONS`) cannot override the verified target or role.
  */
-export function buildExplicitPgClientConfig({ target, password, ssl, allowLocalDrill }) {
+export function buildExplicitPgClientConfig({ target, password, ssl, allowLocalDrill, caPem }) {
+  const effectiveSsl = ssl ? (caPem ? { ...ssl, ca: caPem } : ssl) : undefined;
   return {
     host: target.host,
     port: target.port,
@@ -185,19 +301,21 @@ export function buildExplicitPgClientConfig({ target, password, ssl, allowLocalD
     database: target.database,
     connectionTimeoutMillis: 8_000,
     application_name: allowLocalDrill ? "saved-resources-backup-drill" : "saved-resources-prod-bk",
-    ...(ssl ? { ssl } : {}),
+    ...(effectiveSsl ? { ssl: effectiveSsl } : {}),
   };
 }
 
 /**
  * Builds a strictly allowlisted environment for `pg_dump` / `pg_restore` subprocesses.
- * Strips ALL inherited `PG*` variables (`PGHOSTADDR`, `PGSERVICE`, `PGOPTIONS`, `PGPASSFILE`, etc.)
- * and sets explicit verified connection variables only.
+ * Strips ALL inherited `PG*` variables (`PGHOSTADDR`, `PGSERVICE`, `PGOPTIONS`, `PGPASSFILE`,
+ * and unvalidated `PGSSLROOTCERT`) and sets explicit verified connection variables only.
+ * A pre-validated `sslRootCertPath` from `resolveValidatedSslRootCert()` is forwarded explicitly.
  */
 export function buildSanitizedPgSubprocessEnv({
   target,
   password,
   allowLocalDrill = false,
+  sslRootCertPath,
   sourceEnv = process.env,
 }) {
   const env = {};
@@ -213,6 +331,9 @@ export function buildSanitizedPgSubprocessEnv({
   env.PGUSER = target.username;
   env.PGPASSWORD = password;
   env.PGSSLMODE = allowLocalDrill ? "disable" : "verify-full";
+  if (!allowLocalDrill && typeof sslRootCertPath === "string" && sslRootCertPath.length > 0) {
+    env.PGSSLROOTCERT = sslRootCertPath;
+  }
   env.PGAPPNAME = allowLocalDrill ? "saved-resources-backup-drill" : "saved-resources-prod-bk";
   return env;
 }
@@ -322,6 +443,7 @@ export async function executeEncryptedBackup({
   databaseUrl,
   outputEncPath,
   passphrase,
+  sslRootCertPath,
   allowLocalDrill = false,
   confirmProduction = false,
   timeoutMs = EXTERNAL_TOOL_TIMEOUT_MS,
@@ -347,11 +469,24 @@ export async function executeEncryptedBackup({
   if (typeof passphrase !== "string" || passphrase.length < 16) {
     throw new Error("BACKUP_PASSPHRASE must be at least 16 characters.");
   }
+  const validatedCert = resolveValidatedSslRootCert({
+    sslRootCertPath,
+    allowLocalDrill,
+    sourceEnv,
+  });
 
   let tmpDir = null;
   let client = null;
   try {
-    client = clientFactory(buildExplicitPgClientConfig({ target, password, ssl, allowLocalDrill }));
+    client = clientFactory(
+      buildExplicitPgClientConfig({
+        target,
+        password,
+        ssl,
+        allowLocalDrill,
+        caPem: validatedCert?.caPem,
+      }),
+    );
     await client.connect();
     await verifyBackupIdentityAndPrivileges(client, target);
     await client.end().catch(() => {});
@@ -377,7 +512,13 @@ export async function executeEncryptedBackup({
           dumpPath,
         ],
         {
-          env: buildSanitizedPgSubprocessEnv({ target, password, allowLocalDrill, sourceEnv }),
+          env: buildSanitizedPgSubprocessEnv({
+            target,
+            password,
+            allowLocalDrill,
+            sslRootCertPath: validatedCert?.path,
+            sourceEnv,
+          }),
           timeout: timeoutMs,
           maxBuffer: EXTERNAL_TOOL_MAX_BUFFER,
           stdio: "pipe",
@@ -414,6 +555,7 @@ export async function executeEncryptedRestore({
   databaseUrl,
   inputEncPath,
   passphrase,
+  sslRootCertPath,
   allowLocalDrill = false,
   confirmProduction = false,
   timeoutMs = EXTERNAL_TOOL_TIMEOUT_MS,
@@ -431,11 +573,24 @@ export async function executeEncryptedRestore({
   if (typeof passphrase !== "string" || passphrase.length < 16) {
     throw new Error("BACKUP_PASSPHRASE must be at least 16 characters.");
   }
+  const validatedCert = resolveValidatedSslRootCert({
+    sslRootCertPath,
+    allowLocalDrill,
+    sourceEnv,
+  });
 
   let tmpDir = null;
   let client = null;
   try {
-    client = clientFactory(buildExplicitPgClientConfig({ target, password, ssl, allowLocalDrill }));
+    client = clientFactory(
+      buildExplicitPgClientConfig({
+        target,
+        password,
+        ssl,
+        allowLocalDrill,
+        caPem: validatedCert?.caPem,
+      }),
+    );
     await client.connect();
     await verifyRestoreIdentityAndCleanTarget(client, target);
     await client.end().catch(() => {});
@@ -462,7 +617,13 @@ export async function executeEncryptedRestore({
           dumpPath,
         ],
         {
-          env: buildSanitizedPgSubprocessEnv({ target, password, allowLocalDrill, sourceEnv }),
+          env: buildSanitizedPgSubprocessEnv({
+            target,
+            password,
+            allowLocalDrill,
+            sslRootCertPath: validatedCert?.path,
+            sourceEnv,
+          }),
           timeout: timeoutMs,
           maxBuffer: EXTERNAL_TOOL_MAX_BUFFER,
           stdio: "pipe",
@@ -493,6 +654,7 @@ async function runCli() {
   const allowLocalDrill = args.includes("--allow-local-drill");
   const databaseUrl = process.env.DATABASE_BACKUP_URL;
   const passphrase = process.env.BACKUP_PASSPHRASE;
+  const sslRootCertPath = getArgValue(args, "--ssl-root-cert=");
 
   if (cmd === "backup") {
     const outPath = getArgValue(args, "--out=");
@@ -500,6 +662,7 @@ async function runCli() {
       databaseUrl,
       outputEncPath: outPath,
       passphrase,
+      sslRootCertPath,
       allowLocalDrill,
       confirmProduction: args.includes("--confirm-production-backup"),
     });
@@ -512,6 +675,7 @@ async function runCli() {
       databaseUrl,
       inputEncPath: inPath,
       passphrase,
+      sslRootCertPath,
       allowLocalDrill,
       confirmProduction: args.includes("--confirm-production-restore"),
     });
