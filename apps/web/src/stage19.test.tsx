@@ -43,7 +43,8 @@ describe("Stage 19 — Legal & Contact public policy pages", () => {
     wrap(<PrivacyPage />);
     expect(screen.getByRole("heading", { level: 1, name: "Privacy Policy" })).toBeInTheDocument();
     expect(screen.getByText(/not end-to-end encrypted/i)).toBeInTheDocument();
-    expect(screen.getByText(/Brevo/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Brevo/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/private notes are never included/i)).toBeInTheDocument();
     expect(screen.getByText(/Groq/i)).toBeInTheDocument();
     expect(screen.getAllByText(/\[OWNER_CONTACT_EMAIL\]/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByRole("link", { name: "Privacy" }).length).toBeGreaterThanOrEqual(1);

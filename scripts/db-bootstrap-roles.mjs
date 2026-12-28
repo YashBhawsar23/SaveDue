@@ -449,6 +449,15 @@ async function configureDatabasePrivileges(
         await dbClient.query(`REVOKE EXECUTE ON FUNCTION ${fn} FROM "${appRole}"`);
         await dbClient.query(`GRANT EXECUTE ON FUNCTION ${fn} TO "${workerRole}"`);
       }
+      // Migration 0019 (function-only): keep EXECUTE strictly on workerRole when present.
+      const ctxFnSig = "app.get_reminder_email_context(uuid, uuid, text, uuid, uuid, text)";
+      const ctxFnCheck = await dbClient.query("SELECT to_regprocedure($1) AS oid", [ctxFnSig]);
+      if (ctxFnCheck.rows[0]?.oid) {
+        await dbClient.query(`REVOKE ALL ON FUNCTION ${ctxFnSig} FROM PUBLIC`);
+        await dbClient.query(`REVOKE EXECUTE ON FUNCTION ${ctxFnSig} FROM "${appRole}"`);
+        await dbClient.query(`REVOKE EXECUTE ON FUNCTION ${ctxFnSig} FROM "${ownerRole}"`);
+        await dbClient.query(`GRANT EXECUTE ON FUNCTION ${ctxFnSig} TO "${workerRole}"`);
+      }
       for (const fn of appFns) {
         await dbClient.query(`REVOKE ALL ON FUNCTION ${fn} FROM PUBLIC`);
         await dbClient.query(`REVOKE EXECUTE ON FUNCTION ${fn} FROM "${workerRole}"`);

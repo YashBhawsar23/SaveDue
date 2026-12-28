@@ -137,8 +137,9 @@ export function NotificationPreferencesCard() {
                 Optional reminder emails (opt-in)
               </span>
               <span className="block text-xs text-ink-secondary">
-                Send a plain-text reminder email when a scheduled reminder becomes due. For your
-                privacy, reminder emails never include private notes or saved link URLs.
+                Send a reminder email when a scheduled reminder becomes due. Emails include the
+                saved link&apos;s title, website name, a short description when available, and a
+                link to open it in SaveDue. Private notes are never included.
               </span>
               {!prefs.emailVerified ? (
                 <span className="mt-1 block text-xs text-ink-muted">

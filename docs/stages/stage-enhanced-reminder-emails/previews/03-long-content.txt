@@ -1,0 +1,25 @@
+Subject: [SaveDue] You have a reminder due
+
+SaveDue
+========================================
+
+It's time to revisit a saved link.
+
+You scheduled a reminder for the following resource:
+
+  Title: Building Resilient, Accessible, Zero-Cost Full-Stack Web Applications with PostgreSQL Row-Level Security, Distributed Job Queues, and…
+  Website: engineering.example.org
+  Description: An extended engineering case study covering least-privilege PostgreSQL roles, transaction-local session isolation, deterministic AI enrichment pipelines, bounded memory execution under 512 MB containers, accessible responsive interfaces across 320px to 1920px viewports, and…
+  Scheduled for: 2027-01-15 at 15:00 (UTC+00:00) — Europe/London
+  (Actual delivery may occur shortly after the scheduled time.)
+
+View saved link: https://savedue.example.invalid/app/resources/33333333-4444-4555-8666-777777777777
+
+Sign in to SaveDue to open the original webpage, review your notes, or snooze, reschedule, or complete this reminder.
+
+---
+Manage email preferences: https://savedue.example.invalid/settings
+Unsubscribe (confirmation required): https://savedue.example.invalid/unsubscribe?token=synthetic_preview_token_not_real_0123456789
+
+You're receiving this email because you scheduled a reminder in SaveDue.
+Reminder emails include the saved link's title, website name, and a short description when available. Private notes are never included.

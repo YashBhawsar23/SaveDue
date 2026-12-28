@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="supported-color-schemes" content="light dark" />
+    <title>[SaveDue] You have a reminder due</title>
+    <style>
+      @media only screen and (max-width: 620px) {
+        .sd-outer-cell {
+          padding: 20px 12px !important;
+        }
+        .sd-card-cell {
+          padding: 24px 18px !important;
+        }
+        .sd-resource-cell {
+          padding: 16px 14px !important;
+        }
+        .sd-heading {
+          font-size: 21px !important;
+          line-height: 27px !important;
+        }
+        .sd-sec-btn {
+          display: block !important;
+          width: 100% !important;
+          box-sizing: border-box !important;
+          text-align: center !important;
+          margin: 0 0 10px 0 !important;
+        }
+      }
+    </style>
+  </head>
+  <body
+    style="
+      margin: 0;
+      padding: 0;
+      background-color: #fdf5e9;
+      color: #211915;
+      font-family:
+        -apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto, &quot;Helvetica Neue&quot;,
+        Arial, sans-serif;
+      -webkit-text-size-adjust: 100%;
+      -ms-text-size-adjust: 100%;
+    "
+  >
+    <table
+      role="presentation"
+      cellpadding="0"
+      cellspacing="0"
+      border="0"
+      width="100%"
+      style="width: 100%; border-collapse: collapse; background-color: #fdf5e9"
+    >
+      <tr>
+        <td class="sd-outer-cell" align="center" style="padding: 32px 16px">
+          <table
+            role="presentation"
+            cellpadding="0"
+            cellspacing="0"
+            border="0"
+            width="100%"
+            style="width: 100%; max-width: 600px; border-collapse: collapse"
+          >
+            <!-- Brand Header -->
+            <tr>
+              <td style="padding: 0 4px 18px 4px">
+                <table
+                  role="presentation"
+                  cellpadding="0"
+                  cellspacing="0"
+                  border="0"
+                  style="border-collapse: collapse"
+                >
+                  <tr>
+                    <td style="vertical-align: middle; padding-right: 10px">
+                      <span
+                        style="
+                          display: inline-block;
+                          width: 28px;
+                          height: 28px;
+                          line-height: 28px;
+                          text-align: center;
+                          background-color: #ffd641;
+                          border: 2px solid #211915;
+                          border-radius: 8px;
+                          color: #211915;
+                          font-size: 15px;
+                          font-weight: 800;
+                        "
+                        >&#9733;</span
+                      >
+                    </td>
+                    <td style="vertical-align: middle">
+                      <span
+                        style="
+                          font-size: 20px;
+                          line-height: 24px;
+                          font-weight: 800;
+                          letter-spacing: -0.02em;
+                          color: #211915;
+                        "
+                        >SaveDue<span style="color: #2441d5">.</span></span
+                      >
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <!-- Main Card -->
+            <tr>
+              <td>
+                <table
+                  role="presentation"
+                  cellpadding="0"
+                  cellspacing="0"
+                  border="0"
+                  width="100%"
+                  style="
+                    width: 100%;
+                    border-collapse: separate;
+                    border-spacing: 0;
+                    background-color: #ffffff;
+                    border: 2px solid #211915;
+                    border-bottom: 4px solid #211915;
+                    border-radius: 16px;
+                  "
+                >
+                  <tr>
+                    <td class="sd-card-cell" style="padding: 32px 28px">
+                      <table
+                        role="presentation"
+                        cellpadding="0"
+                        cellspacing="0"
+                        border="0"
+                        width="100%"
+                        style="width: 100%; border-collapse: collapse"
+                      >
+                        <!-- Eyebrow Pill -->
+                        <tr>
+                          <td style="padding-bottom: 14px">
+                            <span
+                              style="
+                                display: inline-block;
+                                background-color: #fff2be;
+                                border: 1.5px solid #211915;
+                                border-radius: 999px;
+                                padding: 3px 12px;
+                                font-size: 11px;
+                                line-height: 16px;
+                                font-weight: 700;
+                                letter-spacing: 0.05em;
+                                text-transform: uppercase;
+                                color: #211915;
+                              "
+                              >Reminder due</span
+                            >
+                          </td>
+                        </tr>
+
+                        <!-- Heading & Supporting Text -->
+                        <tr>
+                          <td style="padding-bottom: 8px">
+                            <h1
+                              class="sd-heading"
+                              style="
+                                margin: 0;
+                                font-size: 24px;
+                                line-height: 30px;
+                                font-weight: 800;
+                                letter-spacing: -0.02em;
+                                color: #211915;
+                              "
+                            >
+                              It's time to revisit a saved link.
+                            </h1>
+                          </td>
+                        </tr>
+                        <tr>
+                          <td
+                            style="
+                              padding-bottom: 20px;
+                              font-size: 15px;
+                              line-height: 22px;
+                              color: #4a3f39;
+                            "
+                          >
+                            You scheduled a reminder for the following resource.
+                          </td>
+                        </tr>
+
+                        <!-- Resource Information Card -->
+                        <tr>
+                          <td style="padding-bottom: 24px">
+                            <table
+                              role="presentation"
+                              cellpadding="0"
+                              cellspacing="0"
+                              border="0"
+                              width="100%"
+                              style="
+                                width: 100%;
+                                border-collapse: separate;
+                                border-spacing: 0;
+                                background-color: #fdf5e9;
+                                border: 1.5px solid #85776e;
+                                border-radius: 12px;
+                              "
+                            >
+                              <tr>
+                                <td class="sd-resource-cell" style="padding: 18px 20px">
+                                  <p
+                                    style="
+                                      margin: 0 0 6px 0;
+                                      font-size: 12px;
+                                      line-height: 16px;
+                                      font-weight: 700;
+                                      letter-spacing: 0.02em;
+                                      color: #1a2f9e;
+                                      word-break: break-word;
+                                      overflow-wrap: anywhere;
+                                    "
+                                  >
+                                    engineering.example.org
+                                  </p>
+                                  <p
+                                    style="
+                                      margin: 0;
+                                      font-size: 18px;
+                                      line-height: 24px;
+                                      font-weight: 700;
+                                      color: #211915;
+                                      word-break: break-word;
+                                      overflow-wrap: anywhere;
+                                    "
+                                  >
+                                    Building Resilient, Accessible, Zero-Cost Full-Stack Web
+                                    Applications with PostgreSQL Row-Level Security, Distributed Job
+                                    Queues, and…
+                                  </p>
+                                  <p
+                                    style="
+                                      margin: 10px 0 0 0;
+                                      font-size: 14px;
+                                      line-height: 21px;
+                                      color: #4a3f39;
+                                      word-break: break-word;
+                                      overflow-wrap: anywhere;
+                                    "
+                                  >
+                                    An extended engineering case study covering least-privilege
+                                    PostgreSQL roles, transaction-local session isolation,
+                                    deterministic AI enrichment pipelines, bounded memory execution
+                                    under 512 MB containers, accessible responsive interfaces across
+                                    320px to 1920px viewports, and…
+                                  </p>
+                                  <table
+                                    role="presentation"
+                                    cellpadding="0"
+                                    cellspacing="0"
+                                    border="0"
+                                    width="100%"
+                                    style="
+                                      width: 100%;
+                                      border-collapse: collapse;
+                                      margin-top: 14px;
+                                      border-top: 1px solid #d9cfc0;
+                                    "
+                                  >
+                                    <tr>
+                                      <td
+                                        style="
+                                          padding-top: 12px;
+                                          font-size: 13px;
+                                          line-height: 19px;
+                                          color: #5e5049;
+                                        "
+                                      >
+                                        <strong style="color: #211915">Scheduled for:</strong>
+                                        2027-01-15 at 15:00 (UTC+00:00) &middot; Europe/London<br />
+                                        <span
+                                          style="font-size: 12px; line-height: 17px; color: #5e5049"
+                                          >Delivery may occur shortly after the scheduled
+                                          time.</span
+                                        >
+                                      </td>
+                                    </tr>
+                                  </table>
+                                </td>
+                              </tr>
+                            </table>
+                          </td>
+                        </tr>
+
+                        <!-- Primary Action -->
+                        <tr>
+                          <td style="padding-bottom: 16px">
+                            <a
+                              href="https://savedue.example.invalid/app/resources/33333333-4444-4555-8666-777777777777"
+                              style="
+                                display: inline-block;
+                                background-color: #2441d5;
+                                color: #ffffff;
+                                border: 2px solid #211915;
+                                border-radius: 12px;
+                                padding: 12px 24px;
+                                font-size: 15px;
+                                line-height: 20px;
+                                font-weight: 700;
+                                text-decoration: none;
+                                text-align: center;
+                              "
+                              >View saved link</a
+                            >
+                          </td>
+                        </tr>
+
+                        <!-- Supporting Note -->
+                        <tr>
+                          <td
+                            style="
+                              padding-bottom: 24px;
+                              font-size: 13px;
+                              line-height: 20px;
+                              color: #5e5049;
+                            "
+                          >
+                            Sign in to SaveDue to open the original webpage, review your notes, or
+                            snooze, reschedule, or complete this reminder.
+                          </td>
+                        </tr>
+
+                        <!-- Secondary Preference & Unsubscribe Buttons -->
+                        <tr>
+                          <td style="border-top: 1px solid #d9cfc0; padding-top: 20px">
+                            <a
+                              class="sd-sec-btn"
+                              href="https://savedue.example.invalid/settings"
+                              style="
+                                display: inline-block;
+                                background-color: #ffffff;
+                                color: #211915;
+                                border: 1.5px solid #85776e;
+                                border-radius: 10px;
+                                padding: 9px 14px;
+                                margin: 0 8px 8px 0;
+                                font-size: 13px;
+                                line-height: 18px;
+                                font-weight: 600;
+                                text-decoration: none;
+                              "
+                              >Manage email preferences</a
+                            >
+                            <a
+                              class="sd-sec-btn"
+                              href="https://savedue.example.invalid/unsubscribe?token=synthetic_preview_token_not_real_0123456789"
+                              style="
+                                display: inline-block;
+                                background-color: #ffffff;
+                                color: #211915;
+                                border: 1.5px solid #85776e;
+                                border-radius: 10px;
+                                padding: 9px 14px;
+                                margin: 0 0 8px 0;
+                                font-size: 13px;
+                                line-height: 18px;
+                                font-weight: 600;
+                                text-decoration: none;
+                              "
+                              >Unsubscribe</a
+                            >
+                          </td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <!-- Footer -->
+            <tr>
+              <td
+                style="padding: 18px 8px 0 8px; font-size: 12px; line-height: 18px; color: #5e5049"
+              >
+                <p style="margin: 0 0 6px 0">
+                  You're receiving this email because you scheduled a reminder in SaveDue.
+                </p>
+                <p style="margin: 0">
+                  Reminder emails include the saved link's title, website name, and a short
+                  description when available. Private notes are never included. Unsubscribing opens
+                  a confirmation page so automated email scanners cannot change your settings.
+                </p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>

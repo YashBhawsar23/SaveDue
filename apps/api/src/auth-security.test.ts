@@ -144,11 +144,15 @@ describe("auth email adapters", () => {
       to: "Alice@Example.invalid",
       subject: "Verify",
       text: "Hello",
+      html: "<p>Hello</p>",
       actionUrl: "http://127.0.0.1:5173/verify?token=t1",
       createdAt: "2026-12-21T00:00:00.000Z",
     });
     expect(mem.getLatestFor("alice@example.invalid", "email_verification")?.actionUrl).toContain(
       "token=t1",
+    );
+    expect(mem.getLatestFor("alice@example.invalid", "email_verification")?.html).toBe(
+      "<p>Hello</p>",
     );
 
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sr-outbox-"));
@@ -159,12 +163,15 @@ describe("auth email adapters", () => {
       to: "bob@example.invalid",
       subject: "Reset",
       text: "Reset link",
+      html: "<p>Reset link</p>",
       actionUrl: "http://127.0.0.1:5173/reset?token=t2",
       createdAt: "2026-12-21T00:00:00.000Z",
     });
     const files = fs.readdirSync(dir);
     expect(files).toHaveLength(1);
-    expect(fs.readFileSync(path.join(dir, files[0]!), "utf8")).toContain("password_reset");
+    const stored = fs.readFileSync(path.join(dir, files[0]!), "utf8");
+    expect(stored).toContain("password_reset");
+    expect(stored).toContain("<p>Reset link</p>");
   });
 
   it("refuses dev and test email adapters in production", () => {

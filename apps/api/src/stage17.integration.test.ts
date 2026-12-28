@@ -464,7 +464,7 @@ describe("Stage 17 & 17-R — Security, Privilege, Privacy & Abuse-Prevention Re
         expectedRole: expectedMigration.username,
         requireRestricted: true,
       });
-      await runMigrationsDown({ dbClient: migClient }, 2);
+      await runMigrationsDown({ dbClient: migClient }, 3);
       try {
         await expect(runMigrationsDown({ dbClient: migClient }, 1)).rejects.toThrow(
           /forward-only/i,

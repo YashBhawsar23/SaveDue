@@ -603,7 +603,7 @@ describe("Stage 07 — PostgreSQL search, filters, sorting, pagination & isolati
       note: "Preserved private note",
     });
 
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 2);
+    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 3);
     try {
       await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
         /forward-only/i,

@@ -12,6 +12,8 @@ export interface AuthEmailMessage {
   to: string;
   subject: string;
   text: string;
+  /** Unified HTML alternative generated via @saved-resources/shared email design system. */
+  html?: string;
   /** Sensitive action URL (never logged or returned via public API). */
   actionUrl?: string;
   createdAt: string;
@@ -76,7 +78,10 @@ export interface BrevoEmailAdapterOptions {
  * Production transactional email adapter using Brevo's fixed HTTPS API v3.
  *
  * Security & reliability invariants:
- * - Sends plain-text content (`textContent`) only — avoids HTML open-tracking pixels.
+ * - Sends plain-text (`textContent`) and unified HTML (`htmlContent`, when provided)
+ *   with zero remote images, fonts, JavaScript, or SaveDue tracking pixels.
+ *   Operator requirement: disable Brevo account-level click/open tracking in the Brevo
+ *   dashboard so sensitive verification and password-reset URLs are never rewritten.
  * - Server-only `api-key` header (never placed in URL query strings).
  * - Uses `redirect: "error"` so unexpected HTTP redirects fail closed.
  * - Bounded request timeout via `AbortController`.
@@ -133,6 +138,7 @@ export class BrevoEmailAdapter implements AuthEmailAdapter {
           to: [{ email: message.to }],
           subject: message.subject,
           textContent: message.text,
+          ...(message.html !== undefined ? { htmlContent: message.html } : {}),
         }),
       });
     } catch (err) {
