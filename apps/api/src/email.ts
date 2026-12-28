@@ -80,8 +80,12 @@ export interface BrevoEmailAdapterOptions {
  * Security & reliability invariants:
  * - Sends plain-text (`textContent`) and unified HTML (`htmlContent`, when provided)
  *   with zero remote images, fonts, JavaScript, or SaveDue tracking pixels.
- *   Operator requirement: disable Brevo account-level click/open tracking in the Brevo
- *   dashboard so sensitive verification and password-reset URLs are never rewritten.
+ * - Confirmed provider limitation: Brevo account-level open/click tracking cannot be
+ *   fully disabled on this account and rewrites explicit HTML hyperlinks. Token-bearing
+ *   verification and password-reset URLs are therefore rendered as non-hyperlinked
+ *   visible HTML text (and plain text), never as HTML anchor `href` attributes.
+ *   Note that email clients may still auto-linkify visible URLs and the provider
+ *   still processes message content.
  * - Server-only `api-key` header (never placed in URL query strings).
  * - Uses `redirect: "error"` so unexpected HTTP redirects fail closed.
  * - Bounded request timeout via `AbortController`.

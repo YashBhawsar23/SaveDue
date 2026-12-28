@@ -1500,6 +1500,11 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
         expect(tpl.html).toContain(titleWithContext);
         expect(tpl.html).toContain("private.example.invalid");
         expect(tpl.html).toContain("Compare deployment options and memory limits.");
+        // Unsubscribe token URL must be visible text only (never inside href or navigable attributes).
+        expect(tpl.html).not.toMatch(
+          /(?:href|src|action|formaction)\s*=\s*["'][^"']*\/unsubscribe/i,
+        );
+        expect(tpl.html).toContain(`${ORIGIN}/unsubscribe?token=${"p".repeat(43)}`);
         // Neither URL query secrets nor private notes ever appear in HTML or plain text.
         expect(tpl.text).not.toContain(urlQueryCanary);
         expect(tpl.html).not.toContain(urlQueryCanary);

@@ -10,6 +10,7 @@ import {
   renderEmailParagraph,
   renderEmailPrimaryButton,
   renderEmailSecondaryActions,
+  renderEmailSensitiveActionUrlBox,
   sanitizeEmailInlineText,
   truncateEmailCodePoints,
 } from "./email-templates.js";
@@ -378,10 +379,15 @@ export function buildReminderEmailTemplate(
         `Sign in to ${APP_DISPLAY_NAME} to open the original webpage, review your notes, or snooze, reschedule, or complete this reminder.`,
         { paddingBottomPx: 24, size: "supporting" },
       ),
-      renderEmailSecondaryActions([
-        { label: "Manage email preferences", href: settingsUrl },
-        { label: "Unsubscribe", href: unsubscribeUrl },
-      ]),
+      renderEmailSecondaryActions([{ label: "Manage email preferences", href: settingsUrl }]),
+      renderEmailSensitiveActionUrlBox({
+        label: "Unsubscribe link (confirmation required)",
+        url: unsubscribeUrl,
+        instruction:
+          "To stop receiving reminder emails, copy and paste this complete link into your browser to open the confirmation page. Shown as plain text to help avoid automated email-link rewriting.",
+        tone: "secondary",
+        paddingBottomPx: 0,
+      }),
     ],
     footerLines: [
       `You're receiving this email because you scheduled a reminder in ${APP_DISPLAY_NAME}.`,

@@ -25,6 +25,9 @@ Audited every outbound email path, callback, adapter, and configuration across `
 
 ---
 
+> [!IMPORTANT]
+> **Updated after link privacy hardening (`24a14a6`):** See [stage-email-link-privacy-hardening/01-implementation-and-verification.md](../stage-email-link-privacy-hardening/01-implementation-and-verification.md) for the subsequent remediation removing explicit HTML anchor hyperlinks from token-bearing verification, password reset, and reminder unsubscribe URLs. Sections below marked _superseded_ reflect historical baseline state from `df6c414`.
+
 ## 2. Shared Email Design System (`packages/shared/src/email-templates.ts`)
 
 Lightweight, deterministic, pure TypeScript module with **zero Node-only imports**, **zero secrets**, **zero external assets**, and **zero frontend bundle bloat** (not imported by `apps/web`).
@@ -48,7 +51,7 @@ Lightweight, deterministic, pure TypeScript module with **zero Node-only imports
 - `renderEmailHeading(text)` & `renderEmailParagraph(text, options)`
 - `renderEmailInfoCard(innerHtml)` & `renderEmailNoticeCard(title, body)`
 - `renderEmailPrimaryButton(label, href)` & `renderEmailSecondaryActions(buttons)`
-- `renderEmailFallbackLink(label, href)` — plain copy-paste link block with `word-break: break-all` applied **strictly** to the `<a>` URL (caught & fixed during `320px` visual QA so surrounding prose wraps naturally).
+- `renderEmailFallbackLink(label, href)` — _(superseded and removed in `24a14a6`; replaced by `renderEmailSensitiveActionUrlBox()`, which renders token-bearing URLs as visible, selectable plain text with zero `<a>`/`href` attributes)._
 - `renderEmailDivider()`, `renderEmailFooter()`, `renderEmailPlainText()`
 - `escapeEmailHtml()`, `sanitizeEmailInlineText()`, `truncateEmailCodePoints()`, `validateTrustedEmailActionUrl()`, `formatEmailExpiryDuration()`
 
@@ -56,14 +59,14 @@ Lightweight, deterministic, pure TypeScript module with **zero Node-only imports
 
 ## 3. Before-and-After Summary
 
-| Aspect                     | Before                                              | After                                                                               |
-| -------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| Visual identity            | Branded reminder email; plain-text auth emails      | **Unified SaveDue identity** across all 4 transactional email types                 |
-| HTML & plain-text support  | Reminder only (`auth` sent `textContent` only)      | Both `htmlContent` and `textContent` for every transactional email                  |
-| Verification / reset links | Raw URL in plain text                               | Prominent primary button + unchanged copy-paste fallback URL + plain-text link      |
-| Expiry & safety guidance   | Single-line plain text                              | Highlighted expiry card + clear unexpected-request security notice                  |
-| Preference boundary        | Unsubscribe only on reminders                       | Preserved strictly: zero unsubscribe/preference controls on auth/security mails     |
-| Duplication                | Inline 160-line HTML template in `notifications.ts` | Shared primitives in `email-templates.ts`; `notifications.ts` reduced by >100 lines |
+| Aspect                     | Before                                              | After                                                                                                                       |
+| -------------------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Visual identity            | Branded reminder email; plain-text auth emails      | **Unified SaveDue identity** across all 4 transactional email types                                                         |
+| HTML & plain-text support  | Reminder only (`auth` sent `textContent` only)      | Both `htmlContent` and `textContent` for every transactional email                                                          |
+| Verification / reset links | Raw URL in plain text                               | _(Superseded in `24a14a6`:)_ Non-hyperlinked copy-and-paste sensitive URL box + plain-text link (no `<a>`/`href` on tokens) |
+| Expiry & safety guidance   | Single-line plain text                              | Highlighted expiry card + clear unexpected-request security notice                                                          |
+| Preference boundary        | Unsubscribe only on reminders                       | Preserved strictly: zero unsubscribe/preference controls on auth/security mails                                             |
+| Duplication                | Inline 160-line HTML template in `notifications.ts` | Shared primitives in `email-templates.ts`; `notifications.ts` reduced by >100 lines                                         |
 
 ---
 
@@ -90,7 +93,7 @@ Lightweight, deterministic, pure TypeScript module with **zero Node-only imports
 - **Strict HTML escaping:** all dynamic values (`recipientName`, titles, descriptions, hostnames, URLs, headings, footer text) pass through `escapeEmailHtml()` (`&`, `<`, `>`, `"`, `'`).
 - **Essential vs optional boundary:** `email_verification`, `password_reset`, and `password_changed` never depend on `emailRemindersEnabled` and never include reminder unsubscribe/preference controls.
 - **Zero remote tracking/assets:** no `<img>`, tracking pixels, external fonts, or `<script>` tags exist in any template.
-- **Brevo tracking limitation (operator action required):** Brevo can optionally rewrite links or inject open-tracking pixels at the account/dashboard level. Disable **Open tracking** and **Click tracking** for transactional emails in the Brevo dashboard so sensitive verification and password-reset URLs are never rewritten through third-party tracking redirects.
+- **Brevo tracking limitation _(superseded instruction)_:** ~~Disable **Open tracking** and **Click tracking** for transactional emails in the Brevo dashboard.~~ Brevo support confirmed that account-level click and open tracking cannot be completely disabled on this account. Instead, commit `24a14a6` removes explicit HTML anchor hyperlinks (`<a href="...">`) from all token-bearing verification, password reset, and reminder unsubscribe URLs via `renderEmailSensitiveActionUrlBox()`, rendering them strictly as visible, selectable plain text alongside the plain-text email alternative. All three synthetic sensitive URLs (email verification, password reset, and unsubscribe) **passed actual Gmail delivery verification without link rewriting**. (Email clients may still auto-linkify visible URLs client-side, and Brevo still processes message content.)
 - **Safe logging & zero password leakage:** tokens, passwords, bodies, and complete action URLs are never logged.
 
 ---
@@ -139,13 +142,13 @@ Automated Chromium audit: `PREVIEW_ISSUES=[]` (zero horizontal overflow, zero `<
 Includes **migration `0019_reminder_email_context_rpc`** from the preceding Enhanced Reminder Emails stage (**NOT yet applied to Neon production**):
 
 1. Apply migration `0019_reminder_email_context_rpc` on Neon via `npm run db:migrate:prod` (additive & reversible; keeps `stage_version = 'stage-12'`; safe while prior worker runs).
-2. Confirm Brevo transactional **open tracking** and **click tracking** are disabled in the Brevo dashboard.
+2. _(Superseded — Brevo tracking cannot be completely disabled on this account.)_ Confirmed in actual Gmail delivery verification: all **three synthetic sensitive URLs** (email verification, password reset, and reminder unsubscribe) rendered via `renderEmailSensitiveActionUrlBox()` **passed without link rewriting**.
 3. Deploy updated API, worker, and web build to Render.
 4. Smoke-test each email type using an owner-controlled inbox:
-   - **Email verification:** sign up / resend → branded email arrives, button & fallback URL verify without auto-login, no unsubscribe link.
-   - **Password reset:** request reset → branded email arrives showing `30 minutes`, single-use reset completes & revokes old sessions, no unsubscribe link.
-   - **Password changed:** change password → branded security notice arrives with static `/forgot-password` CTA, no password/token, no unsubscribe link.
-   - **Reminder due:** schedule reminder on resource with title, description & private note → generic subject, enhanced card, private note excluded, preferences/unsubscribe buttons work (POST confirmation required).
+   - **Email verification:** sign up / resend → branded email arrives with visible non-hyperlinked verification URL box (no verification button or `<a>` anchor), copying the link verifies without auto-login, no unsubscribe link.
+   - **Password reset:** request reset → branded email arrives showing `30 minutes` and visible non-hyperlinked password reset URL box (no reset button or `<a>` anchor), single-use reset completes & revokes old sessions, no unsubscribe link.
+   - **Password changed:** change password → branded security notice arrives with static `/forgot-password` CTA (no token), no password/token, no unsubscribe link.
+   - **Reminder due:** schedule reminder on resource with title, description & private note → generic subject, enhanced card, private note excluded, non-sensitive **View saved link** and **Manage email preferences** buttons work, and visible non-hyperlinked unsubscribe URL box opens the POST-confirmed unsubscribe page (no unsubscribe button or `<a>` anchor).
 5. Verify Render logs contain no tokens, passwords, titles, descriptions, full URLs, or email bodies.
 
 ---

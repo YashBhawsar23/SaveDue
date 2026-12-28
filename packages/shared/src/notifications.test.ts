@@ -78,8 +78,11 @@ describe("Enhanced reminder email & shared notification helpers", () => {
     expect(tpl.html).toContain("View saved link");
     expect(tpl.html).toContain(`href="${ORIGIN}/settings"`);
     expect(tpl.html).toContain("Manage email preferences");
-    expect(tpl.html).toContain(`href="${UNSUB_URL}"`);
-    expect(tpl.html).toContain("Unsubscribe");
+    // Unsubscribe token URL must be plain visible text only (never inside href or navigable attributes).
+    expect(tpl.html).not.toMatch(/(?:href|src|action|formaction)\s*=\s*["'][^"']*\/unsubscribe/i);
+    expect(tpl.html).not.toMatch(/(?:href|src|action|formaction)\s*=\s*["'][^"']*abc_123/i);
+    expect(tpl.html).toContain(UNSUB_URL);
+    expect(tpl.html).toContain("Unsubscribe link (confirmation required)");
     expect(tpl.html).toContain("#2441d5");
     expect(tpl.html).toContain("#fdf5e9");
     expect(tpl.html).toContain("#ffd641");
