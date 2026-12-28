@@ -83,7 +83,11 @@ async function registerAndVerify(name: string, email: string, password: string):
   expect(msg?.actionUrl).toBeTruthy();
   expect(msg?.html).toContain("#2441d5");
   expect(msg?.html).toContain("#fdf5e9");
-  expect(msg?.html).toContain("Verify email address");
+  expect(msg?.html).toContain("Verification link");
+  // Sensitive verification URL must NOT appear as an HTML anchor or navigable attribute.
+  expect(msg?.html).not.toMatch(/<a\b/i);
+  expect(msg?.html).not.toMatch(/(?:href|src|action|formaction)\s*=\s*["'][^"']*verify-email/i);
+  expect(msg?.html).toContain(msg!.actionUrl!.replaceAll("&", "&amp;"));
   expect(msg?.html?.toLowerCase()).not.toContain("unsubscribe");
   expect(msg?.text).toContain(msg!.actionUrl!);
   expect(msg?.text.toLowerCase()).not.toContain("unsubscribe");
@@ -370,8 +374,14 @@ describe("Stage 03 authentication lifecycle & security (real PostgreSQL 18.6)", 
     const resetMsg = emailAdapter.getLatestFor(email, "password_reset");
     expect(resetMsg?.actionUrl).toBeTruthy();
     expect(resetMsg?.html).toContain("#2441d5");
-    expect(resetMsg?.html).toContain("Reset password");
+    expect(resetMsg?.html).toContain("Password reset link");
     expect(resetMsg?.html).toContain("30 minutes");
+    // Sensitive reset URL must NOT appear as an HTML anchor or navigable attribute.
+    expect(resetMsg?.html).not.toMatch(/<a\b/i);
+    expect(resetMsg?.html).not.toMatch(
+      /(?:href|src|action|formaction)\s*=\s*["'][^"']*reset-password/i,
+    );
+    expect(resetMsg?.html).toContain(resetMsg!.actionUrl!.replaceAll("&", "&amp;"));
     expect(resetMsg?.html?.toLowerCase()).not.toContain("unsubscribe");
     expect(resetMsg?.text).toContain(resetMsg!.actionUrl!);
     expect(resetMsg?.text.toLowerCase()).not.toContain("unsubscribe");

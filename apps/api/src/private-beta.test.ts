@@ -41,7 +41,7 @@ describe("DEPLOY-01 — BrevoEmailAdapter security & error semantics", () => {
     to: "secret-recipient@example.invalid",
     subject: "Reset your SaveDue password",
     text: "Reset link: https://savedue.example.invalid/api/auth/reset-password/SUPER_SECRET_TOKEN_987",
-    html: `<p><a href="https://savedue.example.invalid/api/auth/reset-password/SUPER_SECRET_TOKEN_987">Reset password</a></p>`,
+    html: `<p>Password reset link:</p><p>https://savedue.example.invalid/api/auth/reset-password/SUPER_SECRET_TOKEN_987</p>`,
     actionUrl: "https://savedue.example.invalid/api/auth/reset-password/SUPER_SECRET_TOKEN_987",
     createdAt: "2026-12-25T00:00:00.000Z",
   };

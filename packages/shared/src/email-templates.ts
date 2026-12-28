@@ -228,19 +228,47 @@ ${links.join("\n")}
                       </tr>`;
 }
 
-export function renderEmailFallbackLink(
-  label: string,
-  href: string,
-  options: { paddingBottomPx?: number } = {},
-): string {
-  const validated = validateTrustedEmailActionUrl(href);
-  const safeHref = escapeEmailHtml(validated);
+/**
+ * Renders a sensitive token-bearing URL strictly as visible, selectable HTML text
+ * inside a branded SaveDue card — NEVER inside an anchor (`<a>`) or any navigable
+ * HTML attribute (`href`, `action`, `formaction`, `src`).
+ *
+ * Rationale: Brevo click/open tracking cannot be fully disabled on this account
+ * and rewrites explicit HTML hyperlinks containing sensitive tokens.
+ */
+export function renderEmailSensitiveActionUrlBox(options: {
+  label: string;
+  url: string;
+  instruction: string;
+  tone?: "primary" | "secondary";
+  paddingBottomPx?: number;
+}): string {
+  const validated = validateTrustedEmailActionUrl(options.url);
+  const safeUrl = escapeEmailHtml(validated);
+  const safeLabel = escapeEmailHtml(options.label);
+  const safeInstruction = escapeEmailHtml(options.instruction);
   const paddingBottom = options.paddingBottomPx ?? 20;
-  return `                      <!-- Plain Fallback Link -->
+  const isPrimary = (options.tone ?? "primary") === "primary";
+  const borderStyle = isPrimary
+    ? `border:2px solid ${EMAIL_THEME.charcoal};border-bottom:4px solid ${EMAIL_THEME.charcoal};`
+    : `border:1.5px solid ${EMAIL_THEME.border};`;
+
+  return `                      <!-- Sensitive Action URL (Plain Text Only) -->
                       <tr>
-                        <td style="padding-bottom:${paddingBottom}px;font-size:12px;line-height:18px;color:${EMAIL_THEME.muted};">
-                          ${escapeEmailHtml(label)}<br />
-                          <a href="${safeHref}" style="color:${EMAIL_THEME.royalBlueText};text-decoration:underline;word-break:break-all;overflow-wrap:anywhere;">${safeHref}</a>
+                        <td style="padding-bottom:${paddingBottom}px;">
+                          <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;border-collapse:separate;border-spacing:0;background-color:${EMAIL_THEME.cream};${borderStyle}border-radius:12px;">
+                            <tr>
+                              <td class="sd-resource-cell" style="padding:18px 20px;">
+                                <p style="margin:0 0 6px 0;font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:${EMAIL_THEME.royalBlueText};">${safeLabel}</p>
+                                <p style="margin:0 0 12px 0;font-size:13px;line-height:19px;color:${EMAIL_THEME.body};">${safeInstruction}</p>
+                                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;border-collapse:separate;border-spacing:0;background-color:${EMAIL_THEME.white};border:1.5px solid ${EMAIL_THEME.border};border-radius:8px;">
+                                  <tr>
+                                    <td style="padding:12px 14px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,'Liberation Mono','Courier New',monospace;font-size:12px;line-height:18px;color:${EMAIL_THEME.charcoal};word-break:break-all;overflow-wrap:anywhere;-webkit-user-select:all;user-select:all;">${safeUrl}</td>
+                                  </tr>
+                                </table>
+                              </td>
+                            </tr>
+                          </table>
                         </td>
                       </tr>`;
 }
@@ -427,14 +455,16 @@ export function buildEmailVerificationTemplate(
       renderEmailInfoCard(
         `                                <p style="margin:0;font-size:14px;line-height:20px;color:${EMAIL_THEME.charcoal};"><strong>Link expires in:</strong> ${escapeEmailHtml(expiryText)}</p>
                                 <p style="margin:6px 0 0 0;font-size:13px;line-height:19px;color:${EMAIL_THEME.muted};">Once verified, you can sign in to save links, add context, and schedule reminders.</p>`,
-        { paddingBottomPx: 22 },
+        { paddingBottomPx: 20 },
       ),
-      renderEmailPrimaryButton("Verify email address", verificationUrl, { paddingBottomPx: 14 }),
-      renderEmailFallbackLink(
-        "If the button doesn't open, copy and paste this link into your browser:",
-        verificationUrl,
-        { paddingBottomPx: 22 },
-      ),
+      renderEmailSensitiveActionUrlBox({
+        label: "Verification link",
+        url: verificationUrl,
+        instruction:
+          "Copy and paste this complete link into your browser address bar to verify your email address. To help protect your link from automated email-link rewriting, it is shown as plain text.",
+        tone: "primary",
+        paddingBottomPx: 22,
+      }),
       renderEmailDivider(18),
       renderEmailNoticeCard(safetyTitle, safetyBody, { paddingBottomPx: 0 }),
     ],
@@ -499,14 +529,16 @@ export function buildPasswordResetTemplate(
       renderEmailInfoCard(
         `                                <p style="margin:0;font-size:14px;line-height:20px;color:${EMAIL_THEME.charcoal};"><strong>Link expires in:</strong> ${escapeEmailHtml(expiryText)}</p>
                                 <p style="margin:6px 0 0 0;font-size:13px;line-height:19px;color:${EMAIL_THEME.muted};">This link can only be used once. Completing a reset signs out existing sessions on your account.</p>`,
-        { paddingBottomPx: 22 },
+        { paddingBottomPx: 20 },
       ),
-      renderEmailPrimaryButton("Reset password", resetUrl, { paddingBottomPx: 14 }),
-      renderEmailFallbackLink(
-        "If the button doesn't open, copy and paste this link into your browser:",
-        resetUrl,
-        { paddingBottomPx: 22 },
-      ),
+      renderEmailSensitiveActionUrlBox({
+        label: "Password reset link",
+        url: resetUrl,
+        instruction:
+          "Copy and paste this complete link into your browser address bar to choose a new password. To help protect your link from automated email-link rewriting, it is shown as plain text.",
+        tone: "primary",
+        paddingBottomPx: 22,
+      }),
       renderEmailDivider(18),
       renderEmailNoticeCard(safetyTitle, safetyBody, { paddingBottomPx: 0 }),
     ],

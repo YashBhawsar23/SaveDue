@@ -205,6 +205,9 @@ export interface BrevoAdapterOptions {
  * Security & ambiguity policy:
  * - Fixed endpoint `https://api.brevo.com/v3/smtp/email` (override allowed only for tests).
  * - `redirect: "error"` prevents SSRF or credential leakage on unexpected redirects.
+ * - HTML templates render token-bearing unsubscribe URLs as non-hyperlinked visible text
+ *   to avoid observed Brevo HTML click-tracking rewrites. The standard SMTP
+ *   `List-Unsubscribe` header is retained (provider/client handling is separate).
  * - Does NOT assume undocumented provider idempotency headers.
  * - 429 is definitively retryable (respecting capped `Retry-After`).
  * - 400/401/403/404/422 are permanent failures (stops retrying immediately).
