@@ -1,12 +1,15 @@
 import {
   assertSameTestDatabaseTarget,
+  claimJobs,
   closeDatabasePool,
+  completeJobSucceeded,
   createDatabasePool,
   inspectQueueStats,
   loadTestDatabaseConfig,
   loadTestMigrationDatabaseUrl,
   loadTestWorkerDatabaseConfig,
   parseEffectiveConnectionTarget,
+  persistExtractionResult,
   runMigrationsUp,
   verifyConnectedDatabaseIdentity,
 } from "@saved-resources/database";
@@ -349,5 +352,182 @@ describe("Hybrid immediate worker wake-up — real PostgreSQL integration", () =
     expect(metrics.queue.dueByType).toBeDefined();
     expect(JSON.stringify(metrics)).not.toContain("imm-alice@example.invalid");
     expect(JSON.stringify(metrics)).not.toContain("https://example.com/imm-save-1");
+  });
+
+  it("enforces cross-account AI enrichment isolation when AI is enabled (deterministic test provider, zero external calls)", async () => {
+    const aiWakeups: string[] = [];
+    const baseEmail = createEmailAdapter({ nodeEnv: "test", mode: "memory" });
+    const aiAuthEmails: Array<{ to: string; actionUrl?: string | undefined }> = [];
+    const aiApp = await buildApp(
+      loadApiConfig({
+        NODE_ENV: "test",
+        API_HOST: "127.0.0.1",
+        API_PORT: "3001",
+        LOG_LEVEL: "silent",
+        DATABASE_URL: testDbConfig.connectionString,
+        BETTER_AUTH_SECRET: "immediate_ai_iso_test_secret_0123456789abcdef",
+        APP_PUBLIC_ORIGIN: ORIGIN,
+        API_PUBLIC_ORIGIN: ORIGIN,
+        AUTH_RATE_LIMIT_ENABLED: "false",
+        EMAIL_TRANSPORT: "memory",
+        RESOURCE_RATE_LIMIT_WRITE_MAX: "200",
+        RESOURCE_RATE_LIMIT_READ_MAX: "200",
+        WORKER_DISPATCH_ENABLED: "true",
+        WORKER_DISPATCH_SECRET: DISPATCH_SECRET,
+        IMMEDIATE_WORKER_DISPATCH_ENABLED: "true",
+        WORKER_IMMEDIATE_COALESCE_MS: "20",
+        WORKER_IMMEDIATE_MIN_INTERVAL_MS: "0",
+        AI_PROVIDER: "test-deterministic",
+      }),
+      {
+        databasePool: pool,
+        workerPool,
+        workerDispatch: {
+          runWorkerFn: async ({ mode, onEventLine }) => {
+            aiWakeups.push(mode);
+            onEventLine?.(
+              JSON.stringify({
+                event: "worker.batch_complete",
+                status: "completed",
+                claimed: 0,
+                succeeded: 0,
+                retried: 0,
+                deadLettered: 0,
+                timedOut: 0,
+                leaseLost: 0,
+                skippedStaleBeforeStart: 0,
+                abandonedOnBudget: 0,
+                abandonedOnShutdown: 0,
+                unresolvedNonCooperative: 0,
+                hasUnresolvedWork: false,
+                drainIncomplete: false,
+                rssMb: 79.4,
+              }),
+            );
+            return { exitCode: 0, durationMs: 15, timedOut: false };
+          },
+        },
+        emailAdapter: {
+          ...baseEmail,
+          async send(message) {
+            aiAuthEmails.push({
+              to: message.to,
+              ...(message.actionUrl ? { actionUrl: message.actionUrl } : {}),
+            });
+            return { delivered: true, transport: "test-capture" };
+          },
+        },
+      },
+    );
+
+    const signInAi = async (name: string, email: string) => {
+      const su = await aiApp.inject({
+        method: "POST",
+        url: "/api/auth/sign-up/email",
+        headers: { origin: ORIGIN },
+        payload: { name, email, password: PASS, callbackURL: "/verify-email?verified=true" },
+      });
+      expect(su.statusCode).toBe(200);
+      const msg = [...aiAuthEmails].reverse().find((m) => m.to === email);
+      const tok = new URL(msg!.actionUrl!).searchParams.get("token");
+      await aiApp.inject({
+        method: "GET",
+        url: `/api/auth/verify-email?token=${encodeURIComponent(tok!)}&callbackURL=/verify-email?verified=true`,
+      });
+      const si = await aiApp.inject({
+        method: "POST",
+        url: "/api/auth/sign-in/email",
+        headers: { origin: ORIGIN },
+        payload: { email, password: PASS },
+      });
+      expect(si.statusCode).toBe(200);
+      const cookie = getSetCookie(si);
+      const me = await aiApp.inject({ method: "GET", url: "/api/me", headers: { cookie } });
+      return { cookie, userId: (me.json() as { user: { id: string } }).user.id };
+    };
+
+    try {
+      await clearData();
+      const alice = await signInAi("Alice AI", "imm-ai-alice@example.invalid");
+      const bob = await signInAi("Bob AI", "imm-ai-bob@example.invalid");
+
+      // Both opt in to AI enrichment so cross-account check tests ownership strictly.
+      for (const u of [alice, bob]) {
+        const pref = await aiApp.inject({
+          method: "PATCH",
+          url: "/api/ai/preferences",
+          headers: { cookie: u.cookie, origin: ORIGIN },
+          payload: { aiEnrichmentEnabled: true },
+        });
+        expect(pref.statusCode).toBe(200);
+      }
+
+      const save = await aiApp.inject({
+        method: "POST",
+        url: "/api/resources",
+        headers: { cookie: alice.cookie, origin: ORIGIN },
+        payload: { url: "https://example.com/imm-ai-1", title: "Alice AI Doc" },
+      });
+      expect(save.statusCode).toBe(201);
+      const aliceResId = save.json().id as string;
+      await waitFor(() => aiWakeups.length === 1);
+      aiWakeups.length = 0;
+
+      // Complete Alice's extraction through the real worker lease fence with readable text.
+      const claimed = await claimJobs(workerPool, {
+        workerId: "imm-ai-test-worker",
+        batchSize: 10,
+        leaseDurationMs: 30_000,
+        supportedJobTypes: ["resource.extract"],
+      });
+      const extJob = claimed.find((j) => j.resourceId === aliceResId);
+      expect(extJob).toBeDefined();
+      const fence = {
+        jobId: extJob!.id,
+        leaseToken: extJob!.leaseToken,
+        workerId: "imm-ai-test-worker",
+      };
+      const generation = Number((extJob!.payload as { generation?: number }).generation ?? 1);
+      const persisted = await persistExtractionResult(workerPool, fence, aliceResId, generation, {
+        status: "extracted",
+        errorCode: null,
+        sourceHost: "example.com",
+        httpStatus: 200,
+        contentLengthBytes: 512,
+        title: "Alice Extracted Title",
+        description: "Alice extracted summary for deterministic enrichment test.",
+        siteName: "Example",
+        language: "en",
+        readableText:
+          "Long enough deterministic article body content for SaveDue enrichment testing without calling any external AI provider.",
+        wordCount: 16,
+      });
+      expect(persisted).toBe(true);
+      expect(await completeJobSucceeded(workerPool, fence)).toBe(true);
+
+      // Bob CANNOT request AI enrichment on Alice's resource -> 404, zero wake-ups!
+      const bobReq = await aiApp.inject({
+        method: "POST",
+        url: `/api/resources/${aliceResId}/enrichment`,
+        headers: { cookie: bob.cookie, origin: ORIGIN },
+        payload: {},
+      });
+      expect(bobReq.statusCode).toBe(404);
+      await new Promise((r) => setTimeout(r, 60));
+      expect(aiWakeups).toHaveLength(0);
+
+      // Alice CAN request AI enrichment -> 202 queued and wakes worker immediately!
+      const aliceReq = await aiApp.inject({
+        method: "POST",
+        url: `/api/resources/${aliceResId}/enrichment`,
+        headers: { cookie: alice.cookie, origin: ORIGIN },
+        payload: {},
+      });
+      expect(aliceReq.statusCode).toBe(202);
+      expect(aliceReq.json().status).toBe("queued");
+      await waitFor(() => aiWakeups.length === 1);
+    } finally {
+      await aiApp.close();
+    }
   });
 });

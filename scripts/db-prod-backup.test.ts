@@ -333,6 +333,15 @@ describe("FIX-03 — db-prod-backup connection, privilege, env-isolation & clean
       expect(resolved?.path).toBe(path.resolve(certPath));
       expect(resolved?.caPem).toBe(fakePem);
 
+      // Explicit --ssl-root-cert path overrides sourceEnv.PGSSLROOTCERT cleanly.
+      const overridePath = path.join(tmpBase, "override.pem");
+      fs.writeFileSync(overridePath, fakePem, "utf8");
+      const overridden = resolveValidatedSslRootCert({
+        sslRootCertPath: overridePath,
+        sourceEnv: { PGSSLROOTCERT: path.join(tmpBase, "ignored-missing.pem") },
+      });
+      expect(overridden?.path).toBe(path.resolve(overridePath));
+
       // Missing, directory, control-char, or non-PEM certificates fail closed before connecting.
       expect(() =>
         resolveValidatedSslRootCert({

@@ -198,6 +198,182 @@ describe("Production reliability — immediate worker coordination & container m
     expect(controller.getStats().bySource.immediate.followUpRuns).toBe(2);
   });
 
+  it("stops bounded immediate follow-up chain even when a new save arrives during the final follow-up, then resumes after idle", async () => {
+    let runCount = 0;
+    let releaseFinalRun!: () => void;
+    const finalGate = new Promise<void>((r) => {
+      releaseFinalRun = r;
+    });
+    const runWorkerFn = vi.fn(
+      async ({
+        onEventLine,
+      }: {
+        onEventLine?: (line: string) => void;
+      }): Promise<WorkerDispatchOutcome> => {
+        runCount += 1;
+        if (runCount === 2) {
+          await finalGate;
+        }
+        onEventLine?.(batchSummaryLine({ drainIncomplete: runCount <= 2 }));
+        return { exitCode: 0, durationMs: 15, timedOut: false };
+      },
+    );
+
+    const app = Fastify({ logger: false });
+    apps.push(app);
+    const controller = registerWorkerDispatchRoutes(app, {
+      config: loadApiConfig({
+        NODE_ENV: "test",
+        WORKER_DISPATCH_ENABLED: "true",
+        WORKER_DISPATCH_SECRET: DISPATCH_SECRET,
+        WORKER_IMMEDIATE_COALESCE_MS: "10",
+        WORKER_IMMEDIATE_MIN_INTERVAL_MS: "0",
+        WORKER_IMMEDIATE_MAX_FOLLOW_UPS: "1",
+      }),
+      metrics: createApiMetricsCollector(),
+      runWorkerFn,
+    });
+
+    controller.requestImmediateWakeup("resource_created");
+    // Run 1 (initial) -> drainIncomplete -> Run 2 (followUpCount === maxFollowUps === 1).
+    await waitFor(() => runCount === 2 && controller.getStats().running);
+
+    // Save arriving during the final allowed follow-up is NOT looped indefinitely;
+    // slot releases cleanly so scheduled cleanup cannot be starved.
+    expect(controller.requestImmediateWakeup("resource_created")).toEqual({
+      accepted: true,
+      status: "queued_behind_active",
+    });
+    releaseFinalRun();
+    await waitFor(() => !controller.getStats().running);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(runCount).toBe(2);
+    expect(controller.getStats().bySource.immediate.followUpChainCount).toBe(0);
+    expect(controller.getStats().bySource.immediate.pendingWakeup).toBe(false);
+
+    // Once idle, the next fresh save starts a new immediate chain normally.
+    controller.requestImmediateWakeup("resource_created");
+    await waitFor(() => runCount === 3 && !controller.getStats().running);
+  });
+
+  it("aborts active immediate worker and clears queued follow-up on graceful shutdown", async () => {
+    let seenSignal: AbortSignal | undefined;
+    let releaseWorker!: () => void;
+    const gate = new Promise<void>((r) => {
+      releaseWorker = r;
+    });
+    const runWorkerFn = vi.fn(
+      async ({
+        signal,
+        onEventLine,
+      }: {
+        signal: AbortSignal;
+        onEventLine?: (line: string) => void;
+      }): Promise<WorkerDispatchOutcome> => {
+        seenSignal = signal;
+        await gate;
+        onEventLine?.(batchSummaryLine());
+        return { exitCode: 0, durationMs: 20, timedOut: false };
+      },
+    );
+
+    const app = Fastify({ logger: false });
+    const controller = registerWorkerDispatchRoutes(app, {
+      config: loadApiConfig({
+        NODE_ENV: "test",
+        WORKER_DISPATCH_ENABLED: "true",
+        WORKER_DISPATCH_SECRET: DISPATCH_SECRET,
+        WORKER_IMMEDIATE_COALESCE_MS: "10",
+        WORKER_IMMEDIATE_MIN_INTERVAL_MS: "0",
+      }),
+      metrics: createApiMetricsCollector(),
+      runWorkerFn,
+    });
+
+    controller.requestImmediateWakeup("resource_created");
+    await waitFor(() => runWorkerFn.mock.calls.length === 1 && controller.getStats().running);
+    expect(controller.requestImmediateWakeup("enrichment_requested")).toEqual({
+      accepted: true,
+      status: "queued_behind_active",
+    });
+
+    await app.close();
+    expect(seenSignal?.aborted).toBe(true);
+    expect(controller.requestImmediateWakeup("resource_created")).toEqual({
+      accepted: false,
+      reason: "closed",
+    });
+
+    releaseWorker();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(runWorkerFn).toHaveBeenCalledTimes(1);
+    expect(controller.getStats().bySource.immediate.pendingWakeup).toBe(false);
+  });
+
+  it("remains backwards compatible with old scheduler payloads and response expectations", async () => {
+    const runWorkerFn = vi.fn(
+      async ({
+        mode,
+        onEventLine,
+      }: {
+        mode: "batch" | "cleanup";
+        onEventLine?: (line: string) => void;
+      }): Promise<WorkerDispatchOutcome> => {
+        onEventLine?.(mode === "cleanup" ? cleanupSummaryLine(1) : batchSummaryLine());
+        return { exitCode: 0, durationMs: 12, timedOut: false };
+      },
+    );
+
+    const app = Fastify({ logger: false });
+    apps.push(app);
+    registerWorkerDispatchRoutes(app, {
+      config: loadApiConfig({
+        NODE_ENV: "test",
+        WORKER_DISPATCH_ENABLED: "true",
+        WORKER_DISPATCH_SECRET: DISPATCH_SECRET,
+        WORKER_DISPATCH_MIN_INTERVAL_MS: "0",
+      }),
+      metrics: createApiMetricsCollector(),
+      runWorkerFn,
+    });
+
+    // Old scheduler sends {} (defaults to batch), { mode: "batch" }, and { mode: "cleanup" }.
+    const resDefault = await app.inject({
+      method: "POST",
+      url: "/internal/worker/dispatch",
+      headers: { authorization: `Bearer ${DISPATCH_SECRET}` },
+      payload: {},
+    });
+    expect(resDefault.statusCode).toBe(200);
+    const body = resDefault.json();
+    expect(body).toMatchObject({
+      status: "completed",
+      mode: "batch",
+      durationMs: 12,
+      jobs: {
+        batchStatus: "completed",
+        cleanupComplete: false,
+        summaryValid: true,
+        claimed: 1,
+        succeeded: 1,
+      },
+    });
+    expect(typeof body.requestId).toBe("string");
+
+    const resCleanup = await app.inject({
+      method: "POST",
+      url: "/internal/worker/dispatch",
+      headers: { authorization: `Bearer ${DISPATCH_SECRET}` },
+      payload: { mode: "cleanup" },
+    });
+    expect(resCleanup.statusCode).toBe(200);
+    expect(resCleanup.json()).toMatchObject({
+      status: "completed",
+      mode: "cleanup",
+      jobs: { cleanupComplete: true, batchStatus: null, summaryValid: true },
+    });
+  });
+
   it("does not loop on failed immediate runs and applies failure cooldown", async () => {
     let clock = 100_000;
     const runWorkerFn = vi.fn(async (): Promise<WorkerDispatchOutcome> => {

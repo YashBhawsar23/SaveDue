@@ -524,6 +524,109 @@ describe("Cloudflare Worker Scheduler (FIX-S19R-03 & FIX-S19R2-03)", () => {
     });
   });
 
+  it("enforces remaining total budget across 429 Retry-After, 503 Retry-After, and per-attempt fetch timeouts", async () => {
+    // 429 Retry-After exceeding remaining total budget defers without sleeping.
+    let clock429 = 0;
+    const sleep429 = vi.fn();
+    const fetch429 = vi
+      .fn()
+      .mockResolvedValue(makeResponse(429, { status: "cooldown" }, { "retry-after": "10" }));
+    const res429 = await runScheduledDispatch(
+      { cron: BATCH_CRON },
+      { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+      {
+        fetchFn: fetch429,
+        sleepFn: sleep429,
+        logger: makeLogger(),
+        maxTotalExecutionMs: 8_000,
+        nowFn: () => clock429,
+      },
+    );
+    expect(res429.ok).toBe(false);
+    expect(res429.outcome).toBe("deferred_cooldown");
+    expect(sleep429).not.toHaveBeenCalled();
+
+    // 503 Retry-After exceeding remaining total budget stops loudly without sleeping.
+    let clock503 = 0;
+    const sleep503 = vi.fn();
+    const fetch503 = vi.fn().mockResolvedValue(
+      new Response("Service Unavailable", {
+        status: 503,
+        headers: { "content-type": "text/plain", "retry-after": "12" },
+      }),
+    );
+    await expect(
+      runScheduledDispatch(
+        { cron: BATCH_CRON },
+        { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+        {
+          fetchFn: fetch503,
+          sleepFn: sleep503,
+          logger: makeLogger(),
+          maxTotalExecutionMs: 10_000,
+          nowFn: () => clock503,
+        },
+      ),
+    ).rejects.toThrow("SCHEDULER_HTTP_503");
+    expect(fetch503).toHaveBeenCalledTimes(1);
+    expect(sleep503).not.toHaveBeenCalled();
+
+    // Per-attempt timeout is clamped to remainingBudgetMs when smaller than fetchTimeoutMs.
+    const started = Date.now();
+    const fetchClamped = vi.fn().mockImplementation(
+      (_url, opts) =>
+        new Promise((_resolve, reject) => {
+          opts.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        }),
+    );
+    await expect(
+      runScheduledDispatch(
+        { cron: BATCH_CRON },
+        { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+        {
+          fetchFn: fetchClamped,
+          sleepFn: vi.fn().mockResolvedValue(undefined),
+          logger: makeLogger(),
+          fetchTimeoutMs: 120_000,
+          maxTotalExecutionMs: 60,
+          retryDelaysMs: [],
+        },
+      ),
+    ).rejects.toThrow("SCHEDULER_NETWORK_FAILURE");
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(fetchClamped).toHaveBeenCalledTimes(1);
+  });
+
+  it("remains backwards compatible with old API responses lacking new optional fields", async () => {
+    const oldApiBody = validBatchBody();
+    delete oldApiBody.jobs.drainIncomplete;
+    const res = await runScheduledDispatch(
+      { cron: BATCH_CRON },
+      { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+      {
+        fetchFn: vi.fn().mockResolvedValue(makeResponse(200, oldApiBody)),
+        logger: makeLogger(),
+      },
+    );
+    expect(res).toEqual({ ok: true, outcome: "completed", attempts: 1, status: 200 });
+
+    const old502 = vi.fn().mockResolvedValue(
+      makeResponse(502, {
+        status: "unverified_outcome",
+        reason: "missing_summary",
+        mode: "batch",
+      }),
+    );
+    await expect(
+      runScheduledDispatch(
+        { cron: BATCH_CRON },
+        { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+        { fetchFn: old502, sleepFn: vi.fn(), logger: makeLogger() },
+      ),
+    ).rejects.toThrow("SCHEDULER_HTTP_502");
+    expect(old502).toHaveBeenCalledTimes(1);
+  });
+
   it("disables unnecessary public workers.dev and preview URL exposure in wrangler.toml", () => {
     const wranglerPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "wrangler.toml");
     const contents = fs.readFileSync(wranglerPath, "utf8");
