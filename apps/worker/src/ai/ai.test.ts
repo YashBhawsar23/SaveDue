@@ -2,14 +2,20 @@ import { describe, expect, it, vi } from "vitest";
 import {
   AI_LIMITS,
   buildAllowlistedAiInput,
+  describeAiErrorCode,
   estimateMaxEnrichmentTokens,
   hasPotentialSensitiveContent,
+  sanitizeAiFinishReason,
+  sanitizeAiProviderErrorCode,
+  sanitizeAiValidationCategory,
+  sanitizeAiValidationField,
 } from "@saved-resources/shared/enrichment";
 import { createDisabledAiAdapter } from "./adapters/disabled.js";
 import { createGroqAiAdapter } from "./adapters/groq.js";
 import { createDeterministicAiAdapter } from "./adapters/test-deterministic.js";
 import { loadAiWorkerConfig } from "./config.js";
 import {
+  ENRICHMENT_JSON_SCHEMA,
   ENRICHMENT_SYSTEM_PROMPT,
   buildBoundedEnrichmentUserPrompt,
   buildEnrichmentUserPrompt,
@@ -110,25 +116,50 @@ describe("Stage 10 — AI config, privacy allowlist, prompt boundary & strict va
     }
 
     // Reject unknown fields, malformed JSON, oversized response, prototype keys, invalid dates/enums.
-    expect(validateAndNormalizeAiOutput("{bad")).toEqual({ ok: false, code: "INVALID_AI_OUTPUT" });
+    expect(validateAndNormalizeAiOutput("{bad")).toEqual({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      validationCategory: "invalid_json",
+      validationField: "root",
+    });
     expect(
       validateAndNormalizeAiOutput("x".repeat(AI_LIMITS.MAX_PROVIDER_RESPONSE_BYTES + 1)),
-    ).toEqual({ ok: false, code: "RESPONSE_TOO_LARGE" });
+    ).toEqual({
+      ok: false,
+      code: "RESPONSE_TOO_LARGE",
+      validationCategory: "response_too_large",
+      validationField: "root",
+    });
     expect(
       validateAndNormalizeAiOutput(
         `{"__proto__":{"polluted":true},"summary":"x","purpose":"article","purposeDetail":null,"suggestedTitle":null,"categorySuggestions":[],"tagSuggestions":[],"nextActions":[],"deadlineCandidates":[],"uncertaintyNotes":[]}`,
       ),
-    ).toEqual({ ok: false, code: "INVALID_AI_OUTPUT" });
+    ).toEqual({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      validationCategory: "forbidden_key",
+      validationField: "root",
+    });
     expect(
       validateAndNormalizeAiOutput(
         JSON.stringify({ ...JSON.parse(VALID_JSON), extraField: "nope" }),
       ),
-    ).toEqual({ ok: false, code: "INVALID_AI_OUTPUT" });
+    ).toEqual({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      validationCategory: "schema_unrecognized_keys",
+      validationField: "root",
+    });
     expect(
       validateAndNormalizeAiOutput(
         JSON.stringify({ ...JSON.parse(VALID_JSON), purpose: "execute_sql" }),
       ),
-    ).toEqual({ ok: false, code: "INVALID_AI_OUTPUT" });
+    ).toEqual({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      validationCategory: "schema_invalid_value",
+      validationField: "purpose",
+    });
     expect(
       validateAndNormalizeAiOutput(
         JSON.stringify({
@@ -147,7 +178,12 @@ describe("Stage 10 — AI config, privacy allowlist, prompt boundary & strict va
           ],
         }),
       ),
-    ).toEqual({ ok: false, code: "INVALID_AI_OUTPUT" });
+    ).toEqual({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      validationCategory: "schema_invalid_date",
+      validationField: "deadlineCandidates.dateIso",
+    });
   });
 });
 
@@ -481,7 +517,368 @@ describe("Stage 10 — disabled, deterministic, and Groq adapters", () => {
       AI_LIMITS.MAX_INPUT_PAYLOAD_BYTES,
       AI_LIMITS.MAX_COMPLETION_TOKENS,
     );
+    expect(AI_LIMITS.MAX_COMPLETION_TOKENS).toBe(1_600);
+    expect(AI_LIMITS.PROMPT_OVERHEAD_TOKENS).toBe(1_050);
+    expect(AI_LIMITS.MAX_INPUT_PAYLOAD_BYTES).toBe(7_500);
+    expect(maxEst).toBe(6_400);
     expect(maxEst).toBeGreaterThan(AI_LIMITS.MAX_COMPLETION_TOKENS);
     expect(maxEst).toBeLessThanOrEqual(AI_LIMITS.GLOBAL_TPM_LIMIT);
+  });
+});
+
+describe("AI enrichment reliability and diagnostics", () => {
+  const sampleInput = buildAllowlistedAiInput({
+    sourceHost: "example.com",
+    extractedTitle: "Sample Title",
+    extractedDescription: "Sample Description",
+    siteName: "Example Site",
+    language: "en",
+    readableText: "Sample readable webpage text for reliability tests.",
+  });
+
+  it("sends GPT-OSS reasoning_effort/include_reasoning (never reasoning_format) and aligns prompt & schema with AI_LIMITS", async () => {
+    let capturedBody: Record<string, unknown> | null = null;
+    const adapter = createGroqAiAdapter({
+      apiKey: "gsk_test_gpt_oss_canary",
+      model: "openai/gpt-oss-20b",
+      fetchFn: async (_url, init) => {
+        capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            choices: [{ finish_reason: "stop", message: { content: VALID_JSON } }],
+            usage: {
+              prompt_tokens: 412,
+              completion_tokens: 380,
+              total_tokens: 792,
+              completion_tokens_details: { reasoning_tokens: 145 },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+
+    const res = await adapter.enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.finishReason).toBe("stop");
+      expect(res.responseBytes).toBeGreaterThan(0);
+      expect(res.usage).toEqual({
+        promptTokens: 412,
+        completionTokens: 380,
+        reasoningTokens: 145,
+        totalTokens: 792,
+      });
+    }
+
+    expect(capturedBody).not.toBeNull();
+    expect(capturedBody!["max_completion_tokens"]).toBe(AI_LIMITS.MAX_COMPLETION_TOKENS);
+    expect(capturedBody!["reasoning_effort"]).toBe("low");
+    expect(capturedBody!["include_reasoning"]).toBe(false);
+    expect("reasoning_format" in capturedBody!).toBe(false);
+
+    // Non-GPT-OSS models must not receive GPT-OSS-specific reasoning options.
+    let otherBody: Record<string, unknown> | null = null;
+    await createGroqAiAdapter({
+      apiKey: "gsk_test_other",
+      model: "llama-3.3-70b-versatile",
+      fetchFn: async (_url, init) => {
+        otherBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            choices: [{ finish_reason: "stop", message: { content: VALID_JSON } }],
+          }),
+          { status: 200 },
+        );
+      },
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect("reasoning_effort" in otherBody!).toBe(false);
+    expect("include_reasoning" in otherBody!).toBe(false);
+    expect("reasoning_format" in otherBody!).toBe(false);
+
+    // Prompt explicitly states exact AI_LIMITS constraints.
+    expect(ENRICHMENT_SYSTEM_PROMPT).toContain(`${AI_LIMITS.MAX_SUGGESTED_TITLE_CHARS} chars`);
+    expect(ENRICHMENT_SYSTEM_PROMPT).toContain(`${AI_LIMITS.MAX_SUMMARY_CHARS} chars`);
+    expect(ENRICHMENT_SYSTEM_PROMPT).toContain(`${AI_LIMITS.MAX_PURPOSE_DETAIL_CHARS} chars`);
+    expect(ENRICHMENT_SYSTEM_PROMPT).toContain(`max ${AI_LIMITS.MAX_CATEGORY_SUGGESTIONS} items`);
+    expect(ENRICHMENT_SYSTEM_PROMPT).toContain(`max ${AI_LIMITS.MAX_TAG_SUGGESTIONS} items`);
+    expect(ENRICHMENT_SYSTEM_PROMPT).toContain(`max ${AI_LIMITS.MAX_NEXT_ACTIONS} items`);
+    expect(ENRICHMENT_SYSTEM_PROMPT).toContain(`max ${AI_LIMITS.MAX_UNCERTAINTY_NOTES} items`);
+    expect(ENRICHMENT_SYSTEM_PROMPT).toContain(`max ${AI_LIMITS.MAX_DEADLINE_CANDIDATES} items`);
+    expect(ENRICHMENT_SYSTEM_PROMPT).toContain("YYYY-MM-DD");
+
+    // Schema communicates limits in descriptions without unsupported minLength/maxLength/minItems/maxItems.
+    const schemaJson = JSON.stringify(ENRICHMENT_JSON_SCHEMA);
+    expect(schemaJson).not.toContain('"minLength"');
+    expect(schemaJson).not.toContain('"maxLength"');
+    expect(schemaJson).not.toContain('"minItems"');
+    expect(schemaJson).not.toContain('"maxItems"');
+    expect(ENRICHMENT_JSON_SCHEMA.properties.categorySuggestions.description).toContain(
+      `0 to ${AI_LIMITS.MAX_CATEGORY_SUGGESTIONS}`,
+    );
+    expect(ENRICHMENT_JSON_SCHEMA.properties.tagSuggestions.description).toContain(
+      `0 to ${AI_LIMITS.MAX_TAG_SUGGESTIONS}`,
+    );
+    expect(ENRICHMENT_JSON_SCHEMA.properties.summary.description).toContain(
+      `${AI_LIMITS.MAX_SUMMARY_CHARS} chars`,
+    );
+  });
+
+  it("classifies finish_reason, empty/malformed envelopes, and HTTP 400 provider error codes without leaking secrets or failed_generation", async () => {
+    const apiKeyCanary = "gsk_api_key_canary_never_leak";
+    const failedGenCanary = "RAW_FAILED_GENERATION_PRIVATE_TEXT_9988";
+
+    // Truncated response -> PROVIDER_OUTPUT_TRUNCATED (retryable)
+    const truncated = await createGroqAiAdapter({
+      apiKey: apiKeyCanary,
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            choices: [{ finish_reason: "length", message: { content: '{"summary":"cut' } }],
+            usage: { prompt_tokens: 300, completion_tokens: 1600, total_tokens: 1900 },
+          }),
+          { status: 200 },
+        ),
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(truncated).toMatchObject({
+      ok: false,
+      code: "PROVIDER_OUTPUT_TRUNCATED",
+      retryable: true,
+      httpStatus: 200,
+      finishReason: "length",
+      usage: {
+        promptTokens: 300,
+        completionTokens: 1600,
+        reasoningTokens: null,
+        totalTokens: 1900,
+      },
+    });
+    expect(JSON.stringify(truncated)).not.toContain("summary");
+
+    // Content filtered -> PROVIDER_CONTENT_FILTERED (permanent)
+    const filtered = await createGroqAiAdapter({
+      apiKey: apiKeyCanary,
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            choices: [{ finish_reason: "content_filter", message: { content: "" } }],
+          }),
+          { status: 200 },
+        ),
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(filtered).toMatchObject({
+      ok: false,
+      code: "PROVIDER_CONTENT_FILTERED",
+      retryable: false,
+      httpStatus: 200,
+      finishReason: "content_filter",
+    });
+
+    // Empty/whitespace message.content -> INVALID_AI_OUTPUT (retryable, empty_content)
+    const emptyContent = await createGroqAiAdapter({
+      apiKey: apiKeyCanary,
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            choices: [{ finish_reason: "stop", message: { content: "   \n  " } }],
+          }),
+          { status: 200 },
+        ),
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(emptyContent).toMatchObject({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      retryable: true,
+      httpStatus: 200,
+      finishReason: "stop",
+      validationCategory: "empty_content",
+    });
+
+    // Malformed envelope JSON -> INVALID_AI_OUTPUT (retryable, envelope_invalid_json)
+    const badEnvelopeJson = await createGroqAiAdapter({
+      apiKey: apiKeyCanary,
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () => new Response("{not valid json", { status: 200 }),
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(badEnvelopeJson).toMatchObject({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      retryable: true,
+      httpStatus: 200,
+      validationCategory: "envelope_invalid_json",
+    });
+
+    // Missing/empty choices array -> INVALID_AI_OUTPUT (retryable, envelope_malformed)
+    const badChoices = await createGroqAiAdapter({
+      apiKey: apiKeyCanary,
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () => new Response(JSON.stringify({ choices: [] }), { status: 200 }),
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(badChoices).toMatchObject({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      retryable: true,
+      httpStatus: 200,
+      finishReason: "missing",
+      validationCategory: "envelope_malformed",
+    });
+
+    // HTTP 400 json_validate_failed -> retryable INVALID_AI_OUTPUT; failed_generation MUST NOT leak
+    const jsonValidateFailed = await createGroqAiAdapter({
+      apiKey: apiKeyCanary,
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              message: `Failed validation ${apiKeyCanary} ${failedGenCanary}`,
+              type: "invalid_request_error",
+              code: "json_validate_failed",
+              failed_generation: failedGenCanary,
+            },
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        ),
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(jsonValidateFailed).toMatchObject({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      retryable: true,
+      httpStatus: 400,
+      providerErrorCode: "json_validate_failed",
+      validationCategory: "provider_json_validate_failed",
+    });
+    const jvfSerialized = JSON.stringify(jsonValidateFailed);
+    expect(jvfSerialized).not.toContain(apiKeyCanary);
+    expect(jvfSerialized).not.toContain(failedGenCanary);
+
+    // HTTP 400 invalid_request_error -> permanent PROVIDER_REQUEST_FAILED
+    const badRequest = await createGroqAiAdapter({
+      apiKey: apiKeyCanary,
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              message: `Unsupported parameter ${apiKeyCanary}`,
+              type: "invalid_request_error",
+              code: "some_unknown_vendor_code_xyz",
+            },
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        ),
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(badRequest).toMatchObject({
+      ok: false,
+      code: "PROVIDER_REQUEST_FAILED",
+      retryable: false,
+      httpStatus: 400,
+      providerErrorCode: "invalid_request_error",
+    });
+    expect(JSON.stringify(badRequest)).not.toContain(apiKeyCanary);
+    expect(JSON.stringify(badRequest)).not.toContain("some_unknown_vendor_code_xyz");
+
+    // HTTP 400 context_length_exceeded -> permanent PROVIDER_REQUEST_FAILED with allowlisted code
+    const ctxTooLong = await createGroqAiAdapter({
+      apiKey: apiKeyCanary,
+      model: "openai/gpt-oss-20b",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              message: "Prompt too long",
+              type: "invalid_request_error",
+              code: "context_length_exceeded",
+            },
+          }),
+          { status: 400 },
+        ),
+    }).enrich(sampleInput, { timeoutMs: 2_000 });
+    expect(ctxTooLong).toMatchObject({
+      ok: false,
+      code: "PROVIDER_REQUEST_FAILED",
+      retryable: false,
+      httpStatus: 400,
+      providerErrorCode: "context_length_exceeded",
+    });
+  });
+
+  it("returns strictly allowlisted validationCategory and validationField across all Zod failure classes", () => {
+    const base = JSON.parse(VALID_JSON) as Record<string, unknown>;
+
+    expect(validateAndNormalizeAiOutput("")).toEqual({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      validationCategory: "empty_content",
+      validationField: "root",
+    });
+    expect(validateAndNormalizeAiOutput("[]")).toEqual({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      validationCategory: "non_object",
+      validationField: "root",
+    });
+    expect(
+      validateAndNormalizeAiOutput(
+        JSON.stringify({ ...base, categorySuggestions: ["A", "B", "C", "D"] }),
+      ),
+    ).toEqual({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      validationCategory: "schema_too_big",
+      validationField: "categorySuggestions",
+    });
+    expect(
+      validateAndNormalizeAiOutput(
+        JSON.stringify({ ...base, tagSuggestions: ["1", "2", "3", "4", "5", "6", "7", "8", "9"] }),
+      ),
+    ).toEqual({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      validationCategory: "schema_too_big",
+      validationField: "tagSuggestions",
+    });
+    expect(
+      validateAndNormalizeAiOutput(
+        JSON.stringify({ ...base, summary: "x".repeat(AI_LIMITS.MAX_SUMMARY_CHARS + 1) }),
+      ),
+    ).toEqual({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      validationCategory: "schema_too_big",
+      validationField: "summary",
+    });
+    expect(validateAndNormalizeAiOutput(JSON.stringify({ ...base, summary: "" }))).toEqual({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      validationCategory: "schema_too_small",
+      validationField: "summary",
+    });
+    expect(validateAndNormalizeAiOutput(JSON.stringify({ ...base, summary: 12345 }))).toEqual({
+      ok: false,
+      code: "INVALID_AI_OUTPUT",
+      validationCategory: "schema_invalid_type",
+      validationField: "summary",
+    });
+
+    // Sanitizers strictly allowlist unknown/malicious strings.
+    expect(sanitizeAiFinishReason("STOP")).toBe("stop");
+    expect(sanitizeAiFinishReason("weird-vendor-reason")).toBe("other");
+    expect(sanitizeAiFinishReason(undefined)).toBe("missing");
+    expect(sanitizeAiProviderErrorCode("JSON_VALIDATE_FAILED")).toBe("json_validate_failed");
+    expect(sanitizeAiProviderErrorCode("gsk_secret_token")).toBe("unknown");
+    expect(sanitizeAiValidationCategory("schema_too_big")).toBe("schema_too_big");
+    expect(sanitizeAiValidationCategory("https://private.example/secret")).toBeNull();
+    expect(sanitizeAiValidationField("deadlineCandidates.dateIso")).toBe(
+      "deadlineCandidates.dateIso",
+    );
+    expect(sanitizeAiValidationField("raw_user_note")).toBeNull();
+
+    // User-facing descriptions exist for the new error codes.
+    expect(describeAiErrorCode("PROVIDER_OUTPUT_TRUNCATED")).toMatch(/cut short/i);
+    expect(describeAiErrorCode("PROVIDER_CONTENT_FILTERED")).toMatch(/declined/i);
   });
 });

@@ -330,10 +330,24 @@ export function createEnrichmentHandler(options: CreateEnrichmentHandlerOptions)
         options.logger.warn("enrichment.provider_failed", {
           jobId: ctx.job.id,
           provider: options.adapter.provider,
+          model: options.adapter.model,
           errorCode: callRes.code,
           retryable: callRes.retryable,
           httpStatus: callRes.httpStatus ?? null,
+          finishReason: callRes.finishReason ?? null,
+          providerErrorCode: callRes.providerErrorCode ?? null,
+          validationCategory: callRes.validationCategory ?? null,
+          validationField: null,
+          attempt: ctx.job.attemptCount,
+          maxAttempts: ctx.job.maxAttempts,
+          isFinalAttempt,
           durationMs: callRes.durationMs,
+          responseBytes: callRes.responseBytes ?? null,
+          promptTokens: callRes.usage?.promptTokens ?? null,
+          completionTokens: callRes.usage?.completionTokens ?? null,
+          reasoningTokens: callRes.usage?.reasoningTokens ?? null,
+          totalTokens: callRes.usage?.totalTokens ?? null,
+          estimatedTokens,
         });
         const terminalStatus =
           callRes.code === "PROVIDER_RATE_LIMITED" || callRes.code === "PROVIDER_QUOTA_EXHAUSTED"
@@ -355,12 +369,32 @@ export function createEnrichmentHandler(options: CreateEnrichmentHandlerOptions)
         : new Date().toISOString().slice(0, 10);
       const validated = validateAndNormalizeAiOutput(okCall.rawJsonText, todayUtc);
       if (!validated.ok) {
+        // Recoverable schema/JSON generation glitches retry within maxAttempts (3)
+        // with fresh consent, lease, and quota checks on every attempt.
+        const isPermanentInvalid = validated.code === "RESPONSE_TOO_LARGE";
         options.logger.warn("enrichment.invalid_output", {
           jobId: ctx.job.id,
           provider: okCall.provider,
+          model: okCall.model,
           errorCode: validated.code,
+          retryable: !isPermanentInvalid,
+          httpStatus: 200,
+          finishReason: okCall.finishReason ?? null,
+          providerErrorCode: null,
+          validationCategory: validated.validationCategory ?? null,
+          validationField: validated.validationField ?? null,
+          attempt: ctx.job.attemptCount,
+          maxAttempts: ctx.job.maxAttempts,
+          isFinalAttempt,
+          durationMs: okCall.durationMs,
+          responseBytes: okCall.responseBytes ?? null,
+          promptTokens: okCall.usage?.promptTokens ?? null,
+          completionTokens: okCall.usage?.completionTokens ?? null,
+          reasoningTokens: okCall.usage?.reasoningTokens ?? null,
+          totalTokens: okCall.usage?.totalTokens ?? null,
+          estimatedTokens,
         });
-        await recordTerminalAndThrow("failed", validated.code, true);
+        await recordTerminalAndThrow("failed", validated.code, isPermanentInvalid);
       }
       const validOutput = validated as Extract<typeof validated, { ok: true }>;
 
@@ -397,7 +431,14 @@ export function createEnrichmentHandler(options: CreateEnrichmentHandlerOptions)
         provider: okCall.provider,
         model: okCall.model,
         isSynthetic: okCall.isSynthetic,
+        finishReason: okCall.finishReason ?? null,
+        attempt: ctx.job.attemptCount,
         durationMs: okCall.durationMs,
+        responseBytes: okCall.responseBytes ?? null,
+        promptTokens: okCall.usage?.promptTokens ?? null,
+        completionTokens: okCall.usage?.completionTokens ?? null,
+        reasoningTokens: okCall.usage?.reasoningTokens ?? null,
+        totalTokens: okCall.usage?.totalTokens ?? null,
         estimatedTokens,
         categoryCount: validOutput.value.categorySuggestions.length,
         tagCount: validOutput.value.tagSuggestions.length,

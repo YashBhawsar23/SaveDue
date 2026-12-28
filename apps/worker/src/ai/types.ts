@@ -1,4 +1,17 @@
-import type { AiErrorCode, AllowlistedAiInput } from "@saved-resources/shared/enrichment";
+import type {
+  AiErrorCode,
+  AiFinishReason,
+  AiProviderErrorCode,
+  AiValidationCategory,
+  AllowlistedAiInput,
+} from "@saved-resources/shared/enrichment";
+
+export interface AiTokenUsage {
+  promptTokens: number | null;
+  completionTokens: number | null;
+  reasoningTokens: number | null;
+  totalTokens: number | null;
+}
 
 export interface AiAdapterCallOptions {
   signal?: AbortSignal;
@@ -14,6 +27,9 @@ export type AiAdapterCallResult =
       isSynthetic: boolean;
       rawJsonText: string;
       durationMs: number;
+      finishReason?: AiFinishReason;
+      usage?: AiTokenUsage;
+      responseBytes?: number;
     }
   | {
       ok: false;
@@ -22,6 +38,11 @@ export type AiAdapterCallResult =
       retryAfterMs?: number;
       httpStatus?: number | null;
       durationMs: number;
+      finishReason?: AiFinishReason;
+      providerErrorCode?: AiProviderErrorCode;
+      validationCategory?: AiValidationCategory;
+      usage?: AiTokenUsage;
+      responseBytes?: number;
     };
 
 /**
