@@ -359,6 +359,7 @@ export interface QueueInspectionStats {
   deadLetter: number;
   cancelled: number;
   oldestDueAgeSeconds: number | null;
+  dueByType?: Record<string, number>;
 }
 
 export function sanitizeJobErrorCode(raw: string | undefined, fallback = "JOB_FAILED"): string {

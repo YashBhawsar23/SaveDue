@@ -1723,6 +1723,15 @@ export async function buildApp(
     },
   );
 
+  // --- Stage 19 / reliability: authenticated worker dispatch, immediate wake-up coordinator & ops metrics (`/internal/*`) ---
+  const workerDispatch = registerWorkerDispatchRoutes(app, {
+    config,
+    metrics,
+    ...(options.databasePool ? { databasePool: options.databasePool } : {}),
+    ...(options.workerPool ? { workerPool: options.workerPool } : {}),
+    ...(options.workerDispatch ?? {}),
+  });
+
   // --- Stage 05 resource organisation endpoints (`/api/resources`) ---
   registerResourceRoutes(app, {
     config,
@@ -1730,6 +1739,9 @@ export async function buildApp(
     requireVerifiedAuth,
     enforceOriginCheck,
     enforceRateLimit,
+    onImmediateWorkerWakeup: (reason) => {
+      void workerDispatch.requestImmediateWakeup(reason);
+    },
   });
 
   // --- Stage 17.1 read-only owner administration endpoints (`/api/owner/*`) ---
@@ -1739,15 +1751,6 @@ export async function buildApp(
     expectedOwnerIdentity: options.expectedOwnerIdentity,
     requireVerifiedAuth,
     enforceRateLimit,
-  });
-
-  // --- Stage 19 authenticated worker dispatch & aggregate-only ops metrics (`/internal/*`) ---
-  registerWorkerDispatchRoutes(app, {
-    config,
-    metrics,
-    ...(options.databasePool ? { databasePool: options.databasePool } : {}),
-    ...(options.workerPool ? { workerPool: options.workerPool } : {}),
-    ...(options.workerDispatch ?? {}),
   });
 
   if (config.SERVE_STATIC_WEB) {

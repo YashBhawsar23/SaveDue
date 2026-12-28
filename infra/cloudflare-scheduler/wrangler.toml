@@ -11,11 +11,18 @@
 #
 # NOTE: Cloudflare Workers Free allows 5 cron triggers/account, 100k req/day, 10 ms CPU/run
 # (network wait inside `fetch()` does not count against CPU), and 50 subrequests/run.
-# There are NO built-in cron retries; transient cold-start/5xx failures receive 1 bounded retry.
+# There are NO built-in cron retries; transient cold-start/upstream 5xx/network failures
+# receive bounded backoff retries (5s, 15s, 25s; up to 4 attempts inside 150s total budget).
+# Structured application failures (e.g., 502 unverified_outcome, 500 failed, 401/403/404)
+# are NOT retried blindly.
+#
+# This scheduler is strictly cron-driven; disable public workers.dev and preview URLs.
 
 name = "savedue-scheduler"
 main = "src/index.mjs"
 compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
 
 [triggers]
 crons = [

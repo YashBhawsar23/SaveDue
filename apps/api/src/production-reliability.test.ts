@@ -1,0 +1,446 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import Fastify from "fastify";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadApiConfig } from "./config.js";
+import { createApiMetricsCollector, readContainerMemorySnapshot } from "./metrics.js";
+import { registerWorkerDispatchRoutes, type WorkerDispatchOutcome } from "./worker-dispatch.js";
+
+const DISPATCH_SECRET = "dispatch_secret_with_strong_entropy_1234567890";
+const METRICS_SECRET = "metrics_secret_with_strong_entropy_0987654321";
+
+function batchSummaryLine(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    event: "worker.batch_complete",
+    status: "completed",
+    claimed: 1,
+    succeeded: 1,
+    retried: 0,
+    deadLettered: 0,
+    timedOut: 0,
+    leaseLost: 0,
+    skippedStaleBeforeStart: 0,
+    abandonedOnBudget: 0,
+    abandonedOnShutdown: 0,
+    unresolvedNonCooperative: 0,
+    hasUnresolvedWork: false,
+    drainIncomplete: false,
+    rssMb: 82.4,
+    ...overrides,
+  });
+}
+
+function cleanupSummaryLine(deleted = 2): string {
+  return JSON.stringify({
+    event: "worker.cleanup_complete",
+    deleted,
+    deletedAiUsageLedger: 0,
+    deletedEmailQuotas: 0,
+    deletedUnsubTokens: 0,
+    rssMb: 71.2,
+  });
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) {
+      throw new Error("Timed out waiting for coordinator condition");
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+describe("Production reliability — immediate worker coordination & container metrics", () => {
+  const apps: Array<{ close: () => Promise<void> }> = [];
+
+  afterEach(async () => {
+    while (apps.length > 0) {
+      await apps.pop()!.close();
+    }
+    vi.restoreAllMocks();
+  });
+
+  it("defaults IMMEDIATE_WORKER_DISPATCH_ENABLED based on WORKER_DISPATCH_ENABLED and allows explicit rollback override", () => {
+    const off = loadApiConfig({ NODE_ENV: "test" });
+    expect(off.IMMEDIATE_WORKER_DISPATCH_ENABLED).toBe(false);
+
+    const onDefault = loadApiConfig({
+      NODE_ENV: "test",
+      WORKER_DISPATCH_ENABLED: "true",
+      WORKER_DISPATCH_SECRET: DISPATCH_SECRET,
+    });
+    expect(onDefault.IMMEDIATE_WORKER_DISPATCH_ENABLED).toBe(true);
+
+    const rollback = loadApiConfig({
+      NODE_ENV: "test",
+      WORKER_DISPATCH_ENABLED: "true",
+      WORKER_DISPATCH_SECRET: DISPATCH_SECRET,
+      IMMEDIATE_WORKER_DISPATCH_ENABLED: "false",
+    });
+    expect(rollback.IMMEDIATE_WORKER_DISPATCH_ENABLED).toBe(false);
+  });
+
+  it("coalesces concurrent immediate wake-ups into one execution and never loses wake-ups arriving mid-batch", async () => {
+    let runCount = 0;
+    let releaseFirstRun!: () => void;
+    const firstRunGate = new Promise<void>((r) => {
+      releaseFirstRun = r;
+    });
+
+    const runWorkerFn = vi.fn(
+      async ({
+        onEventLine,
+      }: {
+        onEventLine?: (line: string) => void;
+      }): Promise<WorkerDispatchOutcome> => {
+        runCount += 1;
+        if (runCount === 1) {
+          await firstRunGate;
+        }
+        onEventLine?.(batchSummaryLine());
+        return { exitCode: 0, durationMs: 42, timedOut: false };
+      },
+    );
+
+    const app = Fastify({ logger: false });
+    apps.push(app);
+    const controller = registerWorkerDispatchRoutes(app, {
+      config: loadApiConfig({
+        NODE_ENV: "test",
+        WORKER_DISPATCH_ENABLED: "true",
+        WORKER_DISPATCH_SECRET: DISPATCH_SECRET,
+        OPS_METRICS_ENABLED: "true",
+        OPS_METRICS_SECRET: METRICS_SECRET,
+        WORKER_IMMEDIATE_COALESCE_MS: "30",
+        WORKER_IMMEDIATE_MIN_INTERVAL_MS: "0",
+        WORKER_IMMEDIATE_MAX_FOLLOW_UPS: "3",
+      }),
+      metrics: createApiMetricsCollector(),
+      runWorkerFn,
+    });
+
+    // Three saves within the coalesce window -> 1 scheduled run + 2 coalesced.
+    expect(controller.requestImmediateWakeup("resource_created")).toEqual({
+      accepted: true,
+      status: "scheduled",
+    });
+    expect(controller.requestImmediateWakeup("resource_created")).toEqual({
+      accepted: true,
+      status: "coalesced",
+    });
+    expect(controller.requestImmediateWakeup("extraction_requested")).toEqual({
+      accepted: true,
+      status: "coalesced",
+    });
+
+    await waitFor(() => runCount === 1);
+    expect(runWorkerFn).toHaveBeenCalledTimes(1);
+
+    // Wake-up arriving during active batch MUST be queued, never dropped!
+    expect(controller.requestImmediateWakeup("enrichment_requested")).toEqual({
+      accepted: true,
+      status: "queued_behind_active",
+    });
+    expect(controller.requestImmediateWakeup("resource_url_changed")).toEqual({
+      accepted: true,
+      status: "queued_behind_active",
+    });
+
+    releaseFirstRun();
+    await waitFor(() => runCount === 2 && !controller.getStats().running);
+    expect(runWorkerFn).toHaveBeenCalledTimes(2);
+
+    const stats = controller.getStats();
+    expect(stats.bySource.immediate.runs).toBe(2);
+    expect(stats.bySource.immediate.wakeupRequests).toBe(5);
+    expect(stats.bySource.immediate.coalescedWakeups).toBe(4);
+    expect(stats.bySource.immediate.followUpRuns).toBe(1);
+    expect(stats.bySource.immediate.pendingWakeup).toBe(false);
+    expect(stats.bySource.scheduled.runs).toBe(0);
+  });
+
+  it("chains bounded follow-up batches on drainIncomplete and caps follow-ups cleanly", async () => {
+    const runWorkerFn = vi.fn(
+      async ({
+        onEventLine,
+      }: {
+        onEventLine?: (line: string) => void;
+      }): Promise<WorkerDispatchOutcome> => {
+        onEventLine?.(batchSummaryLine({ drainIncomplete: true }));
+        return { exitCode: 0, durationMs: 25, timedOut: false };
+      },
+    );
+
+    const app = Fastify({ logger: false });
+    apps.push(app);
+    const controller = registerWorkerDispatchRoutes(app, {
+      config: loadApiConfig({
+        NODE_ENV: "test",
+        WORKER_DISPATCH_ENABLED: "true",
+        WORKER_DISPATCH_SECRET: DISPATCH_SECRET,
+        WORKER_IMMEDIATE_COALESCE_MS: "10",
+        WORKER_IMMEDIATE_MIN_INTERVAL_MS: "0",
+        WORKER_IMMEDIATE_MAX_FOLLOW_UPS: "2",
+      }),
+      metrics: createApiMetricsCollector(),
+      runWorkerFn,
+    });
+
+    controller.requestImmediateWakeup("resource_created");
+    // 1 initial + 2 follow-ups = 3 total, then stops (no infinite loop!).
+    await waitFor(
+      () => controller.getStats().bySource.immediate.runs === 3 && !controller.getStats().running,
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    expect(runWorkerFn).toHaveBeenCalledTimes(3);
+    expect(controller.getStats().bySource.immediate.followUpRuns).toBe(2);
+  });
+
+  it("does not loop on failed immediate runs and applies failure cooldown", async () => {
+    let clock = 100_000;
+    const runWorkerFn = vi.fn(async (): Promise<WorkerDispatchOutcome> => {
+      return { exitCode: 1, durationMs: 50, timedOut: false };
+    });
+
+    const app = Fastify({ logger: false });
+    apps.push(app);
+    const controller = registerWorkerDispatchRoutes(app, {
+      config: loadApiConfig({
+        NODE_ENV: "test",
+        WORKER_DISPATCH_ENABLED: "true",
+        WORKER_DISPATCH_SECRET: DISPATCH_SECRET,
+        WORKER_IMMEDIATE_COALESCE_MS: "10",
+        WORKER_IMMEDIATE_MIN_INTERVAL_MS: "0",
+        WORKER_IMMEDIATE_FAILURE_COOLDOWN_MS: "30000",
+      }),
+      metrics: createApiMetricsCollector(),
+      runWorkerFn,
+      nowMs: () => clock,
+    });
+
+    controller.requestImmediateWakeup("resource_created");
+    await waitFor(() => runWorkerFn.mock.calls.length === 1 && !controller.getStats().running);
+
+    // Another wake-up inside the 30s failure cooldown MUST be deferred (not immediately looped).
+    controller.requestImmediateWakeup("resource_created");
+    await new Promise((r) => setTimeout(r, 60));
+    expect(runWorkerFn).toHaveBeenCalledTimes(1);
+    const stats = controller.getStats();
+    expect(stats.infrastructureFailures).toBe(1);
+    expect(stats.bySource.immediate.wakeupsDeferredCooldown).toBeGreaterThanOrEqual(1);
+    clock += 31_000;
+  });
+
+  it("keeps immediate batch cooldown isolated from scheduled cleanup while preventing overlap (409) and external spam (429)", async () => {
+    let clock = 1_000_000;
+    let releaseCleanup!: () => void;
+    const cleanupGate = new Promise<void>((r) => {
+      releaseCleanup = r;
+    });
+
+    const runWorkerFn = vi.fn(
+      async ({
+        mode,
+        onEventLine,
+      }: {
+        mode: "batch" | "cleanup";
+        onEventLine?: (line: string) => void;
+      }): Promise<WorkerDispatchOutcome> => {
+        if (mode === "cleanup") {
+          await cleanupGate;
+          onEventLine?.(cleanupSummaryLine(3));
+        } else {
+          onEventLine?.(batchSummaryLine());
+        }
+        return { exitCode: 0, durationMs: 30, timedOut: false };
+      },
+    );
+
+    const app = Fastify({ logger: false });
+    apps.push(app);
+    const controller = registerWorkerDispatchRoutes(app, {
+      config: loadApiConfig({
+        NODE_ENV: "test",
+        WORKER_DISPATCH_ENABLED: "true",
+        WORKER_DISPATCH_SECRET: DISPATCH_SECRET,
+        OPS_METRICS_ENABLED: "true",
+        OPS_METRICS_SECRET: METRICS_SECRET,
+        WORKER_DISPATCH_MIN_INTERVAL_MS: "60000",
+        WORKER_IMMEDIATE_COALESCE_MS: "10",
+        WORKER_IMMEDIATE_MIN_INTERVAL_MS: "0",
+      }),
+      metrics: createApiMetricsCollector(),
+      runWorkerFn,
+      nowMs: () => clock,
+    });
+
+    // Immediate batch completes right before scheduled cleanup arrives.
+    controller.requestImmediateWakeup("resource_created");
+    await waitFor(
+      () => controller.getStats().bySource.immediate.runs === 1 && !controller.getStats().running,
+    );
+
+    // Scheduled cleanup MUST succeed immediately (NOT hit 429 cooldown from immediate batch!).
+    clock += 5_000;
+    const cleanupPromise = app.inject({
+      method: "POST",
+      url: "/internal/worker/dispatch",
+      headers: { authorization: `Bearer ${DISPATCH_SECRET}` },
+      payload: { mode: "cleanup" },
+    });
+    await waitFor(() => controller.getStats().running);
+
+    // While cleanup runs, overlapping scheduled call gets 409 and immediate wake-up queues cleanly!
+    const overlapRes = await app.inject({
+      method: "POST",
+      url: "/internal/worker/dispatch",
+      headers: { authorization: `Bearer ${DISPATCH_SECRET}` },
+      payload: { mode: "batch" },
+    });
+    expect(overlapRes.statusCode).toBe(409);
+    expect(controller.requestImmediateWakeup("resource_created")).toEqual({
+      accepted: true,
+      status: "queued_behind_active",
+    });
+
+    releaseCleanup();
+    const cleanupRes = await cleanupPromise;
+    expect(cleanupRes.statusCode).toBe(200);
+    expect(cleanupRes.json().status).toBe("completed");
+
+    // Queued immediate wake-up executes once cleanup releases the slot.
+    await waitFor(
+      () => controller.getStats().bySource.immediate.runs === 2 && !controller.getStats().running,
+    );
+
+    // Back-to-back scheduled call inside 60s STILL returns 429 with Retry-After!
+    clock += 5_000;
+    const cooldownRes = await app.inject({
+      method: "POST",
+      url: "/internal/worker/dispatch",
+      headers: { authorization: `Bearer ${DISPATCH_SECRET}` },
+      payload: { mode: "batch" },
+    });
+    expect(cooldownRes.statusCode).toBe(429);
+    expect(Number(cooldownRes.headers["retry-after"])).toBeGreaterThan(0);
+
+    // Ops metrics enforce independent OPS_METRICS_SECRET and expose accurate aggregate counters.
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/internal/ops/metrics",
+          headers: { authorization: `Bearer ${DISPATCH_SECRET}` },
+        })
+      ).statusCode,
+    ).toBe(401);
+
+    const metricsRes = await app.inject({
+      method: "GET",
+      url: "/internal/ops/metrics",
+      headers: { authorization: `Bearer ${METRICS_SECRET}` },
+    });
+    expect(metricsRes.statusCode).toBe(200);
+    expect(metricsRes.headers["cache-control"]).toBe("no-store");
+    const body = metricsRes.json();
+    expect(body.workerDispatch.bySource.scheduled.runs).toBe(1);
+    expect(body.workerDispatch.bySource.scheduled.rejectedOverlap).toBe(1);
+    expect(body.workerDispatch.bySource.scheduled.rejectedCooldown).toBe(1);
+    expect(body.workerDispatch.bySource.immediate.runs).toBe(2);
+    expect(body.workerDispatch.cleanup.totalRuns).toBe(1);
+    expect(body.workerDispatch.cleanup.totalSucceeded).toBe(1);
+    expect(body.workerDispatch.avgDurationMs).toBe(30);
+    expect(body.workerDispatch.maxDurationMs).toBe(30);
+    expect(JSON.stringify(body)).not.toContain(DISPATCH_SECRET);
+    expect(JSON.stringify(body)).not.toContain(METRICS_SECRET);
+  });
+
+  it("cancels pending immediate timer cleanly on shutdown and refuses subsequent wake-ups", async () => {
+    const runWorkerFn = vi.fn(async (): Promise<WorkerDispatchOutcome> => {
+      return { exitCode: 0, durationMs: 10, timedOut: false };
+    });
+
+    const app = Fastify({ logger: false });
+    const controller = registerWorkerDispatchRoutes(app, {
+      config: loadApiConfig({
+        NODE_ENV: "test",
+        WORKER_DISPATCH_ENABLED: "true",
+        WORKER_DISPATCH_SECRET: DISPATCH_SECRET,
+        WORKER_IMMEDIATE_COALESCE_MS: "500",
+      }),
+      metrics: createApiMetricsCollector(),
+      runWorkerFn,
+    });
+
+    expect(controller.requestImmediateWakeup("resource_created")).toEqual({
+      accepted: true,
+      status: "scheduled",
+    });
+    await app.close();
+    expect(controller.requestImmediateWakeup("resource_created")).toEqual({
+      accepted: false,
+      reason: "closed",
+    });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(runWorkerFn).not.toHaveBeenCalled();
+  });
+
+  it("reads Linux cgroup v2 and v1 memory snapshots safely and reports unavailable when missing", () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "s19-cgroup-"));
+    try {
+      // Missing -> unavailable (never invents values).
+      expect(readContainerMemorySnapshot(path.join(tmpBase, "missing"))).toEqual({
+        available: false,
+        version: null,
+        currentMb: null,
+        limitMb: null,
+        peakMb: null,
+      });
+
+      // cgroup v2 with finite limit and peak.
+      const v2Dir = path.join(tmpBase, "v2");
+      fs.mkdirSync(v2Dir);
+      fs.writeFileSync(path.join(v2Dir, "memory.current"), String(180 * 1024 * 1024));
+      fs.writeFileSync(path.join(v2Dir, "memory.max"), String(512 * 1024 * 1024));
+      fs.writeFileSync(path.join(v2Dir, "memory.peak"), String(245 * 1024 * 1024));
+      expect(readContainerMemorySnapshot(v2Dir)).toEqual({
+        available: true,
+        version: "v2",
+        currentMb: 180,
+        limitMb: 512,
+        peakMb: 245,
+      });
+
+      // cgroup v2 with "max" limit -> limitMb null.
+      fs.writeFileSync(path.join(v2Dir, "memory.max"), "max\n");
+      expect(readContainerMemorySnapshot(v2Dir).limitMb).toBeNull();
+
+      // cgroup v1 with kernel huge sentinel limit -> limitMb null.
+      const v1Dir = path.join(tmpBase, "v1");
+      fs.mkdirSync(path.join(v1Dir, "memory"), { recursive: true });
+      fs.writeFileSync(
+        path.join(v1Dir, "memory", "memory.usage_in_bytes"),
+        String(120 * 1024 * 1024),
+      );
+      fs.writeFileSync(
+        path.join(v1Dir, "memory", "memory.limit_in_bytes"),
+        "9223372036854771712\n",
+      );
+      fs.writeFileSync(
+        path.join(v1Dir, "memory", "memory.max_usage_in_bytes"),
+        String(200 * 1024 * 1024),
+      );
+      expect(readContainerMemorySnapshot(v1Dir)).toEqual({
+        available: true,
+        version: "v1",
+        currentMb: 120,
+        limitMb: null,
+        peakMb: 200,
+      });
+    } finally {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+});

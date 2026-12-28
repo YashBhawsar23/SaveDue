@@ -5,9 +5,11 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildExplicitPgClientConfig,
   buildSanitizedPgSubprocessEnv,
+  classifyPgToolError,
   encryptBackupBuffer,
   executeEncryptedBackup,
   executeEncryptedRestore,
+  resolveValidatedSslRootCert,
   validateBackupTargetUrl,
 } from "./db-prod-backup.mjs";
 
@@ -309,6 +311,192 @@ describe("FIX-03 — db-prod-backup connection, privilege, env-isolation & clean
       expect(execSpy).not.toHaveBeenCalled();
 
       const afterTmp = fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith("sr-prod-rst-"));
+      expect(afterTmp.filter((f) => !beforeTmp.has(f))).toEqual([]);
+    } finally {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
+  it("forwards a validated explicit PGSSLROOTCERT consistently to pg.Client and pg_dump/pg_restore without weakening TLS or leaking other PG* vars", async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "s19-ca-unit-"));
+    const certPath = path.join(tmpBase, "cacert.pem");
+    const fakePem = "-----BEGIN CERTIFICATE-----\nMIIFakeTestBundle==\n-----END CERTIFICATE-----\n";
+    fs.writeFileSync(certPath, fakePem, "utf8");
+    const outPath = path.join(tmpBase, "prod.dump.enc");
+    const inPath = path.join(tmpBase, "restore.dump.enc");
+    fs.writeFileSync(inPath, encryptBackupBuffer(Buffer.from("synthetic-dump"), PASSPHRASE));
+
+    try {
+      const resolved = resolveValidatedSslRootCert({
+        sourceEnv: { PGSSLROOTCERT: certPath },
+      });
+      expect(resolved?.path).toBe(path.resolve(certPath));
+      expect(resolved?.caPem).toBe(fakePem);
+
+      // Missing, directory, control-char, or non-PEM certificates fail closed before connecting.
+      expect(() =>
+        resolveValidatedSslRootCert({
+          sourceEnv: { PGSSLROOTCERT: path.join(tmpBase, "nope.pem") },
+        }),
+      ).toThrow(/does not exist/);
+      expect(() => resolveValidatedSslRootCert({ sourceEnv: { PGSSLROOTCERT: tmpBase } })).toThrow(
+        /regular file/,
+      );
+      expect(() => resolveValidatedSslRootCert({ sslRootCertPath: `${certPath}\nBAD` })).toThrow(
+        /control characters/,
+      );
+      const badPemPath = path.join(tmpBase, "bad.pem");
+      fs.writeFileSync(badPemPath, "not a certificate", "utf8");
+      expect(() => resolveValidatedSslRootCert({ sslRootCertPath: badPemPath })).toThrow(
+        /valid PEM bundle/,
+      );
+      expect(() =>
+        resolveValidatedSslRootCert({ sslRootCertPath: certPath, allowLocalDrill: true }),
+      ).toThrow(/Refusing --ssl-root-cert/);
+
+      // Backup forwards validated CA to BOTH pg.Client (ssl.ca) and pg_dump (env.PGSSLROOTCERT),
+      // while still stripping dangerous inherited PG* vars and preserving verify-full.
+      let seenClientCfg: Record<string, unknown> | undefined;
+      let seenDumpEnv: NodeJS.ProcessEnv | undefined;
+      let seenDumpArgs: string[] | undefined;
+      await executeEncryptedBackup({
+        databaseUrl: PROD_URL,
+        outputEncPath: outPath,
+        passphrase: PASSPHRASE,
+        confirmProduction: true,
+        sourceEnv: {
+          PATH: process.env.PATH,
+          PGSSLROOTCERT: certPath,
+          PGHOSTADDR: "198.51.100.9",
+          PGSERVICE: "evil",
+          PGOPTIONS: "-c role=postgres",
+        },
+        clientFactory: (cfg) => {
+          seenClientCfg = cfg;
+          return makeFakeClient({
+            db: "neondb",
+            usr: "neondb_owner",
+            rolsuper: false,
+            rolbypassrls: true,
+            has_app_schema: true,
+          });
+        },
+        execFileSyncFn: (_bin, args, opts) => {
+          seenDumpArgs = args;
+          seenDumpEnv = opts.env;
+          const outIdx = args.indexOf("-f");
+          fs.writeFileSync(args[outIdx + 1]!, Buffer.from("pg-custom-dump-bytes"));
+        },
+      });
+      expect(seenClientCfg?.ssl).toMatchObject({
+        rejectUnauthorized: true,
+        minVersion: "TLSv1.2",
+        ca: fakePem,
+      });
+      expect(seenDumpEnv?.PGSSLMODE).toBe("verify-full");
+      expect(seenDumpEnv?.PGSSLROOTCERT).toBe(path.resolve(certPath));
+      expect(seenDumpEnv?.PGHOSTADDR).toBeUndefined();
+      expect(seenDumpEnv?.PGSERVICE).toBeUndefined();
+      expect(seenDumpEnv?.PGOPTIONS).toBeUndefined();
+      expect(seenDumpArgs?.join(" ")).not.toContain("secret");
+      expect(seenDumpArgs?.join(" ")).not.toContain(PASSPHRASE);
+
+      // Restore also forwards the validated CA consistently.
+      let seenRestoreCfg: Record<string, unknown> | undefined;
+      let seenRestoreEnv: NodeJS.ProcessEnv | undefined;
+      await executeEncryptedRestore({
+        databaseUrl: PROD_URL,
+        inputEncPath: inPath,
+        passphrase: PASSPHRASE,
+        confirmProduction: true,
+        sourceEnv: {
+          PATH: process.env.PATH,
+          PGSSLROOTCERT: certPath,
+          PGHOSTADDR: "198.51.100.9",
+        },
+        clientFactory: (cfg) => {
+          seenRestoreCfg = cfg;
+          return makeFakeClient({
+            db: "neondb",
+            usr: "neondb_owner",
+            rolsuper: false,
+            rolbypassrls: true,
+            can_create_in_db: true,
+            has_app_schema: false,
+          });
+        },
+        execFileSyncFn: (_bin, _args, opts) => {
+          seenRestoreEnv = opts.env;
+        },
+      });
+      expect(seenRestoreCfg?.ssl).toMatchObject({
+        rejectUnauthorized: true,
+        minVersion: "TLSv1.2",
+        ca: fakePem,
+      });
+      expect(seenRestoreEnv?.PGSSLMODE).toBe("verify-full");
+      expect(seenRestoreEnv?.PGSSLROOTCERT).toBe(path.resolve(certPath));
+      expect(seenRestoreEnv?.PGHOSTADDR).toBeUndefined();
+    } finally {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
+  it("classifies pg_dump/pg_restore errors safely without exposing raw stderr, URLs, or credentials", async () => {
+    expect(
+      classifyPgToolError({
+        stderr:
+          'pg_dump: error: root certificate file "C:\\Users\\Yash\\AppData\\Roaming/postgresql/root.crt" does not exist',
+      }),
+    ).toBe("certificate_missing");
+    expect(
+      classifyPgToolError({
+        stderr: "SSL error: certificate verify failed for postgres://user:pass@host/db",
+      }),
+    ).toBe("certificate_invalid");
+    expect(
+      classifyPgToolError({ stderr: 'FATAL: password authentication failed for user "secret_u"' }),
+    ).toBe("authentication_failed");
+    expect(classifyPgToolError({ code: "ENOENT" })).toBe("missing_executable");
+    expect(classifyPgToolError({ code: "ETIMEDOUT", killed: true })).toBe("timeout");
+    expect(classifyPgToolError({ stderr: "could not connect to server: Connection refused" })).toBe(
+      "connection_failed",
+    );
+    expect(classifyPgToolError({ stderr: "ERROR: permission denied for table users" })).toBe(
+      "permission_denied",
+    );
+
+    // Ensure temp dump dir is cleaned up and raw credentials never leak on pg_dump failure.
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "s19-err-unit-"));
+    const outPath = path.join(tmpBase, "fail.dump.enc");
+    const beforeTmp = new Set(
+      fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith("sr-prod-bk-")),
+    );
+    try {
+      await expect(
+        executeEncryptedBackup({
+          databaseUrl: DRILL_SRC_URL,
+          outputEncPath: outPath,
+          passphrase: PASSPHRASE,
+          allowLocalDrill: true,
+          clientFactory: () =>
+            makeFakeClient({
+              db: "sr_backup_src_a1b2c3d4e5",
+              usr: "postgres",
+              rolsuper: true,
+              rolbypassrls: true,
+              has_app_schema: true,
+            }),
+          execFileSyncFn: () => {
+            const err = new Error("Command failed") as Error & { stderr?: string };
+            err.stderr =
+              'pg_dump: error: root certificate file "C:\\secret\\root.crt" does not exist; password=super_secret_pw';
+            throw err;
+          },
+        }),
+      ).rejects.toThrow("pg_dump failed (certificate_missing)");
+      expect(fs.existsSync(outPath)).toBe(false);
+      const afterTmp = fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith("sr-prod-bk-"));
       expect(afterTmp.filter((f) => !beforeTmp.has(f))).toEqual([]);
     } finally {
       fs.rmSync(tmpBase, { recursive: true, force: true });

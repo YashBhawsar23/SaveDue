@@ -1116,6 +1116,20 @@ export async function inspectQueueStats(pool: Pool): Promise<QueueInspectionStat
   );
 
   const row = res.rows[0];
+  const dueByTypeRes = await pool.query<{ job_type: string; due_count: string }>(
+    `SELECT job_type, COUNT(*)::text AS due_count
+     FROM app.background_jobs
+     WHERE status = 'queued' AND run_at <= clock_timestamp()
+     GROUP BY job_type
+     ORDER BY job_type ASC
+     LIMIT 20`,
+  );
+  const dueByType: Record<string, number> = {};
+  for (const r of dueByTypeRes.rows) {
+    if (/^[a-z0-9._-]{1,64}$/.test(r.job_type)) {
+      dueByType[r.job_type] = Number(r.due_count ?? 0);
+    }
+  }
   return {
     queued: Number(row?.queued ?? 0),
     due: Number(row?.due ?? 0),
@@ -1128,5 +1142,6 @@ export async function inspectQueueStats(pool: Pool): Promise<QueueInspectionStat
       row?.oldest_due_age_seconds !== null && row?.oldest_due_age_seconds !== undefined
         ? Math.max(0, Math.round(Number(row.oldest_due_age_seconds)))
         : null,
+    dueByType,
   };
 }

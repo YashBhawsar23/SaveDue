@@ -400,6 +400,7 @@ async function start(): Promise<void> {
           abandonedOnShutdown: 0,
           unresolvedNonCooperative: 0,
           hasUnresolvedWork: false,
+          drainIncomplete: true,
           maxConcurrentHandlers: 0,
           maxOutstandingClaims: 0,
           durationMs: 0,

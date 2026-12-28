@@ -1,13 +1,19 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import scheduler, {
   BATCH_CRON,
   BATCH_FALLBACK_CRON,
   CLEANUP_PRIMARY_CRON,
   CLEANUP_RECOVERY_CRON,
+  classifyErrorResponse,
   MAX_RESPONSE_BYTES,
   MAX_RETRY_AFTER_SLEEP_MS,
+  MAX_TRANSIENT_ATTEMPTS,
   resolveModeForCron,
   runScheduledDispatch,
+  TRANSIENT_RETRY_DELAYS_MS,
   validateDispatchUrl,
 } from "./src/index.mjs";
 
@@ -298,7 +304,8 @@ describe("Cloudflare Worker Scheduler (FIX-S19R-03 & FIX-S19R2-03)", () => {
         { fetchFn: fetchHang, sleepFn, fetchTimeoutMs: 25, logger: makeLogger() },
       ),
     ).rejects.toThrow("SCHEDULER_NETWORK_FAILURE");
-    expect(fetchHang).toHaveBeenCalledTimes(2);
+    expect(fetchHang).toHaveBeenCalledTimes(MAX_TRANSIENT_ATTEMPTS);
+    expect(sleepFn.mock.calls.map((c) => c[0])).toEqual([...TRANSIENT_RETRY_DELAYS_MS]);
   });
 
   it("distinguishes 200 completed from 200 completed_with_failures and supports 0,30 fallback", async () => {
@@ -385,11 +392,22 @@ describe("Cloudflare Worker Scheduler (FIX-S19R-03 & FIX-S19R2-03)", () => {
     expect(sleepLong).not.toHaveBeenCalled();
   });
 
-  it("performs exactly 1 bounded retry on transient 504/network failure and 0 retries on 401", async () => {
+  it("uses bounded cold-start backoff on upstream 502/503/504/network errors, respects 503 Retry-After, and skips retries on structured app errors and 401", async () => {
     const sleepFn = vi.fn().mockResolvedValue(undefined);
     const fetchColdStart = vi
       .fn()
-      .mockResolvedValueOnce(makeResponse(504, { status: "timeout" }))
+      .mockResolvedValueOnce(
+        new Response("<html>Bad Gateway</html>", {
+          status: 502,
+          headers: { "content-type": "text/html" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response("Service Unavailable", {
+          status: 503,
+          headers: { "content-type": "text/plain", "retry-after": "8" },
+        }),
+      )
       .mockResolvedValueOnce(makeResponse(200, validCleanupBody()));
 
     const recovered = await runScheduledDispatch(
@@ -398,28 +416,118 @@ describe("Cloudflare Worker Scheduler (FIX-S19R-03 & FIX-S19R2-03)", () => {
       { fetchFn: fetchColdStart, sleepFn, logger: makeLogger() },
     );
     expect(recovered.outcome).toBe("completed");
-    expect(recovered.attempts).toBe(2);
+    expect(recovered.attempts).toBe(3);
+    // Attempt 1 -> 5s base backoff; attempt 2 -> max(15s base, 8s Retry-After) = 15s.
+    expect(sleepFn.mock.calls.map((c) => c[0])).toEqual([5_000, 15_000]);
 
+    // Structured SaveDue 502 unverified_outcome MUST NOT be retried blindly.
+    const app502Logger = makeLogger();
+    const fetchApp502 = vi.fn().mockResolvedValue(
+      makeResponse(502, {
+        status: "unverified_outcome",
+        reason: "missing_summary",
+        mode: "cleanup",
+      }),
+    );
+    await expect(
+      runScheduledDispatch(
+        { cron: CLEANUP_PRIMARY_CRON },
+        { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+        { fetchFn: fetchApp502, sleepFn: vi.fn(), logger: app502Logger },
+      ),
+    ).rejects.toThrow("SCHEDULER_HTTP_502");
+    expect(fetchApp502).toHaveBeenCalledTimes(1);
+    const app502Event = JSON.parse(app502Logger.error.mock.calls[0][0]);
+    expect(app502Event.event).toBe("scheduler.cleanup_missed");
+    expect(app502Event.failureClass).toBe("application_unverified_outcome");
+    expect(app502Event.reason).toBe("missing_summary");
+
+    // Structured SaveDue 504 timeout MUST NOT be retried blindly.
+    const fetchApp504 = vi
+      .fn()
+      .mockResolvedValue(makeResponse(504, { status: "timeout", mode: "batch" }));
+    await expect(
+      runScheduledDispatch(
+        { cron: BATCH_CRON },
+        { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+        { fetchFn: fetchApp504, sleepFn: vi.fn(), logger: makeLogger() },
+      ),
+    ).rejects.toThrow("SCHEDULER_HTTP_504");
+    expect(fetchApp504).toHaveBeenCalledTimes(1);
+
+    // 401 auth failure -> 0 retries.
     const fetchAuthFail = vi.fn().mockResolvedValue(makeResponse(401, { error: "unauthorized" }));
     await expect(
       runScheduledDispatch(
         { cron: CLEANUP_PRIMARY_CRON },
         { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
-        { fetchFn: fetchAuthFail, sleepFn, logger: makeLogger() },
+        { fetchFn: fetchAuthFail, sleepFn: vi.fn(), logger: makeLogger() },
       ),
     ).rejects.toThrow("SCHEDULER_HTTP_401");
     expect(fetchAuthFail).toHaveBeenCalledTimes(1);
 
+    // Exhausted network retries emit cleanup_missed on cleanup recovery cron without leaking secret.
+    const netSleep = vi.fn().mockResolvedValue(undefined);
     const logger = makeLogger();
     const fetchNetFail = vi.fn().mockRejectedValue(new Error("ECONNRESET"));
     await expect(
       runScheduledDispatch(
         { cron: CLEANUP_RECOVERY_CRON },
         { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
-        { fetchFn: fetchNetFail, sleepFn, logger },
+        { fetchFn: fetchNetFail, sleepFn: netSleep, logger },
       ),
     ).rejects.toThrow("SCHEDULER_NETWORK_FAILURE");
-    expect(fetchNetFail).toHaveBeenCalledTimes(2);
+    expect(fetchNetFail).toHaveBeenCalledTimes(MAX_TRANSIENT_ATTEMPTS);
+    expect(netSleep.mock.calls.map((c) => c[0])).toEqual([...TRANSIENT_RETRY_DELAYS_MS]);
+    const netEvent = JSON.parse(logger.error.mock.calls[0][0]);
+    expect(netEvent.event).toBe("scheduler.cleanup_missed");
+    expect(netEvent.failureClass).toBe("network_or_timeout");
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(VALID_SECRET);
+  });
+
+  it("enforces bounded total execution budget and stops retrying when budget cannot fit backoff", async () => {
+    let clock = 1_000;
+    const sleepFn = vi.fn().mockImplementation(async (ms) => {
+      clock += ms;
+    });
+    const fetchGateway = vi.fn().mockImplementation(async () => {
+      clock += 2_000;
+      return new Response("Bad Gateway", {
+        status: 502,
+        headers: { "content-type": "text/html" },
+      });
+    });
+    const logger = makeLogger();
+    await expect(
+      runScheduledDispatch(
+        { cron: BATCH_CRON },
+        { DISPATCH_URL: VALID_URL, WORKER_DISPATCH_SECRET: VALID_SECRET },
+        {
+          fetchFn: fetchGateway,
+          sleepFn,
+          logger,
+          maxTotalExecutionMs: 20_000,
+          nowFn: () => clock,
+        },
+      ),
+    ).rejects.toThrow("SCHEDULER_HTTP_502");
+    // Attempt 1 (2s elapsed, 18s left) sleeps 5s (7s elapsed).
+    // Attempt 2 (9s elapsed, 11s left) cannot fit 15s + 1s -> stops loudly!
+    expect(fetchGateway).toHaveBeenCalledTimes(2);
+    expect(sleepFn).toHaveBeenCalledTimes(1);
+    expect(
+      classifyErrorResponse(502, { ok: false, reason: "non_json_content_type" }, "batch"),
+    ).toEqual({
+      retryable: true,
+      failureClass: "upstream_gateway",
+      reason: "non_json_content_type",
+    });
+  });
+
+  it("disables unnecessary public workers.dev and preview URL exposure in wrangler.toml", () => {
+    const wranglerPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "wrangler.toml");
+    const contents = fs.readFileSync(wranglerPath, "utf8");
+    expect(contents).toMatch(/^workers_dev\s*=\s*false$/m);
+    expect(contents).toMatch(/^preview_urls\s*=\s*false$/m);
   });
 });

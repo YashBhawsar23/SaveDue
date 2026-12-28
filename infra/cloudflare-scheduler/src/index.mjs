@@ -32,8 +32,77 @@ export const SCHEDULE_MODE_MAP = Object.freeze({
 
 export const MAX_RETRY_AFTER_SLEEP_MS = 15_000;
 export const TRANSIENT_RETRY_DELAY_MS = 3_000;
+export const TRANSIENT_RETRY_DELAYS_MS = Object.freeze([5_000, 15_000, 25_000]);
+export const MAX_TRANSIENT_ATTEMPTS = TRANSIENT_RETRY_DELAYS_MS.length + 1;
 export const FETCH_TIMEOUT_MS = 120_000;
+export const MAX_TOTAL_EXECUTION_MS = 150_000;
 export const MAX_RESPONSE_BYTES = 16_384;
+
+const SAFE_REASON_PATTERN = /^[a-z0-9_]{1,64}$/;
+
+/**
+ * Classifies non-200 HTTP responses so the scheduler distinguishes upstream
+ * cold-start/gateway outages (retryable with bounded backoff) from structured
+ * SaveDue application failures (fail loudly without blind retry loops).
+ */
+export function classifyErrorResponse(status, parsedBody, expectedMode) {
+  const body = parsedBody?.ok ? parsedBody.value : null;
+  const bodyStatus = typeof body?.status === "string" ? body.status : null;
+  const bodyMode = typeof body?.mode === "string" ? body.mode : null;
+  const rawReason =
+    typeof body?.reason === "string" && SAFE_REASON_PATTERN.test(body.reason) ? body.reason : null;
+
+  if (status === 401 || status === 403) {
+    return { retryable: false, failureClass: "auth_error", reason: "unauthorized" };
+  }
+  if (status === 400 || status === 404) {
+    return { retryable: false, failureClass: "config_error", reason: `http_${status}` };
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    // Distinguish SaveDue structured application responses from upstream proxy errors.
+    if (bodyStatus === "unverified_outcome") {
+      return {
+        retryable: false,
+        failureClass: "application_unverified_outcome",
+        reason: rawReason ?? "unverified_outcome",
+      };
+    }
+    if (bodyStatus === "timeout" && (bodyMode === expectedMode || bodyMode === null)) {
+      return {
+        retryable: false,
+        failureClass: "application_timeout",
+        reason: "worker_timeout",
+      };
+    }
+    if (bodyStatus === "failed" && bodyMode === expectedMode) {
+      return {
+        retryable: false,
+        failureClass: "application_failed",
+        reason: rawReason ?? "worker_failed",
+      };
+    }
+    return {
+      retryable: true,
+      failureClass: "upstream_gateway",
+      reason: parsedBody?.ok ? "unrecognized_error_body" : (parsedBody?.reason ?? "upstream_error"),
+    };
+  }
+  if (status >= 500) {
+    if (bodyStatus === "failed") {
+      return {
+        retryable: false,
+        failureClass: "application_failed",
+        reason: rawReason ?? "worker_failed",
+      };
+    }
+    return {
+      retryable: false,
+      failureClass: "application_error",
+      reason: `http_${status}`,
+    };
+  }
+  return { retryable: false, failureClass: "http_error", reason: `http_${status}` };
+}
 
 const ALLOWED_BATCH_STATUSES = new Set([
   "completed",
@@ -282,6 +351,9 @@ export async function runScheduledDispatch(
     sleepFn = defaultSleep,
     logger = console,
     fetchTimeoutMs = FETCH_TIMEOUT_MS,
+    maxTotalExecutionMs = MAX_TOTAL_EXECUTION_MS,
+    retryDelaysMs = TRANSIENT_RETRY_DELAYS_MS,
+    nowFn = () => Date.now(),
   } = {},
 ) {
   const mode = resolveModeForCron(controller?.cron);
@@ -297,13 +369,39 @@ export async function runScheduledDispatch(
     throw new Error("SCHEDULER_INVALID_SECRET");
   }
 
+  const startedAtMs = nowFn();
+  const maxAttempts = Math.max(1, retryDelaysMs.length + 1);
+  const minAttemptBudgetMs = Math.min(1_000, Math.max(1, fetchTimeoutMs));
   let attempts = 0;
-  const maxAttempts = 2;
+  let cooldownRetried = false;
+
+  const remainingBudgetMs = () => maxTotalExecutionMs - (nowFn() - startedAtMs);
 
   while (attempts < maxAttempts) {
+    const remainingBeforeAttempt = remainingBudgetMs();
+    if (attempts > 0 && remainingBeforeAttempt < minAttemptBudgetMs) {
+      logger.error(
+        JSON.stringify({
+          event: mode === "cleanup" ? "scheduler.cleanup_missed" : "scheduler.dispatch_failed",
+          mode,
+          attempts,
+          failureClass: "execution_budget_exhausted",
+          totalDurationMs: Math.max(0, nowFn() - startedAtMs),
+        }),
+      );
+      throw new Error("SCHEDULER_BUDGET_EXHAUSTED");
+    }
+
     attempts += 1;
+    const perAttemptTimeoutMs = Math.max(
+      1,
+      Math.min(
+        fetchTimeoutMs,
+        remainingBeforeAttempt > 0 ? remainingBeforeAttempt : fetchTimeoutMs,
+      ),
+    );
     const abortController = new AbortController();
-    const timer = setTimeout(() => abortController.abort(), fetchTimeoutMs);
+    const timer = setTimeout(() => abortController.abort(), perAttemptTimeoutMs);
     let res;
     try {
       res = await fetchFn(dispatchUrl, {
@@ -318,19 +416,31 @@ export async function runScheduledDispatch(
       });
     } catch {
       clearTimeout(timer);
-      if (attempts < maxAttempts) {
+      const delayMs = retryDelaysMs[attempts - 1] ?? TRANSIENT_RETRY_DELAY_MS;
+      const canRetry =
+        attempts < maxAttempts && remainingBudgetMs() >= delayMs + minAttemptBudgetMs;
+      if (canRetry) {
         logger.warn(
           JSON.stringify({
             event: "scheduler.network_retry",
             mode,
             attempt: attempts,
-            delayMs: TRANSIENT_RETRY_DELAY_MS,
+            failureClass: "network_or_timeout",
+            delayMs,
           }),
         );
-        await sleepFn(TRANSIENT_RETRY_DELAY_MS);
+        await sleepFn(delayMs);
         continue;
       }
-      logger.error(JSON.stringify({ event: "scheduler.network_failed", mode, attempts }));
+      logger.error(
+        JSON.stringify({
+          event: mode === "cleanup" ? "scheduler.cleanup_missed" : "scheduler.network_failed",
+          mode,
+          attempts,
+          failureClass: "network_or_timeout",
+          totalDurationMs: Math.max(0, nowFn() - startedAtMs),
+        }),
+      );
       throw new Error("SCHEDULER_NETWORK_FAILURE");
     }
 
@@ -345,7 +455,12 @@ export async function runScheduledDispatch(
         // Best-effort cancel.
       }
       logger.error(
-        JSON.stringify({ event: "scheduler.redirect_rejected", mode, httpStatus: status }),
+        JSON.stringify({
+          event: "scheduler.redirect_rejected",
+          mode,
+          httpStatus: status,
+          failureClass: "redirect_rejected",
+        }),
       );
       throw new Error("SCHEDULER_REDIRECT_REJECTED");
     }
@@ -360,6 +475,7 @@ export async function runScheduledDispatch(
             event: "scheduler.invalid_success_response",
             mode,
             attempt: attempts,
+            failureClass: "application_invalid_response",
             reason: parsedBody.reason,
           }),
         );
@@ -372,6 +488,7 @@ export async function runScheduledDispatch(
             event: "scheduler.invalid_success_response",
             mode,
             attempt: attempts,
+            failureClass: "application_invalid_response",
             reason: validated.reason,
           }),
         );
@@ -389,6 +506,7 @@ export async function runScheduledDispatch(
         claimed: validated.claimed,
         succeeded: validated.succeeded,
         deadLettered: validated.deadLettered,
+        totalDurationMs: Math.max(0, nowFn() - startedAtMs),
       };
       if (validated.outcome === "completed_with_failures") {
         logger.warn(JSON.stringify(summary));
@@ -409,19 +527,23 @@ export async function runScheduledDispatch(
           mode,
           attempt: attempts,
           reason: conflictReason,
+          totalDurationMs: Math.max(0, nowFn() - startedAtMs),
         }),
       );
       return { ok: false, outcome: "deferred_overlap", reason: conflictReason, attempts, status };
     }
 
-    // 429 Too Many Requests: honor bounded Retry-After at most once.
+    // 429 Too Many Requests: honor bounded Retry-After at most once within total budget.
     if (status === 429) {
       const retryAfterMs = parseBoundedRetryAfterMs(res.headers.get("retry-after"));
-      if (
+      const canRetryCooldown =
+        !cooldownRetried &&
         attempts < maxAttempts &&
         retryAfterMs !== null &&
-        retryAfterMs <= MAX_RETRY_AFTER_SLEEP_MS
-      ) {
+        retryAfterMs <= MAX_RETRY_AFTER_SLEEP_MS &&
+        remainingBudgetMs() >= retryAfterMs + minAttemptBudgetMs;
+      if (canRetryCooldown) {
+        cooldownRetried = true;
         logger.warn(
           JSON.stringify({
             event: "scheduler.cooldown_retry",
@@ -439,33 +561,50 @@ export async function runScheduledDispatch(
           mode,
           attempt: attempts,
           retryAfterMs,
+          totalDurationMs: Math.max(0, nowFn() - startedAtMs),
         }),
       );
       return { ok: false, outcome: "deferred_cooldown", retryAfterMs, attempts, status };
     }
 
-    // 502 / 503 / 504: transient cold-start / upstream timeout -> 1 bounded retry.
-    if ((status === 502 || status === 503 || status === 504) && attempts < maxAttempts) {
-      logger.warn(
-        JSON.stringify({
-          event: "scheduler.transient_retry",
-          mode,
-          attempt: attempts,
-          httpStatus: status,
-          delayMs: TRANSIENT_RETRY_DELAY_MS,
-        }),
-      );
-      await sleepFn(TRANSIENT_RETRY_DELAY_MS);
-      continue;
+    const classified = classifyErrorResponse(status, parsedBody, mode);
+
+    // Retry ONLY transient upstream infrastructure failures with bounded backoff.
+    if (classified.retryable && attempts < maxAttempts) {
+      const baseDelayMs = retryDelaysMs[attempts - 1] ?? TRANSIENT_RETRY_DELAY_MS;
+      const retryAfterMs =
+        status === 503 ? parseBoundedRetryAfterMs(res.headers.get("retry-after")) : null;
+      const chosenDelayMs =
+        retryAfterMs !== null && retryAfterMs > 0
+          ? Math.min(Math.max(baseDelayMs, retryAfterMs), MAX_RETRY_AFTER_SLEEP_MS)
+          : baseDelayMs;
+      if (remainingBudgetMs() >= chosenDelayMs + minAttemptBudgetMs) {
+        logger.warn(
+          JSON.stringify({
+            event: "scheduler.transient_retry",
+            mode,
+            attempt: attempts,
+            httpStatus: status,
+            failureClass: classified.failureClass,
+            reason: classified.reason,
+            delayMs: chosenDelayMs,
+          }),
+        );
+        await sleepFn(chosenDelayMs);
+        continue;
+      }
     }
 
-    // 400/401/403/404/500 or exhausted retries -> fail loudly without further retries.
+    // Permanent errors, structured application failures, or exhausted retries -> fail loudly.
     logger.error(
       JSON.stringify({
         event: mode === "cleanup" ? "scheduler.cleanup_missed" : "scheduler.dispatch_failed",
         mode,
         attempt: attempts,
         httpStatus: status,
+        failureClass: classified.failureClass,
+        reason: classified.reason,
+        totalDurationMs: Math.max(0, nowFn() - startedAtMs),
       }),
     );
     throw new Error(`SCHEDULER_HTTP_${status}`);
