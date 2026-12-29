@@ -177,3 +177,26 @@ Follow-up verification pass on top of `7da99ec`:
   - **Production Build (`npm run build`):** Passed (`QuickSavePanel` chunk `11.51 kB` / `4.14 kB` gz; `index` `354.03 kB` / `105.57 kB` gz).
   - **Full Playwright E2E (`npm run test:e2e` against isolated PostgreSQL `127.0.0.1:55432`):** **15/15 passed in one uninterrupted run (`4.8m`)**, including `auth.spec.ts` (`35.5s`) and `quick-save.spec.ts` (`18.9s`).
 - **Cleanup:** Isolated PostgreSQL stopped cleanly; regenerated historical stage screenshots restored untouched.
+
+---
+
+## 10. Dashboard E2E Quick Save Interaction Fix
+
+Follow-up CI fix on top of `c6b1789`:
+
+- **Root cause:** In `tests/e2e/stage13.spec.ts`, both authenticated `page.reload()` calls on `/app/dashboard` automatically open the floating Quick Save panel in the bottom-right corner (`fixed right-4 bottom-4`). On the default `1280x720` Playwright viewport, when the lazy Quick Save chunk finishes mounting before the `Mark read` button click in the right-column `Notifications` section, the expanded panel intercepts pointer events (Playwright does not scroll an already-in-viewport element out from behind a `position: fixed` overlay).
+- **Fix (`tests/e2e/stage13.spec.ts`):**
+  - Added a `verifyQuickSaveAutoOpenAndMinimise(page)` helper invoked immediately after both authenticated `page.reload()` calls.
+  - Explicitly asserts that Quick Save auto-opens (`floating-quick-save-expanded` visible), clicks the accessible `Minimise quick save` button, and asserts that it collapses cleanly (`floating-quick-save-collapsed` visible, expanded count `0`) before interacting with Dashboard controls.
+  - Explicitly asserts that Quick Save stays collapsed (does not auto-reopen) during the `Dashboard → Favourites filtered Library → Back to Dashboard` internal navigation sequence.
+  - Preserved all existing functional assertions, accessibility scans, Quick Save implementation, visual design, and auto-open behavior. Zero forced clicks, arbitrary delays, increased timeouts, or disabled pointer events.
+- **Audit of other E2E reload/full-navigation sites:**
+  - Reviewed `auth.spec.ts`, `quick-save.spec.ts`, `stage06.spec.ts`, `stage07.spec.ts`, `stage09.spec.ts`, `stage10.spec.ts`, `stage11.spec.ts`, `stage12.spec.ts`, `stage13-1.spec.ts`, `stage16.spec.ts`, `stage17-1.spec.ts`, and `stage17r.spec.ts`.
+  - No other spec clicks an already-in-viewport lower-right control sitting behind the bottom-right Quick Save panel after an authenticated reload/document load.
+- **Verification Results:**
+  - **Prettier (`npx prettier --check --end-of-line auto .`):** Passed.
+  - **ESLint (`npm run lint`):** Passed (`0` errors, `0` warnings).
+  - **Typecheck (`npm run typecheck`):** Passed across all 5 workspaces.
+  - **Targeted Stage 13 E2E (`npx playwright test tests/e2e/stage13.spec.ts`):** **1/1 passed** (`13.8s`).
+  - **Full uninterrupted Playwright E2E (`npm run test:e2e`, isolated PostgreSQL `127.0.0.1:55432`):** **15/15 passed (`4.8m`)**, including `stage13.spec.ts` (`10.5s`) and `auth.spec.ts` (`36.3s`).
+- **Cleanup:** Isolated PostgreSQL stopped cleanly; regenerated screenshots restored untouched.
