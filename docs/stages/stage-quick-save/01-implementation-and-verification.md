@@ -200,3 +200,31 @@ Follow-up CI fix on top of `c6b1789`:
   - **Targeted Stage 13 E2E (`npx playwright test tests/e2e/stage13.spec.ts`):** **1/1 passed** (`13.8s`).
   - **Full uninterrupted Playwright E2E (`npm run test:e2e`, isolated PostgreSQL `127.0.0.1:55432`):** **15/15 passed (`4.8m`)**, including `stage13.spec.ts` (`10.5s`) and `auth.spec.ts` (`36.3s`).
 - **Cleanup:** Isolated PostgreSQL stopped cleanly; regenerated screenshots restored untouched.
+
+---
+
+## 11. Integration Test Migration Deadlock Remediation (`40P01`)
+
+Follow-up fix on top of `3f5e0a8` resolving intermittent PostgreSQL SQLSTATE `40P01` deadlocks during `runMigrationsDown(..., 3)` across CI and local integration runs (e.g. `apps/api/src/search.integration.test.ts:606` on GitHub CI, and `reminders.integration.test.ts` captured in local `postgres.log`):
+
+- **Confirmed root cause (`postgres.log:52644–52672` & live `pg_locks`):**
+  - Historical migration `0017_owner_admin_readonly.sql` down executes `REVOKE SELECT ON TABLE app.users FROM ...` (which modifies the `pg_class` tuple for `app.users`, OID `16742`, while holding only `AccessShareLock` on `app.users`) followed immediately by `DROP INDEX IF EXISTS app.ix_users_created_at_id` (which requests `AccessExclusiveLock` on `app.users`).
+  - Under sustained integration-suite churn (`autovacuum_vacuum_threshold = 50`, `autovacuum_analyze_threshold = 50`, `autovacuum_count = 37` / `autoanalyze_count = 56` on `app.users`), PostgreSQL's `autovacuum: VACUUM ANALYZE app.users` runs concurrently, holding `ShareUpdateExclusiveLock` on `app.users` (blocking `DROP INDEX`) while waiting on `ShareLock` for the migration transaction ID to update the `pg_class` tuple (`vac_update_relstats()`), producing a classic AB-BA deadlock (`40P01`).
+- **Remediation (`tests/support/migration-rollback.ts`):**
+  - Added a minimal shared test-only helper `runPreLockedMigrationsDown(options, count, lockTables)` that preserves production migrations `0001`–`0019`, `node-pg-migrate`'s `singleTransaction: true`, session advisory locking (`noLock: false`), `checkOrder: true`, and migration `0016`'s forward-only refusal verbatim.
+  - Wraps the verified `pg.Client` so immediately after `node-pg-migrate`'s opening `BEGIN` (and before any migration SQL or `REVOKE` touches `pg_class`), it acquires `ACCESS EXCLUSIVE` locks in strict alphabetical order across all 9 tables touched by migrations `0017`–`0019` (`app.background_jobs`, `app.email_unsubscribe_tokens`, `app.notification_deliveries`, `app.notifications`, `app.resource_extractions`, `app.resources`, `app.sessions`, `app.users`, `app.verifications`).
+  - If `LOCK TABLE` throws after `BEGIN`, the wrapper executes `ROLLBACK` explicitly before rethrowing so the client is never left in an open/aborted transaction.
+  - Applied consistently across all 7 integration tests calling `runMigrationsDown(..., 3)`: `apps/api/src/search.integration.test.ts`, `apps/api/src/enrichment.integration.test.ts`, `apps/api/src/extraction.integration.test.ts`, `apps/api/src/notifications.integration.test.ts`, `apps/api/src/reminders.integration.test.ts`, `apps/api/src/stage17.integration.test.ts`, and `packages/database/src/jobs.integration.test.ts`.
+  - Audited all 24 integration test files: `WORKER_DISPATCH_ENABLED` is disabled in rollback tests, `AuthCleanupCoordinator` runs only when `NODE_ENV !== "test"`, all `app` / `workerPool` calls are awaited before rollback, and `afterAll` teardown closes all pools cleanly via `dbGuard.cleanup(...)`.
+  - Zero production migrations modified, zero new migrations or dependencies, zero retries/sleeps/timeout inflation/skipped tests, and zero changes to Quick Save or production security.
+- **Verification Evidence:**
+  - **Live PostgreSQL lock-order proof (`pg_locks`):** While another connection held `ShareUpdateExclusiveLock` on `app.users`, `runPreLockedMigrationsDown({ dbClient }, 3)` waited solely for `AccessExclusiveLock` on `app.users` with `PRELOCK_PG_CLASS_WRITE_LOCKS: []` (zero `pg_class` write locks acquired beforehand), then reverted `0019`, `0018`, `0017` cleanly upon release and restored `0017`–`0019` via `runMigrationsUp()`.
+  - **Prettier (`npx prettier --check --end-of-line auto .`):** Passed.
+  - **ESLint (`npm run lint`):** Passed (`0` errors, `0` warnings).
+  - **Typecheck (`npm run typecheck`):** Passed across all 5 workspaces.
+  - **Production Build (`npm run build`):** Passed across all workspaces.
+  - **Unit & Component Tests (`npm test`):** **67/67 files, 497/497 tests passed** (`97.28s`).
+  - **Repeated `search.integration.test.ts` (5 consecutive runs):** **5/5 passed** (`8.0s`, `6.8s`, `7.1s`, `7.5s`, `7.2s`).
+  - **Full uninterrupted PostgreSQL integration suite (`npm run test:integration`):** **24/24 files, 130/130 tests passed** (`271.32s`).
+  - **Full uninterrupted Playwright E2E (`npm run test:e2e`, standard config):** **15/15 passed** (`4.8m`), including `auth.spec.ts` (`34.9s`), `quick-save.spec.ts` (`18.1s`), and `stage13.spec.ts` (`10.2s`).
+- **Cleanup:** Isolated PostgreSQL stopped cleanly; regenerated screenshots restored untouched.

@@ -20,6 +20,7 @@ import path from "node:path";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createVerifiedTestDbGuard } from "../../../tests/support/verified-test-db.js";
+import { runPreLockedMigrationsDown } from "../../../tests/support/migration-rollback.js";
 import { buildApp, createAuthCleanupCoordinator } from "./app.js";
 import { loadApiConfig } from "./config.js";
 
@@ -464,7 +465,7 @@ describe("Stage 17 & 17-R — Security, Privilege, Privacy & Abuse-Prevention Re
         expectedRole: expectedMigration.username,
         requireRestricted: true,
       });
-      await runMigrationsDown({ dbClient: migClient }, 3);
+      await runPreLockedMigrationsDown({ dbClient: migClient }, 3);
       try {
         await expect(runMigrationsDown({ dbClient: migClient }, 1)).rejects.toThrow(
           /forward-only/i,
