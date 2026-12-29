@@ -2,9 +2,27 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, loadEnv } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
+import { emitServiceWorker } from "./pwa/build-sw.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+function saveDueServiceWorkerPlugin(): Plugin {
+  let outDir = "dist";
+  let rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
+  return {
+    name: "savedue-service-worker",
+    apply: "build",
+    configResolved(config) {
+      outDir = config.build.outDir;
+      rootDir = config.root;
+    },
+    closeBundle() {
+      const distDir = path.resolve(rootDir, outDir);
+      emitServiceWorker(distDir);
+    },
+  };
+}
 
 function resolveProxyTarget(env: Record<string, string | undefined>): string {
   const rawHost = (env.API_HOST ?? "").trim() || "127.0.0.1";
@@ -51,7 +69,7 @@ export default defineConfig(({ command, mode }) => {
           build: { sourcemap: false },
         }
       : {}),
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), saveDueServiceWorkerPlugin()],
     server: {
       host: "127.0.0.1",
       port: 5173,

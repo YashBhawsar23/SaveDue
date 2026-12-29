@@ -19,6 +19,7 @@ import { FormField, Select, TextInput } from "../components/ui/Field.js";
 import { Link } from "../router.js";
 import { AiPreferencesCard } from "../components/account/AiPreferencesCard.js";
 import { NotificationPreferencesCard } from "../components/account/NotificationPreferencesCard.js";
+import { PwaInstallSettingsCard } from "../components/pwa/PwaInstallCard.js";
 import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
 import { queryKeys } from "../lib/query-keys.js";
 import { useRouter } from "../router-hooks.js";
@@ -130,6 +131,7 @@ export function AccountOverviewPage() {
 
       <NotificationPreferencesCard />
       <AiPreferencesCard />
+      <PwaInstallSettingsCard />
     </div>
   );
 }

@@ -13,6 +13,7 @@ import { AuthProvider } from "./auth-context.js";
 import { useAuth } from "./auth-hooks.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { Layout } from "./components/Layout.js";
+import { PwaUpdateBanner } from "./components/pwa/PwaUpdateBanner.js";
 import {
   QuickSaveBridgeContext,
   hasActiveModalDialog,
@@ -653,6 +654,7 @@ export function App() {
         <RouterProvider>
           <ToastProvider>
             <SessionBoundary>
+              <PwaUpdateBanner />
               <AppRoutes />
             </SessionBoundary>
           </ToastProvider>
