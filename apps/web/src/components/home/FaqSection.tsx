@@ -3,7 +3,7 @@ import { FAQ_ITEMS } from "./home-data.js";
 import { HeroUnderline, HomeIconPlus } from "./HomeIcons.js";
 
 export function FaqSection() {
-  const [openId, setOpenId] = useState<string | null>(FAQ_ITEMS[0]?.id ?? null);
+  const [openId, setOpenId] = useState<string | null>(null);
 
   return (
     <section

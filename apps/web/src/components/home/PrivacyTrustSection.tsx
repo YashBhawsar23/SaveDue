@@ -2,21 +2,21 @@ import { HomeIconNote, HomeIconShield, HomeIconSparkles } from "./HomeIcons.js";
 
 const TRUST_PILLARS = [
   {
-    title: "Account-specific isolation",
+    title: "Your library is yours",
     description:
-      "Every link, category, tag, note, reminder, and notification is scoped to your authenticated account with PostgreSQL row-level security.",
+      "Your saved links, notes and reminders belong to your account. Other users cannot view or change them.",
     Icon: HomeIconShield,
   },
   {
     title: "Private notes stay private",
     description:
-      "Your personal notes explain why you saved a link. They are kept out of AI enrichment prompts and excluded from dashboard preview payloads.",
+      "Add personal notes to remember why you saved something. Your notes are never sent to AI for link analysis.",
     Icon: HomeIconNote,
   },
   {
-    title: "AI is optional and consent-first",
+    title: "AI is always your choice",
     description:
-      "Automatic AI suggestions are off by default, quota-limited, and never overwrite edits you make yourself. Manual saving always works.",
+      "Turn on AI suggestions whenever you want. They never overwrite your own edits, and you can always save links without AI.",
     Icon: HomeIconSparkles,
   },
 ] as const;
@@ -28,7 +28,7 @@ export function PrivacyTrustSection() {
       className="border-b-2 border-[#211915] bg-[#ebeff5] py-10 sm:py-16 lg:py-20"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div className="mb-8 max-w-2xl">
+        <div className="mb-6 max-w-2xl sm:mb-8">
           <h2
             id="privacy-heading"
             tabIndex={-1}
@@ -36,10 +36,6 @@ export function PrivacyTrustSection() {
           >
             Your discoveries. Your space.
           </h2>
-          <p className="mt-2 text-sm text-[#3a2e28] sm:text-base">
-            SaveDue is built as a private resource library — with transparent defaults, clear user
-            control, and zero ad tracking.
-          </p>
         </div>
 
         <div className="grid grid-cols-1 gap-5 md:grid-cols-3">

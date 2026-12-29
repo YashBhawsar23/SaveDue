@@ -15,7 +15,6 @@ import {
   HomeIconArrowRight,
   HomeIconBell,
   HomeIconCalendar,
-  HomeIconNote,
   HomeIconShield,
   HomeIconSparkles,
   SparkAccent,
@@ -24,9 +23,9 @@ import { prefersReducedMotion } from "./home-utils.js";
 
 /**
  * Breakpoint hook distinguishing:
- * - "mobile": < 1024px (compact 6-card subset, responsive grid)
- * - "compact-desktop": 1024px–1279px (guaranteed non-overlapping 2-col staggered grid)
- * - "wide-desktop": >= 1280px (organic fluid percentage-width scattered canvas)
+ * - "mobile": < 1024px (compact 6-card subset, deterministically scattered)
+ * - "compact-desktop": 1024px–1279px (10-card staggered 2-col scattered canvas)
+ * - "wide-desktop": >= 1280px (10-card organic fluid percentage-width scattered canvas)
  */
 type HeroLayoutMode = "mobile" | "compact-desktop" | "wide-desktop";
 
@@ -75,6 +74,7 @@ export function HeroSection() {
   const layoutMode = useHeroLayoutMode();
   const isDesktop = layoutMode !== "mobile";
   const isWideScattered = layoutMode === "wide-desktop";
+  const isCompactScattered = layoutMode === "compact-desktop";
 
   const todayIso = useMemo(() => getLocalTodayIso(), []);
   const allResources = useMemo<readonly HomeSampleResource[]>(
@@ -83,14 +83,12 @@ export function HeroSection() {
   );
 
   const [isOrganised, setIsOrganised] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
 
   // Stable refs for cross-element FLIP snapshot animations and active WAAPI cleanup.
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
   const prevSnapshotsRef = useRef<Map<string, CardSnapshot> | null>(null);
   const activeAnimationsRef = useRef<Animation[]>([]);
-  const lastSelectedIdRef = useRef<string | null>(null);
 
   const visibleResources = useMemo<readonly HomeSampleResource[]>(
     () => (isDesktop ? allResources : allResources.filter((r) => r.showOnMobileHero)),
@@ -104,11 +102,6 @@ export function HeroSection() {
     }));
   }, [visibleResources]);
 
-  const selectedResource = useMemo(
-    () => visibleResources.find((r) => r.id === selectedId) ?? null,
-    [visibleResources, selectedId],
-  );
-
   const cancelActiveAnimations = useCallback(() => {
     for (const anim of activeAnimationsRef.current) {
       try {
@@ -121,7 +114,7 @@ export function HeroSection() {
   }, []);
 
   // Cancel in-flight animations and discard stale snapshots synchronously before paint
-  // on breakpoint change (and on unmount) so interrupted animations cannot distort new grids.
+  // on breakpoint change (and on unmount) so interrupted animations cannot distort new layouts.
   useLayoutEffect(() => {
     cancelActiveAnimations();
     prevSnapshotsRef.current = null;
@@ -148,14 +141,12 @@ export function HeroSection() {
       }
     }
     prevSnapshotsRef.current = snapshots.size > 0 ? snapshots : null;
-    setSelectedId(null);
-    lastSelectedIdRef.current = null;
     setIsOrganised((prev) => {
       const next = !prev;
       setAnnouncement(
         next
-          ? `Links organised into ${HOME_CATEGORIES.length} categories (${visibleResources.length} sample links). Select any link to view why it was saved.`
-          : `Links returned to scattered view (${visibleResources.length} sample links).`,
+          ? `Links organised into ${HOME_CATEGORIES.length} categories.`
+          : "Links returned to scattered arrangement.",
       );
       return next;
     });
@@ -226,18 +217,6 @@ export function HeroSection() {
     [],
   );
 
-  const handleCloseDetails = useCallback(() => {
-    const restoreId = lastSelectedIdRef.current ?? selectedId;
-    setSelectedId(null);
-    lastSelectedIdRef.current = null;
-    if (restoreId) {
-      window.requestAnimationFrame(() => {
-        const cardBtn = cardRefs.current.get(restoreId);
-        if (cardBtn && cardBtn.isConnected) cardBtn.focus();
-      });
-    }
-  }, [selectedId]);
-
   const renderCardContent = (item: HomeSampleResource, inOrganisedGrid: boolean) => {
     const cat = HOME_CATEGORY_MAP[item.category];
     return (
@@ -269,36 +248,24 @@ export function HeroSection() {
   };
 
   const renderCard = (item: HomeSampleResource, slotIndex: number, inOrganisedGrid: boolean) => {
-    const isSelected = selectedId === item.id;
-
-    // Organised cards are interactive disclosure buttons.
     if (inOrganisedGrid) {
       return (
-        <button
+        <div
           key={item.id}
           ref={setCardRef(item.id)}
-          type="button"
           data-card-id={item.id}
-          data-selected={isSelected}
-          aria-pressed={isSelected}
-          onClick={() => {
-            setSelectedId((prev) => {
-              const next = prev === item.id ? null : item.id;
-              lastSelectedIdRef.current = next;
-              return next;
-            });
-          }}
-          className="sd-hero-card w-full cursor-pointer p-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2441d5] sm:p-3"
+          className="sd-hero-card w-full p-2.5 text-left sm:p-3"
         >
           {renderCardContent(item, true)}
-        </button>
+        </div>
       );
     }
 
-    // Scattered cards are informational preview cards (non-interactive; zero dead tab stops).
     const scatteredClasses = isWideScattered
       ? `sd-hero-card sd-scattered-slot-${slotIndex} absolute p-2.5 text-left`
-      : `sd-hero-card w-full p-2.5 text-left ${slotIndex % 2 === 0 ? "-rotate-1" : "rotate-1"}`;
+      : isCompactScattered
+        ? `sd-hero-card sd-compact-scattered-slot-${slotIndex} absolute p-2.5 text-left`
+        : `sd-hero-card sd-mobile-scattered-slot-${slotIndex} absolute p-2.5 text-left`;
 
     return (
       <div
@@ -312,6 +279,12 @@ export function HeroSection() {
     );
   };
 
+  const scatteredCanvasClasses = isWideScattered
+    ? "relative h-[470px] w-full overflow-x-clip"
+    : isCompactScattered
+      ? "sd-compact-scatter-canvas overflow-x-clip"
+      : "sd-mobile-scatter-canvas overflow-x-clip";
+
   return (
     <section
       aria-labelledby="home-hero-heading"
@@ -321,13 +294,6 @@ export function HeroSection() {
         <div className="grid items-center gap-8 lg:grid-cols-12 lg:gap-10">
           {/* Copy & Actions */}
           <div className="space-y-4 sm:space-y-5 lg:col-span-5">
-            <p className="inline-flex items-center gap-2 rounded-full border-2 border-[#211915]/15 bg-[#d9c9f5]/70 px-3 py-1 text-[11px] font-bold tracking-wide text-[#211915] uppercase sm:px-3.5 sm:text-xs">
-              <HomeIconSparkles className="h-3.5 w-3.5" />
-              <span>
-                {isOrganised ? "Your link library, with context" : "Your internet, organised."}
-              </span>
-            </p>
-
             <h1
               id="home-hero-heading"
               tabIndex={-1}
@@ -357,7 +323,7 @@ export function HeroSection() {
 
             <p className="max-w-lg text-sm leading-relaxed text-[#3a2e28] sm:text-base lg:text-lg">
               {isOrganised
-                ? "Same saved links — now grouped by topic, with personal context and revisit reminders. Click any card below to inspect why it was saved."
+                ? "Same saved links — now grouped by topic, with personal context and revisit reminders."
                 : "Save what matters. Remember why. Revisit when it counts."}
             </p>
 
@@ -411,13 +377,8 @@ export function HeroSection() {
             </p>
           </div>
 
-          {/* Interactive Resource Canvas */}
+          {/* Illustrative Resource Canvas */}
           <div className="relative lg:col-span-7">
-            <div className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-[#524640]">
-              <span>Interactive example · {visibleResources.length} sample links</span>
-              {isOrganised ? <span>Click any link for context</span> : <span>Scattered view</span>}
-            </div>
-
             {isOrganised ? (
               <div
                 data-hero-canvas="organised"
@@ -452,63 +413,6 @@ export function HeroSection() {
                     </div>
                   ))}
                 </div>
-
-                {/* Selected resource context disclosure */}
-                {selectedResource ? (
-                  <div
-                    role="region"
-                    aria-label={`Details for ${selectedResource.title}`}
-                    className="mt-3 rounded-2xl border-2 border-[#2441d5] bg-white p-3.5 shadow-sm sm:p-4"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <p className="text-xs font-bold tracking-wide text-[#2441d5] uppercase">
-                          Sample fixture details
-                        </p>
-                        <h3 className="sd-font-display mt-0.5 text-base font-extrabold text-[#211915]">
-                          {selectedResource.title}
-                        </h3>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleCloseDetails}
-                        className="cursor-pointer rounded-lg border border-[#211915]/25 px-2.5 py-1 text-xs font-semibold text-[#211915] hover:bg-[#ebeff5]"
-                      >
-                        Close
-                      </button>
-                    </div>
-                    <p className="mt-2 text-sm text-[#3a2e28]">{selectedResource.sampleSummary}</p>
-                    <p className="mt-2 inline-flex items-start gap-1.5 text-xs font-medium text-[#211915]">
-                      <HomeIconNote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#6d47b8]" />
-                      <span>
-                        <strong>Why saved:</strong> {selectedResource.note}
-                      </span>
-                    </p>
-                    <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
-                      <span
-                        className="rounded-full px-2.5 py-0.5 font-semibold"
-                        style={{
-                          backgroundColor: HOME_CATEGORY_MAP[selectedResource.category].softBg,
-                          color: HOME_CATEGORY_MAP[selectedResource.category].inkColor,
-                        }}
-                      >
-                        {HOME_CATEGORY_MAP[selectedResource.category].label}
-                      </span>
-                      {selectedResource.tags.map((tag) => (
-                        <span
-                          key={tag}
-                          className="sd-font-mono rounded-full bg-[#ebeff5] px-2 py-0.5 text-[#3a2e28]"
-                        >
-                          #{tag}
-                        </span>
-                      ))}
-                      <span className="ml-auto inline-flex items-center gap-1 font-semibold text-[#211915]">
-                        <HomeIconCalendar className="h-3.5 w-3.5 text-[#c24b1c]" />
-                        <span>{formatDemoRevisitDate(selectedResource.revisitDate, todayIso)}</span>
-                      </span>
-                    </div>
-                  </div>
-                ) : null}
               </div>
             ) : (
               <div className="relative">
@@ -523,11 +427,7 @@ export function HeroSection() {
                 <div
                   data-hero-canvas="scattered"
                   data-hero-layout={layoutMode}
-                  className={
-                    isWideScattered
-                      ? "relative h-[470px] w-full overflow-x-clip"
-                      : "grid grid-cols-1 gap-2.5 min-[360px]:grid-cols-2 sm:gap-3"
-                  }
+                  className={scatteredCanvasClasses}
                 >
                   {visibleResources.map((item, idx) => renderCard(item, idx, false))}
                 </div>

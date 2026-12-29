@@ -265,8 +265,7 @@
   box-shadow: var(--sd-shadow-brutal);
 }
 
-/* Fluid responsive scattered hero card slots (desktop >= 1200px uses organic positions;
- * intermediate 1024px–1199px uses a guaranteed non-overlapping staggered grid via media query) */
+/* Fluid responsive scattered hero card slots (wide desktop >= 1280px) */
 .sd-scattered-slot-0 {
   left: 1%;
   top: 4%;
@@ -328,6 +327,202 @@
   transform: rotate(1.4deg);
 }
 
+/* Deterministic mobile & tablet scattered hero slots (< 1024px, 6 cards).
+ * Narrow phones (320px–359px) use wide staggered alternating cards for crisp legibility;
+ * >= 360px uses an organically staggered two-column scatter with varied rotations. */
+.sd-mobile-scatter-canvas {
+  position: relative;
+  height: 446px;
+  width: 100%;
+}
+.sd-mobile-scattered-slot-0 {
+  left: 0.5%;
+  top: 4px;
+  width: 82%;
+  transform: rotate(-2.4deg);
+}
+.sd-mobile-scattered-slot-1 {
+  left: 16%;
+  top: 76px;
+  width: 82%;
+  transform: rotate(2.1deg);
+}
+.sd-mobile-scattered-slot-2 {
+  left: 2%;
+  top: 148px;
+  width: 81%;
+  transform: rotate(-1.8deg);
+}
+.sd-mobile-scattered-slot-3 {
+  left: 15.5%;
+  top: 222px;
+  width: 83%;
+  transform: rotate(2.4deg);
+}
+.sd-mobile-scattered-slot-4 {
+  left: 1%;
+  top: 296px;
+  width: 81%;
+  transform: rotate(-2.1deg);
+}
+.sd-mobile-scattered-slot-5 {
+  left: 17%;
+  top: 368px;
+  width: 81%;
+  transform: rotate(1.7deg);
+}
+
+@media (min-width: 360px) {
+  .sd-mobile-scatter-canvas {
+    height: 318px;
+  }
+  .sd-mobile-scattered-slot-0 {
+    left: 0.5%;
+    top: 8px;
+    width: 47.5%;
+    transform: rotate(-3.2deg);
+  }
+  .sd-mobile-scattered-slot-1 {
+    left: 51%;
+    top: 0px;
+    width: 47.5%;
+    transform: rotate(2.6deg);
+  }
+  .sd-mobile-scattered-slot-2 {
+    left: 2%;
+    top: 108px;
+    width: 46.5%;
+    transform: rotate(2.3deg);
+  }
+  .sd-mobile-scattered-slot-3 {
+    left: 51.5%;
+    top: 100px;
+    width: 47%;
+    transform: rotate(-2.8deg);
+  }
+  .sd-mobile-scattered-slot-4 {
+    left: 0%;
+    top: 212px;
+    width: 47.5%;
+    transform: rotate(-2.1deg);
+  }
+  .sd-mobile-scattered-slot-5 {
+    left: 50.5%;
+    top: 204px;
+    width: 47.5%;
+    transform: rotate(2.9deg);
+  }
+}
+
+@media (min-width: 480px) {
+  .sd-mobile-scatter-canvas {
+    height: 296px;
+  }
+  .sd-mobile-scattered-slot-0 {
+    left: 1%;
+    top: 8px;
+    width: 46%;
+    transform: rotate(-3.4deg);
+  }
+  .sd-mobile-scattered-slot-1 {
+    left: 51.5%;
+    top: 0px;
+    width: 46%;
+    transform: rotate(2.7deg);
+  }
+  .sd-mobile-scattered-slot-2 {
+    left: 3%;
+    top: 102px;
+    width: 45.5%;
+    transform: rotate(2.2deg);
+  }
+  .sd-mobile-scattered-slot-3 {
+    left: 52%;
+    top: 94px;
+    width: 46%;
+    transform: rotate(-2.6deg);
+  }
+  .sd-mobile-scattered-slot-4 {
+    left: 0.5%;
+    top: 196px;
+    width: 46%;
+    transform: rotate(-2.3deg);
+  }
+  .sd-mobile-scattered-slot-5 {
+    left: 50.5%;
+    top: 188px;
+    width: 46.5%;
+    transform: rotate(3deg);
+  }
+}
+
+/* Intermediate desktop (1024px–1279px) 10-card staggered 2-column scatter */
+.sd-compact-scatter-canvas {
+  position: relative;
+  height: 446px;
+  width: 100%;
+}
+.sd-compact-scattered-slot-0 {
+  left: 0.5%;
+  top: 6px;
+  width: 47%;
+  transform: rotate(-2.6deg);
+}
+.sd-compact-scattered-slot-1 {
+  left: 51.5%;
+  top: 0px;
+  width: 47%;
+  transform: rotate(2.1deg);
+}
+.sd-compact-scattered-slot-2 {
+  left: 2%;
+  top: 94px;
+  width: 46.5%;
+  transform: rotate(1.9deg);
+}
+.sd-compact-scattered-slot-3 {
+  left: 51%;
+  top: 88px;
+  width: 47.5%;
+  transform: rotate(-2.3deg);
+}
+.sd-compact-scattered-slot-4 {
+  left: 0.5%;
+  top: 182px;
+  width: 47%;
+  transform: rotate(-2deg);
+}
+.sd-compact-scattered-slot-5 {
+  left: 52%;
+  top: 176px;
+  width: 46.5%;
+  transform: rotate(2.4deg);
+}
+.sd-compact-scattered-slot-6 {
+  left: 1.5%;
+  top: 270px;
+  width: 46.5%;
+  transform: rotate(1.7deg);
+}
+.sd-compact-scattered-slot-7 {
+  left: 51%;
+  top: 264px;
+  width: 47.5%;
+  transform: rotate(-1.9deg);
+}
+.sd-compact-scattered-slot-8 {
+  left: 0.5%;
+  top: 358px;
+  width: 47%;
+  transform: rotate(-2.2deg);
+}
+.sd-compact-scattered-slot-9 {
+  left: 51.5%;
+  top: 352px;
+  width: 47%;
+  transform: rotate(2deg);
+}
+
 /* Animated category marquee */
 @keyframes sd-marquee-scroll {
   0% {
@@ -343,10 +538,6 @@
   width: max-content;
   animation: sd-marquee-scroll 34s linear infinite;
   will-change: transform;
-}
-
-.sd-marquee-track[data-paused="true"] {
-  animation-play-state: paused;
 }
 
 /* Accordion smooth disclosure */
@@ -371,25 +562,12 @@
   transition: visibility 0ms linear 0ms;
 }
 
-/* Hero card tactile hover */
+/* Illustrative hero sample card (non-interactive preview) */
 .sd-hero-card {
   background-color: var(--sd-white);
   border: 1.5px solid rgba(33, 25, 21, 0.14);
   border-radius: var(--sd-radius-card);
   box-shadow: var(--sd-shadow-card);
-  transition:
-    border-color 180ms ease,
-    box-shadow 180ms ease;
-}
-
-.sd-hero-card:hover {
-  border-color: rgba(33, 25, 21, 0.42);
-  box-shadow: 0 12px 28px -8px rgba(33, 25, 21, 0.22);
-}
-
-.sd-hero-card[data-selected="true"] {
-  border: 2px solid var(--sd-primary);
-  box-shadow: 0 0 0 3px rgba(36, 65, 213, 0.16);
 }
 
 /* Global reduced-motion safety inside homepage */
@@ -417,8 +595,7 @@
 
   .sd-btn-primary,
   .sd-btn-secondary,
-  .sd-btn-accent,
-  .sd-hero-card {
+  .sd-btn-accent {
     transition: none !important;
   }
 }

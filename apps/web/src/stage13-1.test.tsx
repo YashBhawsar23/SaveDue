@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.js";
 import {
@@ -6,7 +6,6 @@ import {
   addDaysToIso,
   createHeroSampleResources,
   formatDemoRevisitDate,
-  isDemoDateUpcoming,
 } from "./components/home/home-data.js";
 
 function mockGuestAuth() {
@@ -51,39 +50,51 @@ afterEach(() => {
   document.getElementById("root")?.removeAttribute("inert");
 });
 
-describe("Stage 13.1-R — Official interactive homepage", () => {
-  it("FIX-S13.1R-06: renders scattered cards non-interactively, organised cards as interactive buttons, and preserves identities across rapid toggle/reverse", () => {
+describe("Homepage visual refinement and content simplification", () => {
+  it("renders hero cards purely illustratively in both states, removes hero badge/status text, and preserves organise/reverse toggle", () => {
     const fetchSpy = mockGuestAuth();
     const expectedResources = createHeroSampleResources("2026-12-26");
     render(<App />);
 
-    const hero = screen.getByRole("region", {
-      name: /You saved it for a reason/i,
-    });
+    const hero = screen.getByRole("region", { name: /You saved it for a reason/i });
+
+    // Removed badge and decorative status labels must be absent.
+    expect(screen.queryByText(/Your internet, organised\./i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Your link library, with context/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Interactive example/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Scattered view/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Click any link for context/i)).not.toBeInTheDocument();
+
     const scatteredNodes = Array.from(hero.querySelectorAll("[data-card-id]"));
     expect(scatteredNodes.length).toBe(expectedResources.length);
-    // Scattered preview cards must NOT be dead focusable buttons.
     for (const node of scatteredNodes) {
       expect(node.tagName).toBe("DIV");
       expect(node.getAttribute("role")).toBeNull();
     }
     const scatteredIds = scatteredNodes.map((el) => el.getAttribute("data-card-id"));
 
-    const toggleBtn = within(hero).getByRole("button", { name: "Organise my links" });
-    fireEvent.click(toggleBtn);
+    // Toggle to organised state: cards remain non-interactive illustrative divs.
+    fireEvent.click(within(hero).getByRole("button", { name: "Organise my links" }));
     expect(
       screen.getByRole("heading", { level: 1, name: /There\. Everything has a home\./i }),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/Your link library, with context/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Click any card below/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Click any link for context/i)).not.toBeInTheDocument();
 
     const organisedNodes = Array.from(hero.querySelectorAll("[data-card-id]"));
     for (const node of organisedNodes) {
-      expect(node.tagName).toBe("BUTTON");
-      expect(node).toHaveAttribute("aria-pressed", "false");
+      expect(node.tagName).toBe("DIV");
+      expect(node.getAttribute("role")).toBeNull();
+      expect(node.getAttribute("aria-pressed")).toBeNull();
+      fireEvent.click(node);
     }
+    expect(screen.queryByText(/Sample fixture details/i)).not.toBeInTheDocument();
+
     const organisedIds = organisedNodes.map((el) => el.getAttribute("data-card-id"));
     expect(new Set(organisedIds)).toEqual(new Set(scatteredIds));
 
-    // Group counts match actual displayed cards
+    // Group counts match displayed cards.
     for (const cat of HOME_CATEGORIES) {
       const group = hero.querySelector(`[data-category-group="${cat.id}"]`)!;
       const count = group.querySelectorAll("[data-card-id]").length;
@@ -91,21 +102,8 @@ describe("Stage 13.1-R — Official interactive homepage", () => {
       expect(group.textContent).toContain(String(count));
     }
 
-    // Select a card in organised view to reveal context disclosure
-    const frontendBtn = within(hero).getByRole("button", { name: /Frontend developer opening/i });
-    fireEvent.click(frontendBtn);
-    expect(frontendBtn).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText(/Sample fixture details/i)).toBeInTheDocument();
-    expect(screen.getByText(/Why saved:/i)).toBeInTheDocument();
-
-    // Closing details clears selection
-    fireEvent.click(within(hero).getByRole("button", { name: "Close" }));
-    expect(screen.queryByText(/Sample fixture details/i)).not.toBeInTheDocument();
-    expect(frontendBtn).toHaveAttribute("aria-pressed", "false");
-
-    // Rapid repeated toggles remain consistent and reverse cleanly
-    const reverseBtn = within(hero).getByRole("button", { name: "Make a mess again" });
-    fireEvent.click(reverseBtn);
+    // Reverse cleanly and verify rapid toggles stay consistent.
+    fireEvent.click(within(hero).getByRole("button", { name: "Make a mess again" }));
     fireEvent.click(within(hero).getByRole("button", { name: "Organise my links" }));
     fireEvent.click(within(hero).getByRole("button", { name: "Make a mess again" }));
     expect(
@@ -116,114 +114,118 @@ describe("Stage 13.1-R — Official interactive homepage", () => {
     );
     expect(backIds).toEqual(scatteredIds);
 
-    // Zero resource/AI/worker/reminder API requests triggered (only normal auth bootstrap)
+    // Zero resource/AI/worker/reminder API calls triggered.
     const nonAuthCalls = fetchSpy.mock.calls.filter(([u]) => !String(u).endsWith("/api/me"));
     expect(nonAuthCalls).toEqual([]);
   });
 
-  it("supports marquee pause/play toggle with duplicated items hidden from assistive tech", () => {
+  it("renders continuous marquee without Play/Pause controls and hides duplicated items from assistive tech", () => {
     mockGuestAuth();
     render(<App />);
 
     const marquee = screen.getByRole("region", { name: "Example resource categories" });
     expect(marquee.querySelectorAll('ul[aria-hidden="true"]').length).toBe(1);
-
-    const pauseBtn = within(marquee).getByRole("button", {
-      name: "Pause scrolling categories",
-    });
-    expect(pauseBtn).toHaveAttribute("aria-pressed", "false");
-    fireEvent.click(pauseBtn);
     expect(
-      within(marquee).getByRole("button", { name: "Resume scrolling categories" }),
-    ).toHaveAttribute("aria-pressed", "true");
+      within(marquee).queryByRole("button", { name: /Pause scrolling|Resume scrolling/i }),
+    ).not.toBeInTheDocument();
+    expect(marquee.querySelectorAll("button")).toHaveLength(0);
   });
 
-  it("FIX-S13.1R-03: keeps playground selection consistent with filters, empty states, active-filter add, notes/dates persistence, and reset", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-12-26T10:00:00"));
-    const fetchSpy = mockGuestAuth();
+  it("removes playground and comparison sections, obsolete anchors, padded step numbers, and old copy", () => {
+    mockGuestAuth();
     render(<App />);
 
-    const playground = screen.getByRole("region", { name: /Meet your smarter library/i });
-
-    // Edit note & revisit date on initial item (Frontend developer opening)
-    const noteBox = within(playground).getByLabelText(/Personal note/i);
-    fireEvent.change(noteBox, { target: { value: "Keep portfolio link ready" } });
-    expect(noteBox).toHaveValue("Keep portfolio link ready");
-
-    // Switching category filter must update the detail panel to a matching resource
-    fireEvent.click(within(playground).getByRole("button", { name: /^Useful tools\d+$/i }));
+    // Removed sections and descriptions.
+    expect(screen.queryByText(/Meet your smarter library/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Good links deserve a second look/i)).not.toBeInTheDocument();
     expect(
-      within(playground).getByRole("heading", { level: 3, name: "Colour contrast checker" }),
-    ).toBeInTheDocument();
-
-    // Switching back restores previously edited note on Frontend developer opening
-    fireEvent.click(within(playground).getByRole("button", { name: /^Opportunities\d+$/i }));
+      screen.queryByText(/From a scattered link to an actionable resource/i),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/The story behind SaveDue/i)).not.toBeInTheDocument();
     expect(
-      within(playground).getByRole("heading", { level: 3, name: "Frontend developer opening" }),
-    ).toBeInTheDocument();
-    expect(within(playground).getByLabelText(/Personal note/i)).toHaveValue(
-      "Keep portfolio link ready",
+      screen.queryByText(/SaveDue is built as a private resource library/i),
+    ).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/row-level security/i);
+    expect(document.body.textContent).not.toMatch(/Account-specific isolation/i);
+
+    // No obsolete #playground or #compare anchors anywhere.
+    expect(document.querySelector('a[href="#playground"]')).toBeNull();
+    expect(document.querySelector('a[href="#compare"]')).toBeNull();
+    expect(document.getElementById("playground")).toBeNull();
+    expect(document.getElementById("compare")).toBeNull();
+
+    // Workflow uses unpadded 1, 2, 3, 4 numbering.
+    const workflow = document.getElementById("how-it-works")!;
+    const stepNumbers = Array.from(workflow.querySelectorAll("article span.sd-font-mono")).map(
+      (el) => el.textContent?.trim(),
     );
+    expect(stepNumbers).toEqual(["1", "2", "3", "4"]);
 
-    // Search for a different resource updates detail panel consistently
-    const searchInput = within(playground).getByLabelText("Search sample library");
-    fireEvent.click(within(playground).getByRole("button", { name: /^All\s*\d+/i }));
-    fireEvent.change(searchInput, { target: { value: "Python" } });
+    // Privacy cards use exact simplified copy.
+    expect(screen.getByRole("heading", { level: 3, name: "Your library is yours" })).toBeVisible();
     expect(
-      within(playground).getByRole("heading", { level: 3, name: "Learn Python from scratch" }),
-    ).toBeInTheDocument();
+      screen.getByText(
+        "Your saved links, notes and reminders belong to your account. Other users cannot view or change them.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("heading", { level: 3, name: "Private notes stay private" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        "Add personal notes to remember why you saved something. Your notes are never sent to AI for link analysis.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("heading", { level: 3, name: "AI is always your choice" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        "Turn on AI suggestions whenever you want. They never overwrite your own edits, and you can always save links without AI.",
+      ),
+    ).toBeVisible();
 
-    // Zero matching results shows BOTH list empty state and detail-panel empty state
-    fireEvent.change(searchInput, { target: { value: "zzzz-no-match" } });
-    expect(within(playground).getByText("No sample links match your search")).toBeInTheDocument();
-    expect(within(playground).getByText("No matching sample link selected")).toBeInTheDocument();
-    fireEvent.change(searchInput, { target: { value: "" } });
-
-    // Setting a PAST date excludes that item from Upcoming count and filter
-    fireEvent.click(
-      within(playground).getByRole("button", { name: /Frontend developer opening/i }),
+    // Single final CTA placed immediately before footer with exact copy.
+    const ctaHeadings = screen.getAllByRole("heading", {
+      name: "Still sending links to yourself?",
+    });
+    expect(ctaHeadings).toHaveLength(1);
+    expect(screen.getByText("Give your saved links a proper home.")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Start saving smarter" })).toHaveAttribute(
+      "href",
+      "/register",
     );
-    const dateInput = within(playground).getByLabelText(/Sample revisit date/i);
-    const initialUpcoming = within(playground)
-      .getByRole("button", { name: /^Upcoming\d+/i })
-      .textContent?.trim();
-    expect(initialUpcoming).toBe("Upcoming4");
-    fireEvent.change(dateInput, { target: { value: "2026-12-20" } });
-    expect(
-      within(playground)
-        .getByRole("button", { name: /^Upcoming\d+/i })
-        .textContent?.trim(),
-    ).toBe("Upcoming3");
-
-    // Adding a sample URL under active Upcoming filter switches cleanly to All so it is visible
-    fireEvent.click(within(playground).getByRole("button", { name: /^Upcoming\d+/i }));
-    const urlInput = within(playground).getByLabelText("Sample link URL");
-    fireEvent.change(urlInput, { target: { value: "javascript:alert(1)" } });
-    fireEvent.click(within(playground).getByRole("button", { name: "Add sample" }));
-    expect(within(playground).getByRole("alert")).toBeInTheDocument();
-
-    fireEvent.change(urlInput, { target: { value: "https://example.org/new-sample" } });
-    fireEvent.click(within(playground).getByRole("button", { name: "Add sample" }));
-    expect(within(playground).getByText(/switched filter to All/i)).toBeInTheDocument();
-    expect(
-      within(playground).getByRole("heading", { level: 3, name: "Saved link from example.org" }),
-    ).toBeInTheDocument();
-
-    // Reset restores initial 6 items & Upcoming4
-    fireEvent.click(within(playground).getByRole("button", { name: "Reset demo" }));
-    expect(within(playground).queryByText(/Saved link from example\.org/i)).not.toBeInTheDocument();
-    expect(
-      within(playground)
-        .getByRole("button", { name: /^Upcoming\d+/i })
-        .textContent?.trim(),
-    ).toBe("Upcoming4");
-
-    const nonAuthCalls = fetchSpy.mock.calls.filter(([u]) => !String(u).endsWith("/api/me"));
-    expect(nonAuthCalls).toEqual([]);
+    const main = document.getElementById("main-content")!;
+    const lastSection = main.lastElementChild!;
+    expect(lastSection.contains(ctaHeadings[0]!)).toBe(true);
   });
 
-  it("FIX-S13.1R-04 & FIX-S13.1R-05: preserves router history index on section links and hides collapsed FAQ panels from a11y tree", async () => {
+  it("renders creator social links with exact approved URLs and no visible phone number", () => {
+    mockGuestAuth();
+    render(<App />);
+
+    const instagram = screen.getByRole("link", { name: /Instagram/i });
+    expect(instagram).toHaveAttribute("href", "https://www.instagram.com/_yashbhawsar/");
+    expect(instagram).toHaveAttribute("target", "_blank");
+    expect(instagram).toHaveAttribute("rel", "noopener noreferrer");
+
+    const linkedin = screen.getByRole("link", { name: /LinkedIn/i });
+    expect(linkedin).toHaveAttribute("href", "https://www.linkedin.com/in/yash-bhawsar97/");
+    expect(linkedin).toHaveAttribute("target", "_blank");
+    expect(linkedin).toHaveAttribute("rel", "noopener noreferrer");
+
+    const whatsapp = screen.getByRole("link", { name: /WhatsApp/i });
+    expect(whatsapp).toHaveAttribute(
+      "href",
+      "https://wa.me/918319557392?text=Hi%20Yash%2C%20I%20came%20across%20SaveDue%20and%20would%20like%20to%20connect%20with%20you.",
+    );
+    expect(whatsapp).toHaveAttribute("target", "_blank");
+    expect(whatsapp).toHaveAttribute("rel", "noopener noreferrer");
+    expect(document.body.textContent).not.toContain("8319557392");
+    expect(document.body.textContent).not.toContain("918319557392");
+  });
+
+  it("starts with all FAQ items collapsed, updates privacy answer, preserves history index on section links, and keeps authenticated CTA", async () => {
     mockAuthenticated();
     const pushSpy = vi.spyOn(window.history, "pushState");
     render(<App />);
@@ -240,73 +242,98 @@ describe("Stage 13.1-R — Official interactive homepage", () => {
     fireEvent.click(faqNavLink);
     expect(window.location.hash).toBe("#faq");
     expect((window.history.state as { __srIdx?: number } | null)?.__srIdx).toBe(beforeIdx);
-    // Homepage fragment click must NOT push duplicate history entries.
     expect(pushSpy).not.toHaveBeenCalled();
 
     const faq = screen.getByRole("region", { name: /Fair questions/i });
-    const qBtn = within(faq).getByRole("button", { name: "Can I import my existing bookmarks?" });
-    const panelId = qBtn.getAttribute("aria-controls")!;
-    const panel = document.getElementById(panelId)!;
+    const triggers = within(faq).getAllByRole("button");
+    expect(triggers.length).toBeGreaterThanOrEqual(5);
+    for (const btn of triggers) {
+      expect(btn).toHaveAttribute("aria-expanded", "false");
+      const panel = document.getElementById(btn.getAttribute("aria-controls")!)!;
+      expect(panel).toHaveAttribute("aria-hidden", "true");
+      expect(panel).toHaveAttribute("inert");
+    }
 
-    expect(qBtn).toHaveAttribute("aria-expanded", "false");
-    expect(panel).toHaveAttribute("aria-hidden", "true");
-    expect(panel).toHaveAttribute("inert");
-
-    fireEvent.click(qBtn);
-    expect(qBtn).toHaveAttribute("aria-expanded", "true");
-    expect(panel).toHaveAttribute("aria-hidden", "false");
-    expect(panel).not.toHaveAttribute("inert");
-    expect(within(faq).getByText(/deferred to a future release/i)).toBeVisible();
+    // Expand and collapse the privacy FAQ with exact non-technical answer.
+    const privacyBtn = within(faq).getByRole("button", { name: "Who can see my saved links?" });
+    fireEvent.click(privacyBtn);
+    expect(privacyBtn).toHaveAttribute("aria-expanded", "true");
+    expect(
+      within(faq).getByText(
+        "Your saved links and personal notes are private to your account. Other SaveDue users cannot view or change them.",
+      ),
+    ).toBeVisible();
+    fireEvent.click(privacyBtn);
+    expect(privacyBtn).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("FIX-S13.1R-07: computes dynamic relative demo dates and excludes past dates from upcoming", () => {
+  it("computes dynamic relative dates cleanly for organised hero cards", () => {
     const today = "2026-12-26";
     expect(addDaysToIso(today, -1)).toBe("2026-12-25");
     expect(addDaysToIso(today, 1)).toBe("2026-12-27");
-    expect(isDemoDateUpcoming("2026-12-25", today)).toBe(false);
-    expect(isDemoDateUpcoming("2026-12-26", today)).toBe(true);
-    expect(isDemoDateUpcoming("2026-12-28", today)).toBe(true);
-    expect(isDemoDateUpcoming(null, today)).toBe(false);
     expect(formatDemoRevisitDate("2026-12-25", today)).toBe("Yesterday (past)");
     expect(formatDemoRevisitDate("2026-12-26", today)).toBe("Today");
     expect(formatDemoRevisitDate("2026-12-27", today)).toBe("Tomorrow");
     expect(formatDemoRevisitDate("2026-12-29", today)).toBe("In 3 days");
   });
 
-  it("FIX-S13.1R2-01 & FIX-S13.1R2-03: skip link preserves history index and reduced-motion hides marquee button", () => {
+  it("preserves skip-link history integrity and adapts marquee duplicate list on runtime reduced-motion changes", () => {
     const origMatchMedia = window.matchMedia;
-    let listener: ((event: MediaQueryListEvent) => void) | null = null;
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: query.includes("prefers-reduced-motion: reduce"),
-      media: query,
-      onchange: null,
-      addEventListener: (_type: string, cb: (event: MediaQueryListEvent) => void) => {
-        if (query.includes("prefers-reduced-motion: reduce")) listener = cb;
-      },
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    }));
+    let reducedMotionMatches = true;
+    const listeners = new Set<(event: MediaQueryListEvent) => void>();
+    window.matchMedia = vi.fn().mockImplementation((query: string) => {
+      const isReducedMotion = query.includes("prefers-reduced-motion: reduce");
+      return {
+        get matches() {
+          return isReducedMotion ? reducedMotionMatches : false;
+        },
+        media: query,
+        onchange: null,
+        addEventListener: (type: string, cb: (event: MediaQueryListEvent) => void) => {
+          if (isReducedMotion && type === "change") listeners.add(cb);
+        },
+        removeEventListener: (type: string, cb: (event: MediaQueryListEvent) => void) => {
+          if (isReducedMotion && type === "change") listeners.delete(cb);
+        },
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      };
+    });
 
     try {
       mockGuestAuth();
       const pushSpy = vi.spyOn(window.history, "pushState");
       render(<App />);
 
-      // Reduced-motion mode hides the unnecessary Pause/Play button and duplicate list
       const marquee = screen.getByRole("region", { name: "Example resource categories" });
+      expect(marquee.querySelectorAll('ul[aria-hidden="true"]').length).toBe(0);
       expect(
         within(marquee).queryByRole("button", { name: /Pause scrolling|Resume scrolling/i }),
       ).not.toBeInTheDocument();
+
+      // Runtime preference change back to motion-enabled restores the duplicate loop list without playback controls.
+      expect(listeners.size).toBeGreaterThan(0);
+      act(() => {
+        reducedMotionMatches = false;
+        for (const cb of listeners) {
+          cb({ matches: false } as MediaQueryListEvent);
+        }
+      });
+      expect(marquee.querySelectorAll('ul[aria-hidden="true"]').length).toBe(1);
+      expect(
+        within(marquee).queryByRole("button", { name: /Pause scrolling|Resume scrolling/i }),
+      ).not.toBeInTheDocument();
+
+      // Runtime preference change back to reduced motion hides the duplicate list again.
+      act(() => {
+        reducedMotionMatches = true;
+        for (const cb of listeners) {
+          cb({ matches: true } as MediaQueryListEvent);
+        }
+      });
       expect(marquee.querySelectorAll('ul[aria-hidden="true"]').length).toBe(0);
 
-      // Runtime preference change back to motion-enabled restores the button
-      if (listener) {
-        (listener as (e: MediaQueryListEvent) => void)({ matches: false } as MediaQueryListEvent);
-      }
-
-      // Skip-link preserves existing history index via replaceState
       const beforeIdx = (window.history.state as { __srIdx?: number } | null)?.__srIdx;
       const skipLink = screen.getByRole("link", { name: "Skip to main content" });
       fireEvent.click(skipLink);

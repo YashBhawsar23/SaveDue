@@ -55,12 +55,7 @@ export interface HomeSampleResource {
   id: string;
   title: string;
   domain: string;
-  url: string;
   category: HomeCategoryId;
-  tags: readonly string[];
-  /** Concise deterministic sample summary (NOT live AI output). */
-  sampleSummary: string;
-  note: string;
   /** Local ISO date string (YYYY-MM-DD), dynamically derived from the reference date. */
   revisitDate: string | null;
   /** Displayed on the compact mobile hero subset so identities remain stable across states. */
@@ -91,25 +86,12 @@ export function addDaysToIso(baseIso: string, offsetDays: number): string {
   return `${y}-${m}-${d}`;
 }
 
-/** Returns true strictly when the ISO date is today or in the future relative to referenceIso. */
-export function isDemoDateUpcoming(
-  isoDate: string | null,
-  referenceIso: string = getLocalTodayIso(),
-): boolean {
-  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return false;
-  return isoDate >= referenceIso;
-}
-
 const HERO_SAMPLE_TEMPLATES: readonly HomeSampleTemplate[] = [
   {
     id: "res-frontend-role",
     title: "Frontend developer opening",
     domain: "careers.example",
-    url: "https://careers.example/frontend-developer",
     category: "opportunities",
-    tags: ["jobs", "remote", "react"],
-    sampleSummary: "Remote frontend engineering role focused on accessible design systems.",
-    note: "Tailor portfolio case study before Friday's application window.",
     revisitOffsetDays: 2,
     showOnMobileHero: true,
   },
@@ -117,12 +99,7 @@ const HERO_SAMPLE_TEMPLATES: readonly HomeSampleTemplate[] = [
     id: "res-deep-work",
     title: "A guide to deep work",
     domain: "blog.example",
-    url: "https://blog.example/guide-to-deep-work",
     category: "reading",
-    tags: ["focus", "habits"],
-    sampleSummary:
-      "Practical strategies for protecting uninterrupted thinking blocks each morning.",
-    note: "Read over coffee this weekend and pick one habit to try.",
     revisitOffsetDays: 1,
     showOnMobileHero: true,
   },
@@ -130,11 +107,7 @@ const HERO_SAMPLE_TEMPLATES: readonly HomeSampleTemplate[] = [
     id: "res-contrast-checker",
     title: "Colour contrast checker",
     domain: "tools.example",
-    url: "https://tools.example/colour-contrast",
     category: "tools",
-    tags: ["accessibility", "design"],
-    sampleSummary: "Quick WCAG contrast evaluator for foreground and background colour pairs.",
-    note: "Keep handy when tuning button and badge states.",
     revisitOffsetDays: null,
     showOnMobileHero: true,
   },
@@ -142,11 +115,7 @@ const HERO_SAMPLE_TEMPLATES: readonly HomeSampleTemplate[] = [
     id: "res-python-course",
     title: "Learn Python from scratch",
     domain: "learning.example",
-    url: "https://learning.example/python-scratch",
     category: "reading",
-    tags: ["python", "course"],
-    sampleSummary: "Beginner-friendly Python fundamentals with short hands-on exercises.",
-    note: "Start module two after finishing current side project.",
     revisitOffsetDays: 4,
     showOnMobileHero: true,
   },
@@ -154,11 +123,7 @@ const HERO_SAMPLE_TEMPLATES: readonly HomeSampleTemplate[] = [
     id: "res-weekend-travel",
     title: "Weekend travel guide",
     domain: "trips.example",
-    url: "https://trips.example/weekend-guide",
     category: "personal",
-    tags: ["travel", "planning"],
-    sampleSummary: "Two-day itinerary covering walking routes, cafés, and quiet viewpoints.",
-    note: "Share with friends before booking train tickets.",
     revisitOffsetDays: 8,
     showOnMobileHero: true,
   },
@@ -166,11 +131,7 @@ const HERO_SAMPLE_TEMPLATES: readonly HomeSampleTemplate[] = [
     id: "res-meal-recipes",
     title: "Healthy meal recipes",
     domain: "kitchen.example",
-    url: "https://kitchen.example/healthy-meals",
     category: "personal",
-    tags: ["recipes", "weeknight"],
-    sampleSummary: "Fast 25-minute dinners using pantry staples and fresh vegetables.",
-    note: "Try the roasted chickpea bowl on Sunday evening.",
     revisitOffsetDays: null,
     showOnMobileHero: true,
   },
@@ -178,11 +139,7 @@ const HERO_SAMPLE_TEMPLATES: readonly HomeSampleTemplate[] = [
     id: "res-design-resources",
     title: "Useful design resources",
     domain: "design.example",
-    url: "https://design.example/resources",
     category: "tools",
-    tags: ["ui", "typography"],
-    sampleSummary: "Curated collection of open-source icon sets, grids, and font pairings.",
-    note: "Check spacing scales for next landing page refresh.",
     revisitOffsetDays: 7,
     showOnMobileHero: false,
   },
@@ -190,11 +147,7 @@ const HERO_SAMPLE_TEMPLATES: readonly HomeSampleTemplate[] = [
     id: "res-remote-role",
     title: "Product design internship",
     domain: "internships.example",
-    url: "https://internships.example/product-design",
     category: "opportunities",
-    tags: ["internship", "design"],
-    sampleSummary: "Summer internship pairing design systems craft with user research.",
-    note: "Bookmark for mentoring call next week.",
     revisitOffsetDays: 3,
     showOnMobileHero: false,
   },
@@ -202,11 +155,7 @@ const HERO_SAMPLE_TEMPLATES: readonly HomeSampleTemplate[] = [
     id: "res-history-maps",
     title: "The history of maps",
     domain: "essays.example",
-    url: "https://essays.example/history-of-maps",
     category: "reading",
-    tags: ["history", "essay"],
-    sampleSummary: "Long-form visual essay tracing cartography from woodblocks to satellites.",
-    note: "Great Sunday afternoon longread.",
     revisitOffsetDays: null,
     showOnMobileHero: false,
   },
@@ -214,11 +163,7 @@ const HERO_SAMPLE_TEMPLATES: readonly HomeSampleTemplate[] = [
     id: "res-grant-call",
     title: "Open-source grant call",
     domain: "grants.example",
-    url: "https://grants.example/open-source",
     category: "opportunities",
-    tags: ["funding", "oss"],
-    sampleSummary: "Small maintainer fellowship supporting accessible web tooling.",
-    note: "Check eligibility guidelines before next month.",
     revisitOffsetDays: 10,
     showOnMobileHero: false,
   },
@@ -230,7 +175,6 @@ export function createHeroSampleResources(
 ): HomeSampleResource[] {
   return HERO_SAMPLE_TEMPLATES.map(({ revisitOffsetDays, ...rest }) => ({
     ...rest,
-    tags: [...rest.tags],
     revisitDate: revisitOffsetDays === null ? null : addDaysToIso(referenceIso, revisitOffsetDays),
   }));
 }
@@ -246,66 +190,6 @@ export const MARQUEE_CATEGORIES: readonly string[] = [
   "IDEAS",
   "TRAVEL",
   "DOCUMENTS",
-] as const;
-
-export interface ComparisonRow {
-  feature: string;
-  savedue: string;
-  bookmarks: string;
-  tabs: string;
-  selfChat: string;
-}
-
-export const COMPARISON_ROWS: readonly ComparisonRow[] = [
-  {
-    feature: "Save links quickly",
-    savedue: "One URL saves immediately",
-    bookmarks: "Yes",
-    tabs: "Yes",
-    selfChat: "Yes",
-  },
-  {
-    feature: "Organise by topic & tags",
-    savedue: "Categories, tags & favourites",
-    bookmarks: "Folders (varies by browser)",
-    tabs: "Manual tab groups",
-    selfChat: "Often limited",
-  },
-  {
-    feature: "Personal notes on why",
-    savedue: "Private note on every link",
-    bookmarks: "Rarely built in",
-    tabs: "—",
-    selfChat: "Scroll through messages",
-  },
-  {
-    feature: "Search & filter",
-    savedue: "Full-text + filters + sorting",
-    bookmarks: "Basic title/URL search",
-    tabs: "Open tab titles only",
-    selfChat: "Chat history search",
-  },
-  {
-    feature: "Optional AI descriptions",
-    savedue: "Opt-in & quota dependent",
-    bookmarks: "—",
-    tabs: "—",
-    selfChat: "—",
-  },
-  {
-    feature: "Revisit dates & reminders",
-    savedue: "One-time UTC/local reminders",
-    bookmarks: "—",
-    tabs: "—",
-    selfChat: "Manual pins only",
-  },
-  {
-    feature: "Review & archive workflow",
-    savedue: "Unreviewed, reviewed & archived",
-    bookmarks: "Manual cleanup",
-    tabs: "Tabs pile up",
-    selfChat: "Lost in thread",
-  },
 ] as const;
 
 export interface FaqItem {
@@ -349,7 +233,7 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
     id: "privacy",
     question: "Who can see my saved links?",
     answer:
-      "Your library is account-specific and isolated using authenticated session checks, explicit ownership predicates, and PostgreSQL row-level security. Other users cannot read or modify your links, categories, tags, notes, reminders, or notifications.",
+      "Your saved links and personal notes are private to your account. Other SaveDue users cannot view or change them.",
   },
   {
     id: "extraction-failure",
