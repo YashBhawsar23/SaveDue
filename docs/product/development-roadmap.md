@@ -29,8 +29,8 @@
 | 17.1  | Owner Administration and Privacy-Preserving Accounts      | **Approved (`d0beea0`, PR #17, feature `f1b9fe2`)**                                      |
 | 18    | Performance, Accessibility and Quality Audit              | **Approved (`3ea9a07`, PR #18, feature `8d25a54`)**                                      |
 | 19    | Production Infrastructure, CI/CD and Observability        | Gate A/B prepared locally (pending independent review; Gate C cloud setup pending owner) |
-| 19.1  | Progressive Web App Implementation and Verification       | Implemented locally pending independent review & physical-device verification            |
-| 20    | Final Acceptance, Deployment and Launch                   | Not started (depends on Stage 19 & Stage 19.1 approval)                                  |
+| 19.1  | Progressive Web App Implementation and Verification       | **Implemented & Hardened (`f2c3682`, `f50b47b`, `ce442e3`)**; physical devices pending   |
+| 20    | Final Acceptance, Deployment and Launch                   | Completed locally pending independent review & owner sign-off (Private Beta Only)        |
 
 ---
 
@@ -273,4 +273,4 @@
 - **Quality gates:** Independent sign-off on all prior gates, security contact active, monitoring live.
 - **Acceptance criteria:** Approved production release.
 - **Exclusions:** Unapproved post-launch feature expansion.
-- **Completion status:** Not started.
+- **Completion status:** Completed locally on `feature-testing` pending independent review and explicit owner sign-off (`docs/stages/stage-20/`). Technical readiness: **READY WITH DOCUMENTED LIMITATIONS**. Public launch readiness: **PRIVATE BETA ONLY** (keep `BETA_ALLOWLIST_ENABLED=true`; public `/privacy`, `/terms`, `/contact` deferred by owner decision; `S20-BLK-01` proxy rate limiting open).

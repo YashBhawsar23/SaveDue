@@ -1,15 +1,15 @@
 # Security Policy
 
-> **Project status:** Stage 17.1 — Owner Administration and Privacy-Preserving Account Management (`SaveDue`, internal package identifier `saved-resources`). Stage 17 is approved and merged (`66703bf`, PR #16). Stage 17.1 adds a disabled-by-default, strictly read-only owner overview (`/app/owner`) backed by a dedicated column-limited PostgreSQL role (`saved_resources_owner` / `saved_resources_test_owner`, migration `0017`) that can read only `id`, `email`, `email_verified`, and `created_at` from `app.users`. User content (saved URLs, notes, categories, tags, reminders, notifications, AI output), credentials, and session tokens remain inaccessible to the owner interface and database role. This repository is **not** yet deployed for general public use; Stage 14 (import/export), Stage 15 (browser extension), and semantic search remain deferred.
+> **Project status:** Stage 20 — Final Acceptance, Deployment and Launch Readiness (`SaveDue`, internal package identifier `saved-resources`). SaveDue is currently deployed as a **restricted private beta** (`BETA_ALLOWLIST_ENABLED=true`) on single-origin HTTPS (Render Free + Neon PostgreSQL 18 with `FORCE ROW LEVEL SECURITY` and 4 least-privilege roles). Unrestricted public registration remains closed pending resolution of shared proxy-IP rate limiting (`S20-BLK-01`). Stages 14 (import/export), 15 (browser extension), semantic search, Web Share Target, and public legal/contact pages remain deferred.
 
 ## Reporting a Vulnerability
 
-A dedicated public security contact email address and coordinated disclosure SLA have **not yet been established** and **must be configured before any public deployment or external beta**.
+A dedicated public security contact email address and coordinated disclosure SLA have **not yet been established** and **must be configured before any unrestricted public launch**.
 
 Until a dedicated security contact is configured:
 
 - Do **not** disclose suspected security vulnerabilities in public issues, pull requests, or discussions.
-- Report findings privately to the repository maintainers through your organisation's approved private communication channel (or GitHub Private Vulnerability Reporting once enabled on the remote repository).
+- Report findings privately to the repository maintainers through your approved private communication channel (or GitHub Private Vulnerability Reporting once enabled on the remote repository).
 
 When submitting a report, please include:
 
@@ -20,12 +20,12 @@ When submitting a report, please include:
 
 ## Supported Versions
 
-Only the active development branch is currently maintained during pre-launch stage-gated development. No version is currently supported for production use.
+Only the active release branch is maintained during restricted private beta. No unrestricted public production SLA is offered.
 
-## Security Expectations for Contributors
+## Security Controls & Documented Tradeoffs
 
-- Never commit real secrets, tokens, API keys, credentials, or `.env` files.
+- Never commit real secrets, tokens, API keys, credentials, database dumps, or `.env` files.
 - Never place backend secrets in frontend `VITE_*` variables.
-- Treat all future external webpage content, redirects, and AI outputs as untrusted input.
-- Do not log raw secrets, session tokens, private notes, or unredacted personal data.
-- See [`docs/security/threat-model.md`](docs/security/threat-model.md) and [`docs/security/privacy-and-data-handling.md`](docs/security/privacy-and-data-handling.md) for current security and privacy requirements.
+- Passwords enforce a `10`-character minimum / `128`-character maximum with curated weak-password screening and OWASP `scrypt` (`N=32768, r=8, p=3`); MFA/2FA is intentionally excluded for private beta.
+- Service worker caching strictly allowlists public build-hashed static assets (`savedue-static-<hash>`) and never stores HTML navigations, API responses, credentials, tokens, URLs, or private notes.
+- See [`docs/security/threat-model.md`](docs/security/threat-model.md), [`docs/security/privacy-and-data-handling.md`](docs/security/privacy-and-data-handling.md), and [`docs/stages/stage-20/04-final-security-and-privacy-assessment.md`](docs/stages/stage-20/04-final-security-and-privacy-assessment.md).
