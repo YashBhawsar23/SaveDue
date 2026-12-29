@@ -2,6 +2,7 @@ import { APP_DISPLAY_NAME } from "@saved-resources/shared/constants";
 import type { MouseEvent } from "react";
 import { useAuth } from "../../auth-hooks.js";
 import { Link } from "../../router.js";
+import { PwaInstallFooterButton } from "../pwa/PwaInstallCard.js";
 import { HomeBrandMark } from "./HomeIcons.js";
 import { scrollToHomeSection } from "./home-utils.js";
 
@@ -69,6 +70,7 @@ export function HomeFooter() {
           <Link to="/contact" className="font-semibold text-[#211915] hover:underline">
             Contact
           </Link>
+          <PwaInstallFooterButton />
         </nav>
 
         <p className="text-xs font-medium text-[#524640]">© 2026 {APP_DISPLAY_NAME}.</p>

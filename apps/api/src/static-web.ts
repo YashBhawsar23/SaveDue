@@ -174,11 +174,22 @@ export function registerStaticWeb(app: FastifyInstance, options: RegisterStaticW
           return sendJsonNotFound(request, reply);
         }
         const isImmutableAsset = pathname.startsWith("/assets/");
+        const isServiceWorker = pathname === "/sw.js";
+        const isRevalidatedPwaFile =
+          isServiceWorker ||
+          pathname === "/manifest.webmanifest" ||
+          pathname === "/offline.html" ||
+          pathname === "/offline.css";
         reply.header("content-type", contentType);
         reply.header(
           "cache-control",
-          isImmutableAsset ? "public, max-age=31536000, immutable" : "no-cache",
+          isImmutableAsset && !isRevalidatedPwaFile
+            ? "public, max-age=31536000, immutable"
+            : "no-cache",
         );
+        if (isServiceWorker) {
+          reply.header("service-worker-allowed", "/");
+        }
         if (request.method === "HEAD") {
           const stat = fs.statSync(filePath);
           reply.header("content-length", String(stat.size));

@@ -29,7 +29,8 @@
 | 17.1  | Owner Administration and Privacy-Preserving Accounts      | **Approved (`d0beea0`, PR #17, feature `f1b9fe2`)**                                      |
 | 18    | Performance, Accessibility and Quality Audit              | **Approved (`3ea9a07`, PR #18, feature `8d25a54`)**                                      |
 | 19    | Production Infrastructure, CI/CD and Observability        | Gate A/B prepared locally (pending independent review; Gate C cloud setup pending owner) |
-| 20    | Final Acceptance, Deployment and Launch                   | Not started                                                                              |
+| 19.1  | Progressive Web App Implementation and Verification       | Implemented locally pending independent review & physical-device verification            |
+| 20    | Final Acceptance, Deployment and Launch                   | Not started (depends on Stage 19 & Stage 19.1 approval)                                  |
 
 ---
 
@@ -255,11 +256,19 @@
 - **Exclusions:** Public launch announcement.
 - **Completion status:** Gate A/B prepared locally pending independent review (`docs/stages/stage-19/`; Gate C live cloud provisioning awaits owner external accounts).
 
+### Stage 19.1 — Progressive Web App Implementation and Verification
+
+- **Objective:** Add lightweight, secure, zero-cost Progressive Web App support — web app manifest, canonical branded PNG icons, capability-gated install prompts, manual iOS Safari guidance, static-only build-integrated service worker, CSP-safe branded offline fallback, app shortcuts, and draft-safe waiting update notifications.
+- **Scope:** `apps/web/public/manifest.webmanifest`, `apps/web/public/icons/`, `offline.html`/`offline.css`, `apps/web/pwa/`, Vite build plugin, `apps/web/src/lib/pwa.ts`, `PwaInstallCard`, `PwaUpdateBanner`, Fastify CSP/headers, ADR-0026, unit/API/real-browser PWA verification.
+- **Dependencies:** Stage 19 approval (baseline deployed single-origin HTTPS architecture).
+- **Explicit exclusions / deferrals:** Web Share Target (deferred after security/feasibility gate), browser push notifications, offline resource storage/creation, Background Sync, database migrations, and new dependencies.
+- **Completion status:** Implemented locally pending independent review and physical-device verification (`docs/stages/stage-19-1-pwa/`).
+
 ### Stage 20 — Final Acceptance, Deployment and Launch
 
 - **Objective:** Complete final acceptance checklist, configure public security contact, run smoke verification on production, and authorise launch.
 - **Scope:** Production deployment, smoke tests, post-launch monitoring, handover docs.
-- **Dependencies:** Stage 19 approval and explicit launch sign-off.
+- **Dependencies:** Stage 19 approval, Stage 19.1 PWA launch-scope approval, and explicit launch sign-off.
 - **Deliverables:** Final launch readiness report, live production deployment, operational handover.
 - **Quality gates:** Independent sign-off on all prior gates, security contact active, monitoring live.
 - **Acceptance criteria:** Approved production release.

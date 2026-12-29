@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
 import { loadWebConfig } from "./config.js";
+import { registerServiceWorker } from "./lib/pwa.js";
 import "./index.css";
 
 // Fail fast on malformed public API configuration.
@@ -17,3 +18,6 @@ createRoot(rootElement).render(
     <App />
   </StrictMode>,
 );
+
+// Non-blocking production-only static service worker registration.
+void registerServiceWorker();

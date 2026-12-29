@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="theme-color" content="#fdf5e9" />
+    <title>You're offline · SaveDue</title>
+    <link rel="stylesheet" href="/offline.css" />
+  </head>
+  <body>
+    <main class="sd-offline-main" aria-labelledby="offline-heading">
+      <section class="sd-offline-card">
+        <div class="sd-offline-brand" aria-label="SaveDue">
+          <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <path
+              d="M8.5 4.5h15A2.5 2.5 0 0 1 26 7v20.5a.8.8 0 0 1-1.26.65L16 21.9l-8.74 6.25A.8.8 0 0 1 6 27.5V7a2.5 2.5 0 0 1 2.5-2.5Z"
+              fill="#FFD641"
+              stroke="#211915"
+              stroke-width="2.4"
+              stroke-linejoin="round"
+            />
+            <path d="M11.5 11.2h9" stroke="#211915" stroke-width="2.2" stroke-linecap="round" />
+          </svg>
+          <span>SaveDue</span>
+        </div>
+        <div>
+          <span class="sd-offline-badge">No internet connection</span>
+        </div>
+        <h1 id="offline-heading" class="sd-offline-title">You're offline.</h1>
+        <p class="sd-offline-copy">
+          SaveDue needs an internet connection to access your library and save new links.
+        </p>
+        <div class="sd-offline-actions">
+          <a href="" class="sd-offline-btn">Try again</a>
+          <a href="/" class="sd-offline-btn sd-offline-btn-secondary">Return home</a>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

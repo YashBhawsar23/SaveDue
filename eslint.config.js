@@ -33,6 +33,25 @@ export default tseslint.config(
     },
   },
   {
+    files: ["apps/web/pwa/**/*.mjs"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      globals: globals.node,
+    },
+  },
+  {
+    files: ["apps/web/pwa/sw-template.js"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      globals: {
+        ...globals.serviceworker,
+        __SAVEDUE_BUILD_VERSION__: "readonly",
+        __SAVEDUE_ALLOWED_PATHS__: "readonly",
+        __SAVEDUE_NETWORK_FIRST_PATHS__: "readonly",
+      },
+    },
+  },
+  {
     files: ["scripts/**/*.{js,mjs,ts}", "infra/**/*.{js,mjs,ts}", "*.{js,ts}"],
     languageOptions: {
       ecmaVersion: 2022,
