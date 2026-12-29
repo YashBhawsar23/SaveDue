@@ -10,6 +10,8 @@ import {
 } from "@saved-resources/database";
 import {
   APP_WORKING_NAME,
+  MAX_PASSWORD_LENGTH,
+  MIN_PASSWORD_LENGTH,
   buildEmailVerificationTemplate,
   buildPasswordResetTemplate,
   normalizeEmail,
@@ -278,8 +280,8 @@ export function createAuthInstance({
       enabled: true,
       requireEmailVerification: true,
       autoSignIn: false,
-      minPasswordLength: 15,
-      maxPasswordLength: 128,
+      minPasswordLength: MIN_PASSWORD_LENGTH,
+      maxPasswordLength: MAX_PASSWORD_LENGTH,
       resetPasswordTokenExpiresIn: config.PASSWORD_RESET_EXPIRES_IN_SECONDS,
       revokeSessionsOnPasswordReset: true,
       password: {

@@ -651,4 +651,215 @@ describe("Stage 03 authentication lifecycle & security (real PostgreSQL 18.6)", 
     );
     expect(cleanup.deletedSessions).toBeGreaterThanOrEqual(0);
   });
+
+  it("enforces the revised 10-character minimum password policy across register, sign-in, reset, and change without locking out longer passwords", async () => {
+    const email10 = "tenchar@example.invalid";
+    const emailLong = "longexisting@example.invalid";
+    const pw9 = "maple1234"; // 9 chars -> rejected
+    const pw10Reg = "maple12345"; // 10 chars -> accepted
+    const pw10Reset = "cedar67890"; // 10 chars -> accepted
+    const pw10Change = "birch24680"; // 10 chars -> accepted
+    const blocked = "password12345678"; // 16 chars, in COMMON_WEAK_PASSWORDS
+
+    // Direct API bypass: 9-char and blocked common passwords rejected on registration.
+    const reg9 = await app.inject({
+      method: "POST",
+      url: "/api/auth/sign-up/email",
+      headers: { origin: ORIGIN },
+      payload: { name: "Nine", email: email10, password: pw9 },
+    });
+    expect(reg9.statusCode).toBe(400);
+    expect(reg9.json().error.message).toBe("Password must be at least 10 characters long.");
+
+    const regBlocked = await app.inject({
+      method: "POST",
+      url: "/api/auth/sign-up/email",
+      headers: { origin: ORIGIN },
+      payload: { name: "Blocked", email: email10, password: blocked },
+    });
+    expect(regBlocked.statusCode).toBe(400);
+    expect(regBlocked.json().error.message).toMatch(/too common/i);
+
+    // Valid 10-character password succeeds on registration & verification.
+    await registerAndVerify("Ten User", email10, pw10Reg);
+    // Existing longer password continues to register/sign in normally.
+    await registerAndVerify("Long User", emailLong, PASS_A);
+    expect((await signInAndGetCookie(emailLong, PASS_A)).res.statusCode).toBe(200);
+
+    // Sign-in works for the 10-char password and rejects incorrect password.
+    expect((await signInAndGetCookie(email10, "wrongpass1")).res.statusCode).toBe(401);
+    const s1 = await signInAndGetCookie(email10, pw10Reg);
+    const s2 = await signInAndGetCookie(email10, pw10Reg);
+    expect(s1.res.statusCode).toBe(200);
+    expect(s2.res.statusCode).toBe(200);
+
+    // Password reset: 9-char rejected, valid 10-char succeeds, old password fails, consumed token rejected.
+    await app.inject({
+      method: "POST",
+      url: "/api/auth/request-password-reset",
+      headers: { origin: ORIGIN },
+      payload: { email: email10, redirectTo: "/reset-password" },
+    });
+    const resetMsg = emailAdapter.getLatestFor(email10, "password_reset");
+    const rawToken = new URL(resetMsg!.actionUrl!).pathname.split("/").pop()!;
+
+    const reset9 = await app.inject({
+      method: "POST",
+      url: "/api/auth/reset-password",
+      headers: { origin: ORIGIN },
+      payload: { token: rawToken, newPassword: pw9 },
+    });
+    expect(reset9.statusCode).toBe(400);
+    expect(reset9.json().error.message).toBe("Password must be at least 10 characters long.");
+
+    const reset10 = await app.inject({
+      method: "POST",
+      url: "/api/auth/reset-password",
+      headers: { origin: ORIGIN },
+      payload: { token: rawToken, newPassword: pw10Reset },
+    });
+    expect(reset10.statusCode).toBe(200);
+
+    // Replaying consumed token fails; old password fails; new 10-char password authenticates.
+    const replay = await app.inject({
+      method: "POST",
+      url: "/api/auth/reset-password",
+      headers: { origin: ORIGIN },
+      payload: { token: rawToken, newPassword: pw10Change },
+    });
+    expect(replay.statusCode).toBe(400);
+    expect((await signInAndGetCookie(email10, pw10Reg)).res.statusCode).toBe(401);
+
+    const sAfterReset1 = await signInAndGetCookie(email10, pw10Reset);
+    const sAfterReset2 = await signInAndGetCookie(email10, pw10Reset);
+    expect(sAfterReset1.res.statusCode).toBe(200);
+    expect(sAfterReset2.res.statusCode).toBe(200);
+
+    // Password change: 9-char rejected (redacted details on sensitive route), wrong current rejected, valid 10-char succeeds & revokes other sessions.
+    const change9 = await app.inject({
+      method: "POST",
+      url: "/api/account/password",
+      headers: { origin: ORIGIN, cookie: sAfterReset1.cookie },
+      payload: { currentPassword: pw10Reset, newPassword: pw9 },
+    });
+    expect(change9.statusCode).toBe(400);
+    expect(change9.json().error).toMatchObject({
+      code: "VALIDATION_ERROR",
+      message: "Request validation failed",
+      details: [],
+    });
+
+    const changeBadCur = await app.inject({
+      method: "POST",
+      url: "/api/account/password",
+      headers: { origin: ORIGIN, cookie: sAfterReset1.cookie },
+      payload: { currentPassword: "wrongpass1", newPassword: pw10Change },
+    });
+    expect(changeBadCur.statusCode).toBe(400);
+
+    const change10 = await app.inject({
+      method: "POST",
+      url: "/api/account/password",
+      headers: { origin: ORIGIN, cookie: sAfterReset1.cookie },
+      payload: { currentPassword: pw10Reset, newPassword: pw10Change },
+    });
+    expect(change10.statusCode).toBe(200);
+    expect(emailAdapter.getLatestFor(email10, "password_changed")).toBeDefined();
+
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/me",
+          headers: { cookie: sAfterReset2.cookie },
+        })
+      ).statusCode,
+    ).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/me",
+          headers: { cookie: sAfterReset1.cookie },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect((await signInAndGetCookie(email10, pw10Reset)).res.statusCode).toBe(401);
+    expect((await signInAndGetCookie(email10, pw10Change)).res.statusCode).toBe(200);
+
+    // Expired reset token remains rejected even with a valid 10-character password.
+    await app.inject({
+      method: "POST",
+      url: "/api/auth/request-password-reset",
+      headers: { origin: ORIGIN },
+      payload: { email: email10, redirectTo: "/reset-password" },
+    });
+    const expMsg = emailAdapter.getLatestFor(email10, "password_reset");
+    const expToken = new URL(expMsg!.actionUrl!).pathname.split("/").pop()!;
+    await pool.query(
+      "UPDATE app.verifications SET expires_at = now() - interval '2 minutes' WHERE identifier LIKE 'reset-password%' OR expires_at > now()",
+    );
+    const expRes = await app.inject({
+      method: "POST",
+      url: "/api/auth/reset-password",
+      headers: { origin: ORIGIN },
+      payload: { token: expToken, newPassword: "hazel13579" },
+    });
+    expect(expRes.statusCode).toBe(400);
+    expect((await signInAndGetCookie(email10, pw10Change)).res.statusCode).toBe(200);
+
+    // Expanded weak-password blocklist enforced server-side across register, reset, and change.
+    for (const weakPw of [
+      "1234567890",
+      "abcdefghij",
+      "password123",
+      "Password123",
+      "qwerty12345",
+      "12345678901234",
+      "SaveDue2026",
+    ]) {
+      const regWeak = await app.inject({
+        method: "POST",
+        url: "/api/auth/sign-up/email",
+        headers: { origin: ORIGIN },
+        payload: { name: "Weak", email: "weakblock@example.invalid", password: weakPw },
+      });
+      expect(regWeak.statusCode, `register ${weakPw}`).toBe(400);
+      expect(regWeak.json().error.message).toMatch(/too common/i);
+    }
+
+    await app.inject({
+      method: "POST",
+      url: "/api/auth/request-password-reset",
+      headers: { origin: ORIGIN },
+      payload: { email: email10, redirectTo: "/reset-password" },
+    });
+    const weakResetMsg = emailAdapter.getLatestFor(email10, "password_reset");
+    const weakResetToken = new URL(weakResetMsg!.actionUrl!).pathname.split("/").pop()!;
+    const resetWeak = await app.inject({
+      method: "POST",
+      url: "/api/auth/reset-password",
+      headers: { origin: ORIGIN },
+      payload: { token: weakResetToken, newPassword: "Qwerty12345" },
+    });
+    expect(resetWeak.statusCode).toBe(400);
+    expect(resetWeak.json().error.message).toMatch(/too common/i);
+
+    const changeWeak = await app.inject({
+      method: "POST",
+      url: "/api/account/password",
+      headers: { origin: ORIGIN, cookie: sAfterReset1.cookie },
+      payload: { currentPassword: pw10Change, newPassword: "password123" },
+    });
+    expect(changeWeak.statusCode).toBe(400);
+    expect(changeWeak.json().error).toMatchObject({
+      code: "VALIDATION_ERROR",
+      message: "Request validation failed",
+      details: [],
+    });
+
+    // Existing credentials continue signing in cleanly.
+    expect((await signInAndGetCookie(email10, pw10Change)).res.statusCode).toBe(200);
+    expect((await signInAndGetCookie(emailLong, PASS_A)).res.statusCode).toBe(200);
+  }, 60_000);
 });
