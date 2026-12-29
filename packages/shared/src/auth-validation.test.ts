@@ -57,6 +57,41 @@ describe("password policy", () => {
       expect(nineRes.error).toBe("Password must be at least 10 characters long.");
     }
   });
+
+  it("rejects the expanded curated weak-password blocklist including 10-14 char and SaveDue-specific choices", () => {
+    // Independently identified weak passwords
+    for (const weak of [
+      "1234567890",
+      "abcdefghij",
+      "password123",
+      "qwerty12345",
+      "12345678901234",
+      // Case and surrounding-whitespace variations
+      "Password123",
+      "QWERTY12345",
+      "  AbCdEfGhIj  ",
+      "SaveDue123",
+      "SAVEDUE2026",
+      // Additional curated categories
+      "0987654321",
+      "qwertyuiop12",
+      "admin12345",
+      "welcome1234",
+      "letmein1234",
+      "saveduepassword",
+      "saved-resources",
+    ]) {
+      const res = validatePasswordPolicy(weak);
+      expect(res.valid, `expected blocked: ${weak}`).toBe(false);
+    }
+
+    // Complete-match semantics: non-blocked passwords containing blocked substrings remain accepted
+    expect(validatePasswordPolicy("kestrel-password123-harbor").valid).toBe(true);
+    expect(validatePasswordPolicy("pinecone-qwerty12345-moss").valid).toBe(true);
+    // Strong non-blocked 10-character passwords remain accepted
+    expect(validatePasswordPolicy("k9!mQp2#xR").valid).toBe(true);
+    expect(validatePasswordPolicy("flint83oak").valid).toBe(true);
+  });
 });
 
 describe("IANA timezone validation", () => {

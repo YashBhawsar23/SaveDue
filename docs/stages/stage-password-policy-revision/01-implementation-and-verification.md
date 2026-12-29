@@ -93,3 +93,40 @@ All checks ran locally against isolated PostgreSQL (`127.0.0.1:55432`) and mocke
 - **Critical lockout safety:** If `MIN_PASSWORD_LENGTH` is ever raised back to `15` in the future, **do NOT** enforce the new minimum during sign-in or `currentPassword` verification (keep sign-in unrestricted, matching current `PasswordField` / Better Auth / Zod behavior).
 - Any users who registered, reset, or changed to a `10–14` character password while this policy was active will continue to sign in safely; only subsequent new-password creation/reset/change operations would require the higher minimum.
 - Because no database migration is involved, rolling back the code commit cleanly reverses the creation policy without schema rollback or account data loss.
+
+---
+
+## 7. Final Security Remediation — Expanded Weak-Password Blocklist
+
+Following independent review of `0d1f252`, `COMMON_WEAK_PASSWORDS` in [`packages/shared/src/auth-validation.ts`](../../../packages/shared/src/auth-validation.ts) was expanded from `17` entries (all 15+ characters) to **`120` curated entries** while keeping `MIN_PASSWORD_LENGTH = 10`, `MAX_PASSWORD_LENGTH = 128`, no composition rules, no MFA/2FA, zero external calls, zero dependencies, and negligible frontend bundle impact (`+1.22 kB` raw / `+0.39 kB` gzipped in `dist/assets/index-*.js`).
+
+### 7.1 Scope & Semantics
+
+- **Retained:** All 17 original 15+ character entries remain intact.
+- **Added categories (10–14+ characters):**
+  - Common numeric sequences (e.g. `1234567890`, `0123456789`, `0987654321`, `12345678901234`).
+  - Alphabet & keyboard sequences (e.g. `abcdefghij`, `qwerty12345`, `qwertyuiop12`, `1qaz2wsx3edc`).
+  - Predictable password phrases (e.g. `password123`, `welcome1234`, `admin12345`, `letmein1234`, `changeme123`).
+  - Obvious SaveDue-specific choices (e.g. `savedue123`, `savedue2026`, `saveduepassword`, `saved-resources`).
+- **Complete-match semantics:** Checked strictly via `COMMON_WEAK_PASSWORDS.has(password.trim().toLowerCase())` — arbitrary substring matches are **not** rejected.
+- **Enforcement boundary:** Applied identically on registration, password reset, and authenticated password change (client and server); **never** applied during sign-in or `currentPassword` verification.
+- **Remaining limitation:** This curated 120-entry local blocklist is **not** comprehensive breached-password screening (such as a full Have I Been Pwned k-anonymity check), and `MIN_PASSWORD_LENGTH = 10` remains an explicit departure from NIST SP 800-63B-4's 15-character single-factor recommendation.
+
+### 7.2 Newly Rejected & Regression Test Cases
+
+- **Unit tests (`packages/shared/src/auth-validation.test.ts`):** Rejects all 5 independently identified weak passwords (`1234567890`, `abcdefghij`, `password123`, `qwerty12345`, `12345678901234`), case/whitespace variants (`Password123`, `QWERTY12345`, `"  AbCdEfGhIj  "`, `SaveDue123`, `SAVEDUE2026`), and additional curated entries (`0987654321`, `qwertyuiop12`, `admin12345`, `welcome1234`, `letmein1234`, `saveduepassword`, `saved-resources`). Confirms non-blocked passwords containing blocked substrings (`kestrel-password123-harbor`, `pinecone-qwerty12345-moss`) and strong 10-character passwords (`k9!mQp2#xR`, `flint83oak`) remain accepted.
+- **Real-PostgreSQL integration tests (`apps/api/src/auth.integration.test.ts`):** Rejects weak passwords server-side during registration (`400`, `/too common/i`), password reset (`400`, `/too common/i`), and authenticated password change (`400`, sensitive-route redacted `{ code: "VALIDATION_ERROR", message: "Request validation failed", details: [] }`), while confirming existing users continue signing in cleanly.
+
+### 7.3 Final Uninterrupted Full-Suite Verification Results
+
+All checks ran uninterrupted against isolated local PostgreSQL (`127.0.0.1:55432`) and mocked email delivery:
+
+- **Prettier (`npx prettier --check --end-of-line auto .`):** Passed.
+- **ESLint (`npm run lint`):** Passed (`0` errors, `0` warnings).
+- **Typecheck (`npm run typecheck`):** Passed across all 5 workspaces (`shared`, `database`, `api`, `web`, `worker`).
+- **Production Build (`npm run build`):** Passed (`web`: `351.16 kB` / `104.53 kB` gzipped).
+- **Unit & Component Tests (`npm test`):** **66/66 files, 484/484 tests passed** (`80.96s`).
+- **PostgreSQL Integration Tests (`npm run test:integration`):** **24/24 files, 130/130 tests passed** (`303.36s`, zero deadlocks; the earlier `reminders.integration.test.ts` `runMigrationsDown` deadlock did not recur).
+- **Playwright E2E + axe (`npm run test:e2e`):** **14/14 tests passed** (`4.4m`, including `auth.spec.ts` in `37.1s`).
+- **Dependency Audit (`npm audit --audit-level=low`):** `0 vulnerabilities`.
+- **`git diff --check`:** Passed.

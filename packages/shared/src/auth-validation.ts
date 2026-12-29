@@ -10,9 +10,12 @@ export const MAX_EMAIL_LENGTH = 254;
 export const MAX_TIMEZONE_LENGTH = 64;
 export const ACCOUNT_DELETE_CONFIRMATION = "DELETE";
 
-// Modest local blocklist of widely abused passwords/phrases (zero external calls,
-// fully privacy-preserving and zero-cost). Checked after lowercasing & trimming.
+// Modest curated local blocklist of widely abused and easily guessed passwords/phrases
+// (including 10-14 char sequences and obvious SaveDue-specific choices). Zero external
+// calls, fully privacy-preserving and zero-cost. Matched as a COMPLETE password after
+// trimming and lowercasing — NOT comprehensive breached-password screening.
 export const COMMON_WEAK_PASSWORDS = new Set([
+  // Existing 15+ character entries (retained)
   "passwordpassword",
   "password1234567",
   "password12345678",
@@ -30,6 +33,113 @@ export const COMMON_WEAK_PASSWORDS = new Set([
   "mysecretpassword",
   "supersecretpassword",
   "abcdefghijklmnop",
+  // Common numeric sequences (10-14+ chars)
+  "1234567890",
+  "0123456789",
+  "0987654321",
+  "9876543210",
+  "12345678901",
+  "123456789012",
+  "1234567890123",
+  "12345678901234",
+  "01234567890",
+  "98765432109",
+  "1231231231",
+  "1234512345",
+  "123456123456",
+  "1111111111",
+  "0000000000",
+  // Alphabet and keyboard sequences (10-14+ chars)
+  "abcdefghij",
+  "abcdefghijk",
+  "abcdefghijkl",
+  "abcdefghijklm",
+  "abcdefghijklmn",
+  "abcdefghijklmno",
+  "qwerty1234",
+  "qwerty12345",
+  "qwerty123456",
+  "qwertyuiop",
+  "qwertyuiop1",
+  "qwertyuiop12",
+  "qwertyuiop123",
+  "qwertyuiop1234",
+  "asdfghjkl1",
+  "asdfghjkl12",
+  "asdfghjkl123",
+  "zxcvbnm123",
+  "zxcvbnm1234",
+  "1q2w3e4r5t",
+  "1qaz2wsx3e",
+  "1qaz2wsx3edc",
+  // Predictable password phrases (10-14+ chars)
+  "password12",
+  "password123",
+  "password1234",
+  "password12345",
+  "password123456",
+  "password1!",
+  "password12!",
+  "password123!",
+  "password@123",
+  "passw0rd12",
+  "passw0rd123",
+  "passw0rd1234",
+  "p@ssword12",
+  "p@ssword123",
+  "p@ssword1234",
+  "letmein123",
+  "letmein1234",
+  "letmein12345",
+  "welcome123",
+  "welcome1234",
+  "welcome12345",
+  "welcome@123",
+  "admin12345",
+  "admin123456",
+  "admin1234567",
+  "admin@1234",
+  "admin@12345",
+  "administrator",
+  "iloveyou12",
+  "iloveyou123",
+  "iloveyou1234",
+  "changeme12",
+  "changeme123",
+  "changeme1234",
+  "changeme12345",
+  "trustno123",
+  "dragon1234",
+  "monkey1234",
+  "shadow1234",
+  "master1234",
+  "sunshine12",
+  "football12",
+  "princess12",
+  "superman12",
+  "baseball12",
+  "login12345",
+  "test123456",
+  "testing123",
+  "secret1234",
+  "mysecret12",
+  "access1234",
+  "mustang123",
+  "whatever12",
+  // Obvious SaveDue-specific passwords
+  "savedue123",
+  "savedue1234",
+  "savedue12345",
+  "savedue@123",
+  "savedue2025",
+  "savedue2026",
+  "savedue2027",
+  "savedueapp",
+  "saveduepass",
+  "saveduepassword",
+  "savedueadmin",
+  "saved-resources",
+  "savedresources",
 ]);
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -81,8 +191,9 @@ export function validateDisplayName(
  * - Minimum 10 characters (passphrases and spaces permitted; explicit owner-approved
  *   departure from the 15-character single-factor recommendation in NIST SP 800-63B-4)
  * - Maximum 128 characters (protects scrypt hashing resources)
- * - Rejects entries in the local common/weak password blocklist (17 entries, not
- *   comprehensive breached-password coverage), low-variety repeats (< 24 chars), and NUL bytes
+ * - Rejects entries in the curated local common/weak password blocklist (complete match
+ *   after trim/lowercase; not comprehensive breached-password coverage), low-variety repeats
+ *   (< 24 chars), and NUL bytes
  */
 export function validatePasswordPolicy(
   password: string,

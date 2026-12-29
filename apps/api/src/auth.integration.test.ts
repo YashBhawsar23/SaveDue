@@ -807,5 +807,59 @@ describe("Stage 03 authentication lifecycle & security (real PostgreSQL 18.6)", 
     });
     expect(expRes.statusCode).toBe(400);
     expect((await signInAndGetCookie(email10, pw10Change)).res.statusCode).toBe(200);
+
+    // Expanded weak-password blocklist enforced server-side across register, reset, and change.
+    for (const weakPw of [
+      "1234567890",
+      "abcdefghij",
+      "password123",
+      "Password123",
+      "qwerty12345",
+      "12345678901234",
+      "SaveDue2026",
+    ]) {
+      const regWeak = await app.inject({
+        method: "POST",
+        url: "/api/auth/sign-up/email",
+        headers: { origin: ORIGIN },
+        payload: { name: "Weak", email: "weakblock@example.invalid", password: weakPw },
+      });
+      expect(regWeak.statusCode, `register ${weakPw}`).toBe(400);
+      expect(regWeak.json().error.message).toMatch(/too common/i);
+    }
+
+    await app.inject({
+      method: "POST",
+      url: "/api/auth/request-password-reset",
+      headers: { origin: ORIGIN },
+      payload: { email: email10, redirectTo: "/reset-password" },
+    });
+    const weakResetMsg = emailAdapter.getLatestFor(email10, "password_reset");
+    const weakResetToken = new URL(weakResetMsg!.actionUrl!).pathname.split("/").pop()!;
+    const resetWeak = await app.inject({
+      method: "POST",
+      url: "/api/auth/reset-password",
+      headers: { origin: ORIGIN },
+      payload: { token: weakResetToken, newPassword: "Qwerty12345" },
+    });
+    expect(resetWeak.statusCode).toBe(400);
+    expect(resetWeak.json().error.message).toMatch(/too common/i);
+
+    const changeWeak = await app.inject({
+      method: "POST",
+      url: "/api/account/password",
+      headers: { origin: ORIGIN, cookie: sAfterReset1.cookie },
+      payload: { currentPassword: pw10Change, newPassword: "password123" },
+    });
+    expect(changeWeak.statusCode).toBe(400);
+    expect(changeWeak.json().error).toMatchObject({
+      code: "VALIDATION_ERROR",
+      message: "Request validation failed",
+      details: [],
+    });
+
+    // Existing credentials continue signing in cleanly.
+    expect((await signInAndGetCookie(email10, pw10Change)).res.statusCode).toBe(200);
+    expect((await signInAndGetCookie(emailLong, PASS_A)).res.statusCode).toBe(200);
   }, 60_000);
 });
