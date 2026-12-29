@@ -11,6 +11,7 @@ import {
   canRegisterServiceWorker,
   detectIosSafari,
   detectStandaloneMode,
+  initPwaInstallListeners,
   registerServiceWorker,
   type BeforeInstallPromptEvent,
 } from "./lib/pwa.js";
@@ -132,7 +133,20 @@ describe("Stage 19.1 — Service worker builder & strict runtime cache policy", 
 
     // Mutating an asset changes the deterministic build version.
     fs.writeFileSync(path.join(dist, "assets", "index-abc123.js"), "console.log(2);", "utf8");
-    expect(collectServiceWorkerManifest(dist).buildVersion).not.toBe(first.buildVersion);
+    const assetChanged = collectServiceWorkerManifest(dist);
+    expect(assetChanged.buildVersion).not.toBe(first.buildVersion);
+
+    // Worker-only template change with identical assets MUST produce a distinct BUILD_VERSION.
+    const tpl1 = path.join(dist, "sw-template-1.js");
+    const tpl2 = path.join(dist, "sw-template-2.js");
+    const baseTemplate = fs.readFileSync(path.join(WEB_ROOT, "pwa", "sw-template.js"), "utf8");
+    fs.writeFileSync(tpl1, baseTemplate, "utf8");
+    fs.writeFileSync(tpl2, `${baseTemplate}\n// worker-only revision\n`, "utf8");
+    const w1 = emitServiceWorker(dist, tpl1);
+    const w2 = emitServiceWorker(dist, tpl2);
+    expect(w1.buildVersion).not.toBe(w2.buildVersion);
+    // Identical inputs remain strictly deterministic.
+    expect(emitServiceWorker(dist, tpl2).buildVersion).toBe(w2.buildVersion);
   });
 
   it("enforces request bypass, response rejection, offline fallback, and cache cleanup in an isolated SW sandbox", async () => {
@@ -151,13 +165,18 @@ describe("Stage 19.1 — Service worker builder & strict runtime cache policy", 
         put: async (key: string, value: Response) => {
           map.set(key, value);
         },
-        match: async (key: string) => map.get(key),
+        match: async (key: string | Request) => {
+          const pathname = typeof key === "string" ? key : new URL(key.url).pathname;
+          const hit = map.get(pathname);
+          return hit ? hit.clone() : undefined;
+        },
         keys: async () => Array.from(map.keys()).map((k) => new Request(`https://app.test${k}`)),
       };
     };
 
     const cachesMock = {
       open: async (name: string) => makeCache(name),
+      has: async (name: string) => store.has(name),
       keys: async () => Array.from(store.keys()),
       delete: async (name: string) => store.delete(name),
     };
@@ -316,6 +335,15 @@ describe("Stage 19.1 — Service worker builder & strict runtime cache policy", 
     const navOffline = await dispatchFetch(makeNavRequest("https://app.test/app"))!;
     expect(navOffline.status).toBe(503);
     expect(navOffline.headers.get("cache-control")).toBe("no-store");
+    expect(navOffline.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(navOffline.headers.get("referrer-policy")).toBe("no-referrer");
+    const offlineCsp = navOffline.headers.get("content-security-policy") ?? "";
+    expect(offlineCsp).toContain("default-src 'self'");
+    expect(offlineCsp).toContain("script-src 'self'");
+    expect(offlineCsp).toContain("style-src 'self'");
+    expect(offlineCsp).toContain("frame-ancestors 'none'");
+    expect(offlineCsp).not.toContain("unsafe-inline");
+    expect(offlineCsp).not.toContain("unsafe-eval");
     expect(await navOffline.text()).toContain("Offline");
 
     // 5. Rejects caching responses marked `private` or `no-store`.
@@ -331,8 +359,112 @@ describe("Stage 19.1 — Service worker builder & strict runtime cache policy", 
       );
     const manifestRes = await dispatchFetch(new Request("https://app.test/manifest.webmanifest"))!;
     expect(await manifestRes.text()).toContain("Secret");
-    const cachedManifest = await store.get(expectedCacheName)!.get("/manifest.webmanifest")!.text();
+    const cachedManifest = await store
+      .get(expectedCacheName)!
+      .get("/manifest.webmanifest")!
+      .clone()
+      .text();
     expect(cachedManifest).toBe('{"name":"SaveDue"}');
+
+    // 6. Runtime cache writes enforce the aggregate 10 MiB budget per version.
+    const existingCache = store.get(expectedCacheName)!;
+    // Seed 9.5 MiB into the active cache; a 1 MiB runtime update must NOT be cached.
+    existingCache.set(
+      "/assets/filler-1.js",
+      asBasic(
+        new Response(new Uint8Array(9.5 * 1024 * 1024), {
+          status: 200,
+          headers: { "content-type": "text/javascript; charset=utf-8" },
+        }),
+      ),
+    );
+    const bigManifest = JSON.stringify({ name: "Oversized", pad: "x".repeat(1024 * 1024) });
+    fetchHandler = async () =>
+      asBasic(
+        new Response(bigManifest, {
+          status: 200,
+          headers: { "content-type": "application/manifest+json; charset=utf-8" },
+        }),
+      );
+    const overBudgetRes = await dispatchFetch(
+      new Request("https://app.test/manifest.webmanifest"),
+    )!;
+    expect(await overBudgetRes.text()).toBe(bigManifest);
+    // Cache retains previous smaller manifest instead of exceeding 10 MiB aggregate budget.
+    expect(await existingCache.get("/manifest.webmanifest")!.clone().text()).toBe(
+      '{"name":"SaveDue"}',
+    );
+  });
+
+  it("never deletes an existing active/waiting cache on failed reinstall and cleans up only new partial caches", async () => {
+    const dist = createFakeWebDist();
+    const emitted = emitServiceWorker(dist);
+    const swSource = fs.readFileSync(emitted.outPath, "utf8");
+    const cacheName = `savedue-static-${emitted.buildVersion}`;
+
+    const runInstall = async (
+      store: Map<string, Map<string, Response>>,
+      fetchImpl: (input: RequestInfo | URL) => Promise<Response>,
+    ) => {
+      const makeCache = (name: string) => {
+        if (!store.has(name)) store.set(name, new Map());
+        const map = store.get(name)!;
+        return {
+          put: async (key: string, value: Response) => {
+            map.set(key, value);
+          },
+          match: async (key: string) => map.get(key),
+          keys: async () => Array.from(map.keys()).map((k) => new Request(`https://app.test${k}`)),
+        };
+      };
+      const listeners = new Map<string, (event: unknown) => void>();
+      vm.runInNewContext(swSource, {
+        self: {
+          location: { origin: "https://app.test" },
+          addEventListener: (type: string, cb: (event: unknown) => void) => listeners.set(type, cb),
+        },
+        caches: {
+          open: async (name: string) => makeCache(name),
+          has: async (name: string) => store.has(name),
+          keys: async () => Array.from(store.keys()),
+          delete: async (name: string) => store.delete(name),
+        },
+        fetch: fetchImpl,
+        URL,
+        Request,
+        Response,
+        Headers,
+        Set,
+        Number,
+        Promise,
+        Error,
+      });
+      let waitPromise: Promise<unknown> | undefined;
+      listeners.get("install")!({
+        waitUntil: (p: Promise<unknown>) => {
+          waitPromise = p;
+        },
+      });
+      await waitPromise;
+    };
+
+    // Case A: Brand-new version fails mid-install -> partial cache deleted; unrelated cache kept.
+    const storeA = new Map<string, Map<string, Response>>();
+    storeA.set("savedue-static-prev", new Map([["/offline.html", new Response("prev")]]));
+    await expect(
+      runInstall(storeA, async () => new Response("boom", { status: 500 })),
+    ).rejects.toThrow();
+    expect(storeA.has(cacheName)).toBe(false);
+    expect(storeA.has("savedue-static-prev")).toBe(true);
+
+    // Case B: Existing cache already present without offline.html and reinstall fails -> NOT deleted.
+    const storeB = new Map<string, Map<string, Response>>();
+    storeB.set(cacheName, new Map([["/assets/index-abc123.js", new Response("keep-me")]]));
+    await expect(
+      runInstall(storeB, async () => new Response("boom", { status: 500 })),
+    ).rejects.toThrow();
+    expect(storeB.has(cacheName)).toBe(true);
+    expect(storeB.get(cacheName)!.has("/assets/index-abc123.js")).toBe(true);
   });
 });
 
@@ -458,6 +590,36 @@ describe("Stage 19.1 — PWA registration, install prompt, iOS guidance, and upd
     });
     expect(screen.getByText("Installed")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Install SaveDue" })).not.toBeInTheDocument();
+  });
+
+  it("captures beforeinstallprompt at app level before install UI mounts, stays StrictMode-safe, and prevents duplicate prompts", async () => {
+    const addSpy = vi.spyOn(window, "addEventListener");
+    initPwaInstallListeners();
+    initPwaInstallListeners();
+    initPwaInstallListeners();
+    const bipAdds = addSpy.mock.calls.filter(([type]) => type === "beforeinstallprompt").length;
+    expect(bipAdds).toBe(1);
+
+    const promptFn = vi
+      .fn()
+      .mockImplementation(() => new Promise<void>((resolve) => setTimeout(resolve, 10)));
+    const ev = new Event("beforeinstallprompt") as BeforeInstallPromptEvent;
+    Object.assign(ev, {
+      prompt: promptFn,
+      userChoice: Promise.resolve({ outcome: "accepted", platform: "web" }),
+    });
+    // Dispatched before ANY install UI component mounts (e.g. while on /app/dashboard or /sign-in).
+    window.dispatchEvent(ev);
+
+    render(<PwaInstallSettingsCard />);
+    const btn = screen.getByRole("button", { name: "Install SaveDue" });
+    expect(btn).toBeVisible();
+    // Rapid double click triggers native prompt at most once.
+    fireEvent.click(btn);
+    fireEvent.click(btn);
+    await waitFor(() => {
+      expect(promptFn).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("shows concise manual instructions for iOS Safari without a fake native install button", () => {

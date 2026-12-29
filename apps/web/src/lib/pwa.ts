@@ -23,10 +23,15 @@ export interface PwaUpdateState {
   dismiss: () => void;
 }
 
-// Keep the latest native deferred install prompt in memory only (never persisted)
-// so navigating from `/` to `/settings` retains install availability cleanly.
+// Keep the latest native deferred install prompt strictly in memory (never persisted)
+// and capture browser events at application level so navigating between `/`,
+// `/app/dashboard`, `/app`, auth routes, and `/settings` retains install availability.
 let deferredPromptRef: BeforeInstallPromptEvent | null = null;
 let appInstalledInSession = false;
+let installOutcome: PwaInstallOutcome = "idle";
+let installErrorMessage: string | null = null;
+let promptInFlight = false;
+let listenersInitialized = false;
 const promptSubscribers = new Set<() => void>();
 
 function notifyPromptSubscribers() {
@@ -35,10 +40,49 @@ function notifyPromptSubscribers() {
   }
 }
 
+function handleBeforeInstallPrompt(event: Event) {
+  const promptEvent = event as BeforeInstallPromptEvent;
+  if (typeof promptEvent.prompt !== "function") return;
+  event.preventDefault();
+  if (appInstalledInSession) return;
+  deferredPromptRef = promptEvent;
+  installOutcome = "idle";
+  installErrorMessage = null;
+  notifyPromptSubscribers();
+}
+
+function handleAppInstalled() {
+  deferredPromptRef = null;
+  appInstalledInSession = true;
+  promptInFlight = false;
+  installOutcome = "accepted";
+  installErrorMessage = null;
+  notifyPromptSubscribers();
+}
+
+/**
+ * Idempotently registers application-level `beforeinstallprompt` and `appinstalled`
+ * listeners once per document lifecycle (safe under React StrictMode and multiple mounts).
+ */
+export function initPwaInstallListeners(): void {
+  if (typeof window === "undefined" || listenersInitialized) return;
+  listenersInitialized = true;
+  window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+  window.addEventListener("appinstalled", handleAppInstalled);
+}
+
 /** Reset helper strictly for unit test isolation. */
 export function __resetPwaPromptStateForTests(): void {
+  if (typeof window !== "undefined" && listenersInitialized) {
+    window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+    window.removeEventListener("appinstalled", handleAppInstalled);
+  }
+  listenersInitialized = false;
   deferredPromptRef = null;
   appInstalledInSession = false;
+  installOutcome = "idle";
+  installErrorMessage = null;
+  promptInFlight = false;
   promptSubscribers.clear();
 }
 
@@ -131,38 +175,22 @@ export function usePwaInstall(): PwaInstallState {
     () => deferredPromptRef !== null && !appInstalledInSession,
   );
   const [installed, setInstalled] = useState<boolean>(() => appInstalledInSession);
-  const [outcome, setOutcome] = useState<PwaInstallOutcome>("idle");
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<PwaInstallOutcome>(() => installOutcome);
+  const [errorMessage, setErrorMessage] = useState<string | null>(() => installErrorMessage);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
 
+    // Ensure listeners exist even if a component mounts in isolation (no-op after bootstrap).
+    initPwaInstallListeners();
+
     const syncFromModule = () => {
       setHasDeferredPrompt(deferredPromptRef !== null && !appInstalledInSession);
       setInstalled(appInstalledInSession);
+      setOutcome(installOutcome);
+      setErrorMessage(installErrorMessage);
     };
     promptSubscribers.add(syncFromModule);
-
-    const onBeforeInstallPrompt = (event: Event) => {
-      const promptEvent = event as BeforeInstallPromptEvent;
-      if (typeof promptEvent.prompt !== "function") return;
-      event.preventDefault();
-      deferredPromptRef = promptEvent;
-      setOutcome("idle");
-      setErrorMessage(null);
-      notifyPromptSubscribers();
-    };
-
-    const onAppInstalled = () => {
-      deferredPromptRef = null;
-      appInstalledInSession = true;
-      setOutcome("accepted");
-      setErrorMessage(null);
-      notifyPromptSubscribers();
-    };
-
-    window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
-    window.addEventListener("appinstalled", onAppInstalled);
 
     let mq: MediaQueryList | null = null;
     const onDisplayModeChange = (event: MediaQueryListEvent) => {
@@ -181,8 +209,6 @@ export function usePwaInstall(): PwaInstallState {
 
     return () => {
       promptSubscribers.delete(syncFromModule);
-      window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
-      window.removeEventListener("appinstalled", onAppInstalled);
       if (mq) {
         mq.removeEventListener("change", onDisplayModeChange);
       }
@@ -191,25 +217,30 @@ export function usePwaInstall(): PwaInstallState {
 
   const triggerInstall = useCallback(async () => {
     const promptEvent = deferredPromptRef;
-    if (!promptEvent || appInstalledInSession || isStandalone) return;
-    // Clear single-use deferred prompt reference before awaiting user choice.
+    if (!promptEvent || promptInFlight || appInstalledInSession || isStandalone) return;
+    // Clear single-use deferred prompt reference and guard against concurrent invocations.
+    promptInFlight = true;
     deferredPromptRef = null;
+    installOutcome = "prompting";
+    installErrorMessage = null;
     notifyPromptSubscribers();
-    setOutcome("prompting");
-    setErrorMessage(null);
 
     try {
       await promptEvent.prompt();
       const choice = await promptEvent.userChoice;
       if (choice.outcome === "accepted") {
         // Wait for `appinstalled` to confirm actual installation; record prompt acceptance cleanly.
-        setOutcome("accepted");
+        installOutcome = "accepted";
       } else {
-        setOutcome("dismissed");
+        installOutcome = "dismissed";
       }
     } catch {
-      setOutcome("error");
-      setErrorMessage("Installation could not be started. You can continue using SaveDue here.");
+      installOutcome = "error";
+      installErrorMessage =
+        "Installation could not be started. You can continue using SaveDue here.";
+    } finally {
+      promptInFlight = false;
+      notifyPromptSubscribers();
     }
   }, [isStandalone]);
 

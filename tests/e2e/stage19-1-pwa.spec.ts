@@ -289,8 +289,18 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
       await expect(page).toHaveURL(new RegExp(`/sign-in\\?returnTo=${encodeURIComponent(sc.url)}`));
     }
 
-    // 3. Sign in as Account A, save a resource with private canary URL & note via Quick Save on reload.
+    // 3. Sign in as Account A, verify app-level beforeinstallprompt capture on /app/dashboard survives nav to /settings,
+    //    and save a resource with private canary URL & note via Quick Save on reload.
     await registerVerifyAndSignIn(page, request, "PWA Alice", emailA);
+    await page.evaluate(() => {
+      const ev = new Event("beforeinstallprompt", { cancelable: true }) as Event & {
+        prompt?: () => Promise<void>;
+        userChoice?: Promise<{ outcome: string; platform: string }>;
+      };
+      ev.prompt = async () => {};
+      ev.userChoice = Promise.resolve({ outcome: "dismissed", platform: "web" });
+      window.dispatchEvent(ev);
+    });
     await page.reload();
     const qsExpanded = page.getByTestId("floating-quick-save-expanded");
     await expect(qsExpanded).toBeVisible();
@@ -308,10 +318,20 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
     await expect(page.getByText("canary-private-url.example.invalid").first()).toBeVisible();
     await expect(page.getByTestId("floating-quick-save-expanded")).toHaveCount(0);
 
-    // 4. Settings Install card (desktop + 320px mobile + screenshots + axe).
+    // Verify app-level install prompt captured prior to /settings mount is preserved across navigation.
+    await page.evaluate(() => {
+      const ev = new Event("beforeinstallprompt", { cancelable: true }) as Event & {
+        prompt?: () => Promise<void>;
+        userChoice?: Promise<{ outcome: string; platform: string }>;
+      };
+      ev.prompt = async () => {};
+      ev.userChoice = Promise.resolve({ outcome: "dismissed", platform: "web" });
+      window.dispatchEvent(ev);
+    });
     await page.getByRole("link", { name: "Account", exact: true }).click();
     const installHeading = page.getByRole("heading", { level: 2, name: "Install app" });
     await expect(installHeading).toBeVisible();
+    await expect(page.getByRole("button", { name: "Install SaveDue" })).toBeVisible();
     await installHeading.scrollIntoViewIfNeeded();
     await expectNoSeriousAxeViolations(page, "pwa-settings-install-desktop");
     await page.screenshot({
@@ -463,10 +483,16 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
     await iosCtx.close();
   });
 
-  test("verifies Build A -> Build B waiting update lifecycle, draft preservation & safe cache cleanup", async ({
+  test("verifies Build A -> Build B waiting update lifecycle with authenticated unsaved Quick Save draft, real changed asset hash, failed update safety & cache cleanup", async ({
     browser,
+    request,
   }) => {
-    // Copy compiled web dist into an isolated temp directory so we can emit Build A then Build B safely.
+    const suffix = randomUUID().slice(0, 8);
+    const emailU = `s19-1-pwa-upd-${suffix}@example.invalid`;
+    const draftUrl = "https://unsaved-draft.example.invalid/keep-across-update";
+    const draftNote = "UNSAVED_NOTE_MUST_SURVIVE_UPDATE_191R";
+
+    // Copy compiled web dist into an isolated temp directory so we can emit Build A -> Build B -> failed Build C safely.
     upgradeDistDir = fs.mkdtempSync(path.join(os.tmpdir(), "savedue-pwa-upgrade-"));
     fs.cpSync(path.resolve("apps/web/dist"), upgradeDistDir, { recursive: true });
     const buildA = emitServiceWorker(upgradeDistDir);
@@ -498,9 +524,17 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
     });
     await waitForHttp(`${UPGRADE_ORIGIN_URL}/ready`);
 
+    // Create verified test user on the shared isolated PostgreSQL database.
+    const signUp = await request.post(`${UPGRADE_ORIGIN_URL}/api/auth/sign-up/email`, {
+      headers: { origin: UPGRADE_ORIGIN_URL },
+      data: { name: "PWA Upgrader", email: emailU, password: TEST_PASS },
+    });
+    expect(signUp.status()).toBe(200);
+    await dbPool.query("UPDATE app.users SET email_verified = true WHERE email = $1", [emailU]);
+
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const pageA = await ctx.newPage();
-    await pageA.goto(`${UPGRADE_ORIGIN_URL}/`);
+    await pageA.goto(`${UPGRADE_ORIGIN_URL}/sign-in`);
     await expect
       .poll(
         async () =>
@@ -511,6 +545,12 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
         { timeout: 15_000 },
       )
       .toBe(true);
+
+    // Sign in, then reload so SW controls pageA and Quick Save opens automatically with a clean draft.
+    await pageA.getByLabel(/Email address/).fill(emailU);
+    await pageA.getByLabel(/^Password/).fill(TEST_PASS);
+    await pageA.getByRole("button", { name: "Sign in" }).click();
+    await expect(pageA).toHaveURL(/\/app\/dashboard$/);
     await pageA.reload();
     await expect
       .poll(() => pageA.evaluate(() => Boolean(navigator.serviceWorker.controller)), {
@@ -518,18 +558,45 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
       })
       .toBe(true);
 
+    const qsDraft = pageA.getByTestId("floating-quick-save-expanded");
+    await expect(qsDraft).toBeVisible();
+    await qsDraft.getByLabel(/Link URL/i).fill(draftUrl);
+    await qsDraft.getByRole("button", { name: "Add a private note" }).click();
+    await qsDraft.getByLabel(/Private note/i).fill(draftNote);
+
+    // Set a window sentinel to prove zero forced page reload occurs during waiting update.
+    await pageA.evaluate(() => {
+      (window as unknown as { __sdNoReloadSentinel?: string }).__sdNoReloadSentinel = "alive";
+    });
+
     // Seed an unrelated origin cache to confirm SaveDue NEVER deletes unrelated caches.
     await pageA.evaluate(async () => {
       const c = await caches.open("unrelated-origin-cache");
       await c.put("/keep", new Response("keep-me"));
     });
 
-    // Mutate offline.css slightly to produce deterministic Build B while keeping Build A chunks intact.
-    fs.appendFileSync(path.join(upgradeDistDir, "offline.css"), "\n/* build-b */\n", "utf8");
+    // Emit genuine Build B with a REAL new content-hashed JS asset and updated index.html (keeping Build A assets on disk).
+    const origEntryJs = fs
+      .readdirSync(path.join(upgradeDistDir, "assets"))
+      .find((f) => /^index-.*\.js$/.test(f))!;
+    const buildBEntryJs = "index-buildb-0000191r.js";
+    fs.writeFileSync(
+      path.join(upgradeDistDir, "assets", buildBEntryJs),
+      fs.readFileSync(path.join(upgradeDistDir, "assets", origEntryJs), "utf8") +
+        "\n/* stage-19-1-r-build-b */\n",
+      "utf8",
+    );
+    const origIndexHtml = fs.readFileSync(path.join(upgradeDistDir, "index.html"), "utf8");
+    fs.writeFileSync(
+      path.join(upgradeDistDir, "index.html"),
+      origIndexHtml.replace(origEntryJs, buildBEntryJs),
+      "utf8",
+    );
     const buildB = emitServiceWorker(upgradeDistDir);
     expect(buildB.buildVersion).not.toBe(buildA.buildVersion);
+    expect(buildB.allowedPaths).toContain(`/assets/${buildBEntryJs}`);
 
-    // Trigger SW update check in existing Tab A: Build B MUST install into `waiting` without reloading Tab A.
+    // Trigger SW update in Tab A: Build B MUST enter `waiting` without reloading Tab A or losing draft.
     await pageA.evaluate(async () => {
       const reg = await navigator.serviceWorker.getRegistration("/");
       await reg?.update();
@@ -545,7 +612,26 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
       )
       .toBe("installed");
 
-    // Reopening a fresh page sees the calm update notice while Tab A stays intact.
+    // Verify Tab A had NO forced reload, session stayed valid, draft remained untouched, and update banner appeared.
+    expect(
+      await pageA.evaluate(
+        () => (window as unknown as { __sdNoReloadSentinel?: string }).__sdNoReloadSentinel,
+      ),
+    ).toBe("alive");
+    await expect(qsDraft.getByLabel(/Link URL/i)).toHaveValue(draftUrl);
+    await expect(qsDraft.getByLabel(/Private note/i)).toHaveValue(draftNote);
+    await expect(
+      pageA.getByRole("status").filter({
+        hasText: "A new version of SaveDue is ready. Save your work and reopen SaveDue to update.",
+      }),
+    ).toBeVisible();
+    // Confirm Build A's cache remains intact during waiting period and draft was NOT submitted unexpectedly.
+    const waitingCaches = await pageA.evaluate(() => caches.keys());
+    expect(waitingCaches).toContain(`savedue-static-${buildA.buildVersion}`);
+    expect(waitingCaches).toContain(`savedue-static-${buildB.buildVersion}`);
+    await expect(pageA.getByText("unsaved-draft.example.invalid")).toHaveCount(0);
+
+    // Screenshot update banner cleanly on public page without altering Tab A draft.
     const pageB = await ctx.newPage();
     await pageB.goto(`${UPGRADE_ORIGIN_URL}/`);
     await expect(
@@ -558,7 +644,7 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
       fullPage: false,
     });
 
-    // Close both tabs so waiting Build B activates cleanly on reopen; verify Build A cache deleted & unrelated kept.
+    // Close all controlled clients so Build B activates and deletes Build A cache (preserving unrelated cache).
     await pageA.close();
     await pageB.close();
     const pageC = await ctx.newPage();
@@ -571,6 +657,26 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
     const finalCaches = await pageC.evaluate(() => caches.keys());
     expect(finalCaches).not.toContain(`savedue-static-${buildA.buildVersion}`);
     expect(finalCaches).toContain("unrelated-origin-cache");
+
+    // Verify failed Build C update (missing precache asset) leaves Build B active & intact and removes partial Build C cache.
+    const brokenAsset = path.join(upgradeDistDir, "assets", "missing-buildc.js");
+    fs.writeFileSync(brokenAsset, "/* build-c-broken */", "utf8");
+    const buildC = emitServiceWorker(upgradeDistDir);
+    expect(buildC.buildVersion).not.toBe(buildB.buildVersion);
+    fs.unlinkSync(brokenAsset); // Server will return 404 for this allowlisted asset during install.
+    await pageC.evaluate(async () => {
+      const reg = await navigator.serviceWorker.getRegistration("/");
+      await reg?.update().catch(() => {});
+    });
+    await pageC.waitForTimeout(500);
+    const afterFailedUpdate = await pageC.evaluate(async () => ({
+      caches: await caches.keys(),
+      hasActiveController: Boolean(navigator.serviceWorker.controller),
+    }));
+    expect(afterFailedUpdate.hasActiveController).toBe(true);
+    expect(afterFailedUpdate.caches).toContain(`savedue-static-${buildB.buildVersion}`);
+    expect(afterFailedUpdate.caches).not.toContain(`savedue-static-${buildC.buildVersion}`);
+    expect(afterFailedUpdate.caches).toContain("unrelated-origin-cache");
 
     await ctx.close();
   });

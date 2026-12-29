@@ -2,11 +2,12 @@
 
 ## Cache Storage Namespace and Limits
 
-- **Namespace:** `savedue-static-<buildVersion>` (where `<buildVersion>` is a deterministic 16-hex-char SHA-256 hash of all allowlisted paths and file bytes).
-- **Limits enforced at both build time (`build-sw.mjs`) and runtime (`sw-template.js`):**
+- **Namespace:** `savedue-static-<buildVersion>` (where `<buildVersion>` is a deterministic 16-hex-char SHA-256 hash of all allowlisted paths and file bytes, the `sw-template.js` source bytes, `CACHE_PREFIX`, `NETWORK_FIRST_PATHS`, cache limits, and `OFFLINE_CSP`).
+- **Limits enforced at build time (`build-sw.mjs`) and on every Cache Storage write path (`sw-template.js`, serialized via `cacheWriteChain`):**
   - `MAX_CACHE_ENTRIES = 100`
   - `MAX_ASSET_BYTES = 2 MiB` per file
   - `MAX_TOTAL_CACHE_BYTES = 10 MiB` total budget
+- **Install safety:** Before precaching, the worker checks `caches.has(CACHE_NAME)`. On a failed install, `CACHE_NAME` is deleted **only** when it did not already exist — never deleting or corrupting a cache owned by an active or waiting worker.
 - **Cleanup:** On `activate`, deletes **only** caches matching `savedue-static-*` whose name differs from the active `CACHE_NAME`. Unrelated origin caches are never modified or deleted.
 
 ## Permitted Cache Content (Exact Allowlist)
@@ -50,7 +51,12 @@ Never stored in Cache Storage, `localStorage`, `sessionStorage`, or IndexedDB:
 ## Offline Navigation Fallback
 
 - All `GET` document navigations (`request.mode === "navigate"`) go directly to the network.
-- Only when `fetch(request)` rejects with a genuine network error does the service worker return the cached public `/offline.html` with HTTP `503 Service Unavailable` and `Cache-Control: no-store`.
+- Only when `fetch(request)` rejects with a genuine network error does the service worker return the cached public `/offline.html` with HTTP `503 Service Unavailable` and restrictive security headers:
+  - `Content-Type: text/html; charset=utf-8`
+  - `Cache-Control: no-store`
+  - `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'`
+  - `X-Content-Type-Options: nosniff`
+  - `Referrer-Policy: no-referrer`
 - HTTP error responses (`401`, `403`, `404`, `500`) resolve normally from `fetch()` and are **never** masked by `offline.html`.
 - API requests never receive offline HTML.
 - Failed in-app mutations (e.g., saving a link while offline) display an error alert, keep in-memory draft inputs intact, never queue silently, and never falsely claim success.

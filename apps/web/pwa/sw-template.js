@@ -2,25 +2,29 @@
 /* Security invariants:
  * - No external scripts, no importScripts, no eval, no third-party requests.
  * - Strict exact-path static allowlist generated at build time (zero wildcard caching).
+ * - Build version hashes allowlisted asset contents, this worker template, and cache policy.
  * - Never caches `/`, `/index.html`, document navigations, `/api/*`, `/internal/*`,
  *   `/health`, `/ready`, `/docs/*`, `/openapi.json`, query-bearing asset URLs,
  *   non-GET requests, redirects, opaque responses, non-200 responses, or
  *   responses carrying `private` / `no-store` Cache-Control directives.
- * - Never calls `skipWaiting()` automatically; waits safely until clients reopen.
- * - Only deletes obsolete `savedue-static-*` caches owned by SaveDue.
+ * - Enforces entry, per-asset, and aggregate byte budgets across all write paths.
+ * - Never deletes an already-existing cache on failed install.
+ * - Never calls `skipWaiting()` or `clients.claim()` automatically; waits safely until clients reopen.
+ * - Only deletes obsolete `savedue-static-*` caches owned by SaveDue on activate.
  */
 
 const BUILD_VERSION = __SAVEDUE_BUILD_VERSION__;
-const CACHE_PREFIX = "savedue-static-";
+const CACHE_PREFIX = __SAVEDUE_CACHE_PREFIX__;
 const CACHE_NAME = CACHE_PREFIX + BUILD_VERSION;
 const OFFLINE_URL = "/offline.html";
+const OFFLINE_CSP = __SAVEDUE_OFFLINE_CSP__;
 
 const ALLOWED_PATHS = new Set(__SAVEDUE_ALLOWED_PATHS__);
 const NETWORK_FIRST_PATHS = new Set(__SAVEDUE_NETWORK_FIRST_PATHS__);
 
-const MAX_CACHE_ENTRIES = 100;
-const MAX_ASSET_BYTES = 2 * 1024 * 1024;
-const MAX_TOTAL_CACHE_BYTES = 10 * 1024 * 1024;
+const MAX_CACHE_ENTRIES = __SAVEDUE_MAX_CACHE_ENTRIES__;
+const MAX_ASSET_BYTES = __SAVEDUE_MAX_ASSET_BYTES__;
+const MAX_TOTAL_CACHE_BYTES = __SAVEDUE_MAX_TOTAL_CACHE_BYTES__;
 
 const EXCLUDED_EXACT_PATHS = new Set([
   "/api",
@@ -30,6 +34,16 @@ const EXCLUDED_EXACT_PATHS = new Set([
   "/docs",
   "/openapi.json",
 ]);
+
+// Serialize Cache Storage writes within the worker instance so concurrent
+// runtime updates cannot bypass the aggregate cache byte or entry budgets.
+let cacheWriteChain = Promise.resolve();
+
+function serializeCacheWrite(task) {
+  const next = cacheWriteChain.then(task, task);
+  cacheWriteChain = next.catch(() => {});
+  return next;
+}
 
 function isExcludedPath(pathname) {
   if (EXCLUDED_EXACT_PATHS.has(pathname)) return true;
@@ -83,28 +97,51 @@ function isCacheableStaticResponse(pathname, response) {
   return true;
 }
 
-async function boundedPut(cache, pathname, response, budgetState) {
-  if (!isCacheableStaticResponse(pathname, response)) return false;
-  const clone = response.clone();
-  const buffer = await clone.arrayBuffer();
-  const byteLength = buffer.byteLength;
-  if (byteLength > MAX_ASSET_BYTES) return false;
-  if (budgetState) {
-    if (budgetState.entries >= MAX_CACHE_ENTRIES) return false;
-    if (budgetState.totalBytes + byteLength > MAX_TOTAL_CACHE_BYTES) return false;
-    budgetState.entries += 1;
-    budgetState.totalBytes += byteLength;
+async function computeCacheUsage(cache, replacePathname) {
+  const keys = await cache.keys();
+  let entries = 0;
+  let totalBytes = 0;
+
+  for (const req of keys) {
+    let keyPath;
+    try {
+      keyPath = new URL(req.url).pathname;
+    } catch {
+      keyPath = "";
+    }
+    if (keyPath === replacePathname) continue;
+    entries += 1;
+    const existing = await cache.match(req);
+    if (existing) {
+      const buf = await existing.clone().arrayBuffer();
+      totalBytes += buf.byteLength;
+    }
   }
-  const existingKeys = await cache.keys();
-  if (existingKeys.length >= MAX_CACHE_ENTRIES && !(await cache.match(pathname))) {
-    return false;
-  }
-  await cache.put(pathname, response);
-  return true;
+
+  return { entries, totalBytes };
 }
 
-async function precacheAllowlist() {
-  const cache = await caches.open(CACHE_NAME);
+function boundedPut(cache, pathname, response, budgetState) {
+  return serializeCacheWrite(async () => {
+    if (!isCacheableStaticResponse(pathname, response)) return false;
+    const buffer = await response.clone().arrayBuffer();
+    const byteLength = buffer.byteLength;
+    if (byteLength > MAX_ASSET_BYTES) return false;
+
+    const usage = budgetState ?? (await computeCacheUsage(cache, pathname));
+    if (usage.entries + 1 > MAX_CACHE_ENTRIES) return false;
+    if (usage.totalBytes + byteLength > MAX_TOTAL_CACHE_BYTES) return false;
+
+    await cache.put(pathname, response);
+    if (budgetState) {
+      budgetState.entries += 1;
+      budgetState.totalBytes += byteLength;
+    }
+    return true;
+  });
+}
+
+async function precacheAllowlist(cache) {
   const budgetState = { entries: 0, totalBytes: 0 };
 
   for (const pathname of ALLOWED_PATHS) {
@@ -123,16 +160,34 @@ async function precacheAllowlist() {
     if (!stored && pathname === OFFLINE_URL) {
       throw new Error("SaveDue SW failed to store required offline fallback.");
     }
+    if (!stored) {
+      throw new Error("SaveDue SW exceeded cache budget while precaching " + pathname);
+    }
   }
 }
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    precacheAllowlist().catch(async (err) => {
-      // Clean up partially populated cache for this failed build version.
-      await caches.delete(CACHE_NAME);
-      throw err;
-    }),
+    (async () => {
+      // Never delete or corrupt a cache already owned by an active or waiting worker.
+      const cacheExisted = typeof caches.has === "function" ? await caches.has(CACHE_NAME) : false;
+      const cache = await caches.open(CACHE_NAME);
+      if (cacheExisted) {
+        // Same-version reinstall/rollback: keep existing cache untouched if already complete.
+        const existingOffline = await cache.match(OFFLINE_URL);
+        if (existingOffline) {
+          return;
+        }
+      }
+      try {
+        await precacheAllowlist(cache);
+      } catch (err) {
+        if (!cacheExisted) {
+          await caches.delete(CACHE_NAME);
+        }
+        throw err;
+      }
+    })(),
   );
 });
 
@@ -176,6 +231,9 @@ async function handleNavigationRequest(request) {
       headers: {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
+        "content-security-policy": OFFLINE_CSP,
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
       },
     });
   }

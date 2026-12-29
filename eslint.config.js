@@ -46,8 +46,13 @@ export default tseslint.config(
       globals: {
         ...globals.serviceworker,
         __SAVEDUE_BUILD_VERSION__: "readonly",
+        __SAVEDUE_CACHE_PREFIX__: "readonly",
         __SAVEDUE_ALLOWED_PATHS__: "readonly",
         __SAVEDUE_NETWORK_FIRST_PATHS__: "readonly",
+        __SAVEDUE_MAX_CACHE_ENTRIES__: "readonly",
+        __SAVEDUE_MAX_ASSET_BYTES__: "readonly",
+        __SAVEDUE_MAX_TOTAL_CACHE_BYTES__: "readonly",
+        __SAVEDUE_OFFLINE_CSP__: "readonly",
       },
     },
   },

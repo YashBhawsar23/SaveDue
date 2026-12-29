@@ -42,3 +42,5 @@ Executed against the actual compiled Fastify production server (`apps/api/dist/i
 - `07-update-banner-desktop.png` — Desktop calm top-flow update banner (`A new version of SaveDue is ready...`) with zero overlap over hero, header, or marquee.
 
 All 7 screenshots were visually inspected. Physical-device Android/iOS/Windows OS installation remains `NOT VERIFIED` pending post-deploy owner testing (see `06-installation-and-device-compatibility.md`).
+
+> **Stage 19.1-R hardening update:** See [`09-remediation-report.md`](09-remediation-report.md) for the subsequent remediation verification (**69/69 unit files, 510/510 tests**; **24/24 integration files, 130/130 tests**; **17/17 Playwright E2E tests** including authenticated unsaved Quick Save draft preservation, real changed JS hash, failed Build C update safety, app-level install capture, runtime budget enforcement, and offline security headers).
