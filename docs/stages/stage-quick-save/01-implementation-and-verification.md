@@ -153,3 +153,27 @@ Follow-up targeted refinement on top of `af6908a`:
 - **Dependency Audit (`npm audit --audit-level=low`):** `0 vulnerabilities`.
 - **`git diff --check`:** Passed.
 - **Visual inspection:** All 6 refreshed screenshots under `docs/stages/stage-quick-save/screenshots/` inspected; pinned action footer is cleanly visible at desktop (`1440x900`), mobile (`390x844`), and narrow mobile (`320x568`) with both Private note and Reminder expanded. Regenerated historical stage screenshots were restored untouched.
+
+---
+
+## 9. Final Complete Verification Pass
+
+Follow-up verification pass on top of `7da99ec`:
+
+- **Auth E2E test-specific timeout (`tests/e2e/auth.spec.ts`):**
+  - Added `test.setTimeout(90_000)` scoped exclusively to `Stage 03 full browser authentication lifecycle, isolation, responsiveness, and axe accessibility`, documenting the previously measured `57.4s` execution time caused by cumulative real OWASP `scrypt` (`N=32768, r=8, p=3`) hashing and multiple responsive axe-core scans.
+  - Preserved the global `45s` Playwright timeout, authentication security parameters, and all existing assertions.
+- **Real-browser Chromium delayed-submission focus fix (`QuickSavePanel.tsx`, `tests/e2e/quick-save.spec.ts`):**
+  - Verified both delayed-submission scenarios in Chromium using `page.route` (`450ms` delay):
+    - **(A) Focus inside panel during delayed save** initially **failed** in real Chromium because disabling the submit button blurs it to `document.body`, making `panelRef.current?.contains(document.activeElement)` return `false` when the request resolves.
+    - Fixed by recording `shouldReturnFocusAfterSubmitRef.current` before `setSubmitting(true)` disables controls and attaching capture-phase `focusin` and `pointerdown` listeners (active only while `submitting` is `true`) to clear the flag if the user deliberately interacts outside the panel, plus checking `document.activeElement` is neither `document.body`/`document.documentElement` nor inside the panel on completion.
+    - **(B) User deliberately focuses Library search input mid-flight:** focus remains on the search input and is not stolen back to the Quick Save launcher.
+  - Both scenarios now pass in Chromium.
+- **Verification Results (standard repository configuration, no CLI timeout overrides):**
+  - **Prettier:** `npx prettier --check --end-of-line auto .` passed across all files. (`npm run format:check` without `--end-of-line auto` reports CRLF warnings from Windows `core.autocrlf=true` checkout across 620 files.)
+  - **ESLint (`npm run lint`):** Passed (`0` errors, `0` warnings).
+  - **Typecheck (`npm run typecheck`):** Passed across all 5 workspaces.
+  - **Quick Save unit/component tests (`npx vitest run apps/web/src/quick-save.test.tsx`):** **13/13 passed**.
+  - **Production Build (`npm run build`):** Passed (`QuickSavePanel` chunk `11.51 kB` / `4.14 kB` gz; `index` `354.03 kB` / `105.57 kB` gz).
+  - **Full Playwright E2E (`npm run test:e2e` against isolated PostgreSQL `127.0.0.1:55432`):** **15/15 passed in one uninterrupted run (`4.8m`)**, including `auth.spec.ts` (`35.5s`) and `quick-save.spec.ts` (`18.9s`).
+- **Cleanup:** Isolated PostgreSQL stopped cleanly; regenerated historical stage screenshots restored untouched.

@@ -461,8 +461,47 @@ test.describe("Floating Quick Save panel — lifecycle, flows, responsive, axe &
       page.getByTestId("floating-quick-save-expanded").getByLabel(/Link URL/i),
     ).toHaveValue("https://example.com/mobile-drawer-draft");
 
-    // Suppressed dedicated creation form route hides Quick Save.
+    // Delayed submission focus checks in real Chromium at 1440x900:
+    // (A) Focus stays inside panel during delayed save -> focus returns to collapsed launcher.
+    // (B) User deliberately moves focus outside panel mid-flight -> focus is NOT stolen.
     await page.setViewportSize({ width: 1440, height: 900 });
+    const delayPost = async (route: import("@playwright/test").Route) => {
+      if (route.request().method() !== "POST") {
+        await route.continue();
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 450));
+      await route.continue();
+    };
+    await page.route("**/api/resources", delayPost);
+
+    // (A) Focus inside panel during delayed submit.
+    const focusPanel = page.getByTestId("floating-quick-save-expanded");
+    await focusPanel.getByLabel(/Link URL/i).fill("https://example.com/delayed-focus-return");
+    await focusPanel.getByRole("button", { name: "Save link" }).click();
+    await expect(page.getByText("Link saved.")).toBeVisible();
+    const returnedLauncher = page.getByRole("button", { name: "Open quick save" });
+    await expect(returnedLauncher).toBeVisible();
+    await expect(returnedLauncher).toBeFocused();
+
+    // (B) User deliberately focuses an external control during delayed submit.
+    await returnedLauncher.click();
+    const externalFocusPanel = page.getByTestId("floating-quick-save-expanded");
+    await expect(externalFocusPanel.getByLabel(/Link URL/i)).toBeFocused();
+    await externalFocusPanel
+      .getByLabel(/Link URL/i)
+      .fill("https://example.com/delayed-focus-external");
+    await externalFocusPanel.getByRole("button", { name: "Save link" }).click();
+    const externalSearch = page.getByPlaceholder("Search links, tags, or notes…");
+    await externalSearch.focus();
+    await expect(externalSearch).toBeFocused();
+    await expect(page.getByRole("button", { name: "Open quick save" })).toBeVisible();
+    await page.waitForTimeout(100);
+    await expect(externalSearch).toBeFocused();
+    await page.unroute("**/api/resources", delayPost);
+
+    // Suppressed dedicated creation form route hides Quick Save.
+    await page.getByRole("button", { name: "Open quick save" }).click();
     await page.getByRole("link", { name: "Full form" }).click();
     await expect(page).toHaveURL(/\/app\/resources\/new$/);
     await expect(page.getByTestId("floating-quick-save-expanded")).toHaveCount(0);

@@ -106,6 +106,7 @@ export function QuickSavePanel({
   const submittingRef = useRef(false);
   const focusOnExpandRef = useRef(false);
   const focusLauncherOnCollapseRef = useRef(false);
+  const shouldReturnFocusAfterSubmitRef = useRef(false);
 
   const [url, setUrl] = useState("");
   const [noteOpen, setNoteOpen] = useState(false);
@@ -211,6 +212,25 @@ export function QuickSavePanel({
     return undefined;
   }, [expanded, hidden, overlayOpen]);
 
+  // Track whether the user deliberately leaves the panel while inputs/button are
+  // disabled during submission. Chromium blurs disabled buttons to document.body,
+  // which must not be confused with intentional navigation away from Quick Save.
+  useEffect(() => {
+    if (!submitting) return;
+    const clearIfOutside = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && !panelRef.current?.contains(target)) {
+        shouldReturnFocusAfterSubmitRef.current = false;
+      }
+    };
+    document.addEventListener("focusin", clearIfOutside, true);
+    document.addEventListener("pointerdown", clearIfOutside, true);
+    return () => {
+      document.removeEventListener("focusin", clearIfOutside, true);
+      document.removeEventListener("pointerdown", clearIfOutside, true);
+    };
+  }, [submitting]);
+
   const handleLauncherClick = () => {
     focusLauncherOnCollapseRef.current = false;
     focusOnExpandRef.current = true;
@@ -288,6 +308,9 @@ export function QuickSavePanel({
     const authContext = captureExpectedAuthContext();
     const capturedGen = authContext?.generation ?? 0;
 
+    shouldReturnFocusAfterSubmitRef.current = Boolean(
+      panelRef.current?.contains(document.activeElement),
+    );
     submittingRef.current = true;
     setSubmitting(true);
     let res;
@@ -298,20 +321,24 @@ export function QuickSavePanel({
     }
 
     if (res.contextMismatchHandled) {
+      shouldReturnFocusAfterSubmitRef.current = false;
       navigate("/sign-in", { replace: true, bypassDirty: true });
       return;
     }
     if (!isCurrentSession(capturedGen, userId)) {
+      shouldReturnFocusAfterSubmitRef.current = false;
       return;
     }
     setSubmitting(false);
 
     if (res.status === 409 && res.errorCode === SESSION_CONTEXT_MISMATCH_CODE) {
+      shouldReturnFocusAfterSubmitRef.current = false;
       handleContextMismatch();
       navigate("/sign-in", { replace: true, bypassDirty: true });
       return;
     }
     if (res.status === 401) {
+      shouldReturnFocusAfterSubmitRef.current = false;
       clearAccount();
       const returnPath = location.pathname === "/app" ? "/app" : location.pathname;
       navigate(`/sign-in?returnTo=${encodeURIComponent(returnPath)}`, {
@@ -321,6 +348,7 @@ export function QuickSavePanel({
       return;
     }
     if (!res.ok || !res.data) {
+      shouldReturnFocusAfterSubmitRef.current = false;
       if (res.errorCode === "RESOURCE_DUPLICATE") {
         setDuplicateId(res.existingResourceId ?? null);
         setError("You already saved this link.");
@@ -330,7 +358,14 @@ export function QuickSavePanel({
       return;
     }
 
-    const focusWasInsideOnSuccess = Boolean(panelRef.current?.contains(document.activeElement));
+    const activeEl = document.activeElement;
+    const focusMovedOutside =
+      activeEl !== null &&
+      activeEl !== document.body &&
+      activeEl !== document.documentElement &&
+      !panelRef.current?.contains(activeEl);
+    const focusWasInsideOnSuccess = shouldReturnFocusAfterSubmitRef.current && !focusMovedOutside;
+    shouldReturnFocusAfterSubmitRef.current = false;
     focusOnExpandRef.current = false;
     if (focusWasInsideOnSuccess && !overlayOpen && !hasActiveModalDialog()) {
       focusLauncherOnCollapseRef.current = true;
