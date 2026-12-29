@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.js";
 import {
@@ -277,18 +277,29 @@ describe("Homepage visual refinement and content simplification", () => {
     expect(formatDemoRevisitDate("2026-12-29", today)).toBe("In 3 days");
   });
 
-  it("preserves skip-link history integrity and disables marquee duplicate list under reduced motion", () => {
+  it("preserves skip-link history integrity and adapts marquee duplicate list on runtime reduced-motion changes", () => {
     const origMatchMedia = window.matchMedia;
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: query.includes("prefers-reduced-motion: reduce"),
-      media: query,
-      onchange: null,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    }));
+    let reducedMotionMatches = true;
+    const listeners = new Set<(event: MediaQueryListEvent) => void>();
+    window.matchMedia = vi.fn().mockImplementation((query: string) => {
+      const isReducedMotion = query.includes("prefers-reduced-motion: reduce");
+      return {
+        get matches() {
+          return isReducedMotion ? reducedMotionMatches : false;
+        },
+        media: query,
+        onchange: null,
+        addEventListener: (type: string, cb: (event: MediaQueryListEvent) => void) => {
+          if (isReducedMotion && type === "change") listeners.add(cb);
+        },
+        removeEventListener: (type: string, cb: (event: MediaQueryListEvent) => void) => {
+          if (isReducedMotion && type === "change") listeners.delete(cb);
+        },
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      };
+    });
 
     try {
       mockGuestAuth();
@@ -300,6 +311,28 @@ describe("Homepage visual refinement and content simplification", () => {
       expect(
         within(marquee).queryByRole("button", { name: /Pause scrolling|Resume scrolling/i }),
       ).not.toBeInTheDocument();
+
+      // Runtime preference change back to motion-enabled restores the duplicate loop list without playback controls.
+      expect(listeners.size).toBeGreaterThan(0);
+      act(() => {
+        reducedMotionMatches = false;
+        for (const cb of listeners) {
+          cb({ matches: false } as MediaQueryListEvent);
+        }
+      });
+      expect(marquee.querySelectorAll('ul[aria-hidden="true"]').length).toBe(1);
+      expect(
+        within(marquee).queryByRole("button", { name: /Pause scrolling|Resume scrolling/i }),
+      ).not.toBeInTheDocument();
+
+      // Runtime preference change back to reduced motion hides the duplicate list again.
+      act(() => {
+        reducedMotionMatches = true;
+        for (const cb of listeners) {
+          cb({ matches: true } as MediaQueryListEvent);
+        }
+      });
+      expect(marquee.querySelectorAll('ul[aria-hidden="true"]').length).toBe(0);
 
       const beforeIdx = (window.history.state as { __srIdx?: number } | null)?.__srIdx;
       const skipLink = screen.getByRole("link", { name: "Skip to main content" });

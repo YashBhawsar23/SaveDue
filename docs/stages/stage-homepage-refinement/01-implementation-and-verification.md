@@ -71,9 +71,9 @@ All screenshots were visually inspected. Historical screenshots under `docs/stag
 ### Full-Page Comparisons
 
 - Desktop before: [`screenshots/before/desktop-full-page-before.png`](screenshots/before/desktop-full-page-before.png) (`766,054` B)
-- Desktop after: [`screenshots/after/02-desktop-full-page.png`](screenshots/after/02-desktop-full-page.png) (`568,705` B)
+- Desktop after: [`screenshots/after/02-desktop-full-page.png`](screenshots/after/02-desktop-full-page.png) (`568,476` B)
 - Mobile `390px` before: [`screenshots/before/mobile-390-full-page-before.png`](screenshots/before/mobile-390-full-page-before.png) (`538,361` B)
-- Mobile `390px` after: [`screenshots/after/04-mobile-390-full-page.png`](screenshots/after/04-mobile-390-full-page.png) (`282,311` B)
+- Mobile `390px` after: [`screenshots/after/04-mobile-390-full-page.png`](screenshots/after/04-mobile-390-full-page.png) (`282,312` B)
 
 ### Hero Illustration (Scattered & Organised)
 
@@ -106,7 +106,7 @@ All screenshots were visually inspected. Historical screenshots under `docs/stag
 
 ### Responsive Hero Geometry Sweep
 
-Tested viewports: `320`, `360`, `390`, `414`, `480`, `768`, `1024`, `1280`, `1440`, plus landscape `844×390`.
+Tested viewports: `320`, `360`, `390`, `414`, `430`, `480`, `768`, `1024`, `1100`, `1280`, `1440`, `1920`, plus landscape `844×390`.
 
 - `OVERLAP_ISSUES: []`
 - Horizontal overflow: none
@@ -185,3 +185,32 @@ No changes were made to:
 - Reminders, notifications, or transactional emails
 - Owner administration, account isolation, RLS, or database migrations (`0001`–`0019`)
 - Dependencies (`package.json`, `package-lock.json`), CI workflows (`.github/`), or deployment config (`infra/`, `render.yaml`)
+
+---
+
+## Regression Coverage Restoration (`8f3d6e1` Parity)
+
+Compared `apps/web/src/stage13-1.test.tsx` and `tests/e2e/stage13-1.spec.ts` against baseline `8f3d6e1` and restored all still-applicable regression assertions without modifying application code, visual design, or restoring tests for intentionally removed playground, comparison, sample-card context, or marquee Play/Pause controls:
+
+- **Mobile drawer background inertness:** asserts `#root` receives `inert` while the drawer is open.
+- **Drawer keyboard focus containment:** presses `Tab` 8 times while open and asserts focus remains inside `#home-mobile-menu`.
+- **Drawer FAQ navigation:** clicks `FAQ` inside the drawer, confirms drawer closure, and asserts `#faq-heading` receives focus.
+- **Rapid breakpoint changes during active FLIP animation:** triggers `Organise my links`, rapidly resizes across `[1024, 320, 1440, 390, 1280]`, and asserts clean resting geometry and zero horizontal overflow at `1280px`, `320px`, and restored `1440px`.
+- **Expanded viewport sweep:** restored `430px`, `1100px`, and `1920px` while retaining all newly added widths (`414px`, `480px`), covering 12 widths plus `844×390` landscape.
+- **Skip-link focus assertion:** restored explicit `expect(skipLink).toBeFocused()` prior to keyboard activation.
+- **Runtime reduced-motion preference changes:**
+  - Unit (`apps/web/src/stage13-1.test.tsx`): triggers live `matchMedia` change events (`reduce` → `no-preference` → `reduce`) wrapped in `act(...)`, verifying duplicate `ul[aria-hidden="true"]` transitions `0 → 1 → 0` with no Play/Pause button rendered.
+  - E2E (`tests/e2e/stage13-1.spec.ts`): toggles `page.emulateMedia({ reducedMotion })` (`reduce` → `no-preference` → `reduce`), verifying `.sd-marquee-track` `animationName` and duplicate list count transition `{ none, 0 } → { running animation, 1 } → { none, 0 }` with zero Play/Pause buttons.
+
+### Verification Results (Post-Restoration)
+
+| Check                   | Command                                                                                               | Result                                       |
+| ----------------------- | ----------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| Prettier                | `npx prettier --check --end-of-line auto apps/web/src/stage13-1.test.tsx tests/e2e/stage13-1.spec.ts` | Passed                                       |
+| Lint                    | `npm run lint`                                                                                        | Passed (0 errors)                            |
+| Typecheck               | `npm run typecheck`                                                                                   | Passed (all 5 workspaces)                    |
+| Homepage unit tests     | `npx vitest run --project web apps/web/src/stage13-1.test.tsx`                                        | **1 / 1 file, 7 / 7 tests passed** (`4.68s`) |
+| Targeted homepage E2E   | `npx playwright test tests/e2e/stage13-1.spec.ts`                                                     | **1 / 1 passed** (`16.3s`)                   |
+| Complete Playwright E2E | `npm run test:e2e`                                                                                    | **15 / 15 passed** (`5.8m`)                  |
+
+No regressions were found; no application source files required modification. All regenerated screenshots were restored to preserve the committed visual baseline.

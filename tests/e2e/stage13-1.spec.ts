@@ -6,7 +6,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const APP_URL = "http://127.0.0.1:5173";
 const SCREENSHOTS_DIR = path.resolve("docs/stages/stage-homepage-refinement/screenshots/after");
-const REQUIRED_WIDTHS = [320, 360, 390, 414, 480, 768, 1024, 1280, 1440] as const;
+const REQUIRED_WIDTHS = [320, 360, 390, 414, 430, 480, 768, 1024, 1100, 1280, 1440, 1920] as const;
 
 let webProc: ChildProcess | undefined;
 
@@ -394,7 +394,7 @@ test.describe("Refined official homepage E2E, geometry, axe & screenshots", () =
       fullPage: false,
     });
 
-    // Mobile drawer focus containment, portal height, axe while open, Escape restore
+    // Mobile drawer focus containment, inert background, portal height, axe while open, Escape restore
     const opener = mPage.getByRole("button", { name: "Open navigation menu" });
     await opener.click();
     const drawer = mPage.getByRole("dialog", { name: "Navigation menu" });
@@ -403,11 +403,35 @@ test.describe("Refined official homepage E2E, geometry, axe & screenshots", () =
     expect(drawerRect && drawerRect.height >= 800, "Drawer must cover full mobile viewport").toBe(
       true,
     );
+    const rootIsInert = await mPage.evaluate(() =>
+      Boolean(document.getElementById("root")?.hasAttribute("inert")),
+    );
+    expect(rootIsInert).toBe(true);
     await expect(drawer.getByRole("link", { name: "Features" })).toHaveCount(0);
     await expectNoSeriousAxe(mPage, "home-mobile-drawer-open");
+
+    // Tab forward past last element wraps back inside drawer
+    for (let i = 0; i < 8; i++) {
+      await mPage.keyboard.press("Tab");
+      const inside = await mPage.evaluate(() => {
+        const d = document.getElementById("home-mobile-menu");
+        return Boolean(d && d.contains(document.activeElement));
+      });
+      expect(inside, `Focus escaped drawer on Tab step ${i}`).toBe(true);
+    }
+
     await mPage.keyboard.press("Escape");
     await expect(drawer).toHaveCount(0);
     await expect(opener).toBeFocused();
+
+    // Selecting a section link closes drawer and focuses destination section heading
+    await opener.click();
+    await expect(drawer).toBeVisible();
+    await drawer.getByRole("link", { name: "FAQ" }).click();
+    await expect(drawer).toHaveCount(0);
+    await mPage.waitForTimeout(150);
+    const focusedId = await mPage.evaluate(() => document.activeElement?.id ?? "");
+    expect(focusedId).toBe("faq-heading");
 
     // Narrow 320px workflow screenshot + overflow check
     await mPage.setViewportSize({ width: 320, height: 844 });
@@ -417,7 +441,7 @@ test.describe("Refined official homepage E2E, geometry, axe & screenshots", () =
     });
     await mobileCtx.close();
 
-    // 6. Reduced-motion check
+    // 6. Reduced-motion check including runtime preference changes for marquee animation and duplicate list
     const rmContext = await browser.newContext({
       viewport: { width: 1440, height: 900 },
       reducedMotion: "reduce",
@@ -427,12 +451,38 @@ test.describe("Refined official homepage E2E, geometry, axe & screenshots", () =
       route.fulfill({ status: 401, contentType: "application/json", body: "{}" }),
     );
     await rmPage.goto(`${APP_URL}/`);
-    const marqueeAnimReduced = await rmPage.evaluate(() => {
-      const el = document.querySelector(".sd-marquee-track");
-      return el ? getComputedStyle(el).animationName : "none";
-    });
-    expect(marqueeAnimReduced).toBe("none");
+    const readMarqueeState = () =>
+      rmPage.evaluate(() => {
+        const track = document.querySelector(".sd-marquee-track");
+        return {
+          animationName: track ? getComputedStyle(track).animationName : "none",
+          duplicateListCount: document.querySelectorAll('.sd-marquee-track ul[aria-hidden="true"]')
+            .length,
+        };
+      });
+    expect(await readMarqueeState()).toEqual({ animationName: "none", duplicateListCount: 0 });
+    await expect(
+      rmPage.getByRole("button", { name: /Pause scrolling|Resume scrolling/i }),
+    ).toHaveCount(0);
     await expectNoSeriousAxe(rmPage, "home-reduced-motion");
+
+    // Runtime change to motion-enabled starts marquee animation and restores duplicate list without playback controls
+    await rmPage.emulateMedia({ reducedMotion: "no-preference" });
+    await expect
+      .poll(readMarqueeState, { message: "Marquee did not resume under no-preference" })
+      .toEqual({
+        animationName: expect.not.stringMatching(/^none$/),
+        duplicateListCount: 1,
+      });
+    await expect(
+      rmPage.getByRole("button", { name: /Pause scrolling|Resume scrolling/i }),
+    ).toHaveCount(0);
+
+    // Runtime change back to reduced motion stops marquee animation and removes duplicate list
+    await rmPage.emulateMedia({ reducedMotion: "reduce" });
+    await expect
+      .poll(readMarqueeState, { message: "Marquee did not stop under reduce" })
+      .toEqual({ animationName: "none", duplicateListCount: 0 });
     await rmContext.close();
 
     // 7. Skip-link history integrity & interrupted WAAPI FLIP animation check
@@ -449,6 +499,7 @@ test.describe("Refined official homepage E2E, geometry, axe & screenshots", () =
     }));
     const skipLink = r2Page.getByRole("link", { name: "Skip to main content" });
     await skipLink.focus();
+    await expect(skipLink).toBeFocused();
     await r2Page.keyboard.press("Enter");
     const afterSkip = await r2Page.evaluate(() => ({
       len: window.history.length,
@@ -489,6 +540,23 @@ test.describe("Refined official homepage E2E, geometry, axe & screenshots", () =
     expect(Math.abs(settledScattered!.top - restingScattered!.top)).toBeLessThan(2);
     expect(Math.abs(settledScattered!.width - restingScattered!.width)).toBeLessThan(2);
     await expectHealthyHeroCardGeometry(r2Page, "post-interrupted-animation-1440", 10);
+
+    // Rapid breakpoint changes interrupting an active FLIP animation must settle cleanly
+    await r2Page.getByRole("button", { name: "Organise my links" }).click();
+    for (const w of [1024, 320, 1440, 390, 1280]) {
+      await r2Page.setViewportSize({ width: w, height: w <= 430 ? 844 : 900 });
+    }
+    await waitForHeroLayoutAndSettlement(r2Page, 1280, "rapid-resize-interrupted-1280");
+    await expectNoHorizontalOverflow(r2Page, "rapid-resize-interrupted-1280");
+    await expectHealthyHeroCardGeometry(r2Page, "rapid-resize-interrupted-1280", 10);
+    await r2Page.setViewportSize({ width: 320, height: 844 });
+    await waitForHeroLayoutAndSettlement(r2Page, 320, "rapid-resize-interrupted-320");
+    await expectNoHorizontalOverflow(r2Page, "rapid-resize-interrupted-320");
+    await expectHealthyHeroCardGeometry(r2Page, "rapid-resize-interrupted-320", 6);
+    await r2Page.setViewportSize({ width: 1440, height: 900 });
+    await waitForHeroLayoutAndSettlement(r2Page, 1440, "rapid-resize-restore-1440");
+    await expectNoHorizontalOverflow(r2Page, "rapid-resize-restore-1440");
+    await expectHealthyHeroCardGeometry(r2Page, "rapid-resize-restore-1440", 10);
     await r2Ctx.close();
 
     expect(unexpectedApiCalls).toEqual([]);
