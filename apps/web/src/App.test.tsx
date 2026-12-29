@@ -103,6 +103,25 @@ describe("App foundation and SaveDue branding", () => {
     expect(signIn).toHaveClass("transition-none", "text-ink-secondary");
     expect(signIn).not.toHaveClass("transition-colors");
   });
+
+  it("routes deferred /privacy, /terms, and /contact URLs to not-found and omits footer links", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+    render(<App />);
+    expect(document.querySelector('a[href="/privacy"]')).toBeNull();
+    expect(document.querySelector('a[href="/terms"]')).toBeNull();
+    expect(document.querySelector('a[href="/contact"]')).toBeNull();
+    cleanup();
+
+    for (const removedPath of ["/privacy", "/terms", "/contact"]) {
+      window.history.replaceState(null, "", removedPath);
+      render(<App />);
+      expect(await screen.findByRole("heading", { name: "Page not found" })).toBeInTheDocument();
+      expect(document.querySelector('a[href="/privacy"]')).toBeNull();
+      expect(document.querySelector('a[href="/terms"]')).toBeNull();
+      expect(document.querySelector('a[href="/contact"]')).toBeNull();
+      cleanup();
+    }
+  });
 });
 
 describe("parseApiBaseUrl", () => {

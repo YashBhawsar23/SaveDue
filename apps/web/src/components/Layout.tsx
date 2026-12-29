@@ -85,17 +85,6 @@ export function Layout({ children }: { children: ReactNode }) {
               {APP_DISPLAY_NAME}.
             </span>
           </div>
-          <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
-            <Link to="/privacy" className="font-semibold text-[#211915] hover:underline">
-              Privacy
-            </Link>
-            <Link to="/terms" className="font-semibold text-[#211915] hover:underline">
-              Terms
-            </Link>
-            <Link to="/contact" className="font-semibold text-[#211915] hover:underline">
-              Contact
-            </Link>
-          </nav>
           <p className="text-xs font-medium text-[#524640]">
             Save links now. Revisit them with context later. · © 2026 {APP_DISPLAY_NAME}.
           </p>

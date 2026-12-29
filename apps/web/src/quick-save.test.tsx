@@ -182,7 +182,6 @@ describe("Quick Save route eligibility rules", () => {
     expect(isQuickSaveAutoOpenEligible("/app/dashboard")).toBe(true);
     expect(isQuickSaveAutoOpenEligible("/app/resources/abc-123")).toBe(true);
     expect(isQuickSaveAutoOpenEligible("/settings/profile")).toBe(true);
-    expect(isQuickSaveAutoOpenEligible("/privacy")).toBe(true);
 
     for (const suppressed of [
       "/sign-in",

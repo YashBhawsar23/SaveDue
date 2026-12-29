@@ -633,7 +633,7 @@ async function main() {
     // Start persistent tree sampler on API process BEFORE Phase 1 (real extraction worker + API)
     const apiUrls = [
       `${baseUrl}/`,
-      `${baseUrl}/privacy`,
+      `${baseUrl}/sign-in`,
       `${baseUrl}/api/dashboard`,
       `${baseUrl}/api/resources?limit=25&q=postgres`,
       `${baseUrl}/api/resources/${primaryId}`,
