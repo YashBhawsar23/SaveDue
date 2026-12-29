@@ -17,7 +17,6 @@ function usePrefersReducedMotion(): boolean {
 }
 
 export function CategoryMarquee() {
-  const [paused, setPaused] = useState(false);
   const reducedMotion = usePrefersReducedMotion();
 
   const renderItems = (ariaHidden: boolean) => (
@@ -44,27 +43,14 @@ export function CategoryMarquee() {
   return (
     <section
       aria-label="Example resource categories"
-      className="relative flex items-center border-b-2 border-[#211915] bg-[#ffd641]"
+      className="relative flex w-full items-center border-b-2 border-[#211915] bg-[#ffd641]"
     >
       <div className="min-w-0 flex-1 overflow-x-clip">
-        <div className="sd-marquee-track" data-paused={paused || reducedMotion}>
+        <div className="sd-marquee-track">
           {renderItems(false)}
           {!reducedMotion ? renderItems(true) : null}
         </div>
       </div>
-      {!reducedMotion ? (
-        <div className="shrink-0 border-l-2 border-[#211915] bg-[#ffd641] px-2.5 py-2 sm:px-3">
-          <button
-            type="button"
-            onClick={() => setPaused((p) => !p)}
-            aria-pressed={paused}
-            aria-label={paused ? "Resume scrolling categories" : "Pause scrolling categories"}
-            className="inline-flex min-h-[36px] min-w-[36px] cursor-pointer items-center justify-center rounded-lg border-2 border-[#211915] bg-white px-2.5 text-xs font-bold text-[#211915] hover:bg-[#fdf5e9]"
-          >
-            {paused ? "Play" : "Pause"}
-          </button>
-        </div>
-      ) : null}
     </section>
   );
 }

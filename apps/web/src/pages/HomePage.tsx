@@ -1,19 +1,17 @@
 import { useEffect, type MouseEvent } from "react";
 import { CategoryMarquee } from "../components/home/CategoryMarquee.js";
-import { ComparisonSection } from "../components/home/ComparisonSection.js";
 import { FaqSection } from "../components/home/FaqSection.js";
 import { FinalCtaSection } from "../components/home/FinalCtaSection.js";
 import { FounderStorySection } from "../components/home/FounderStorySection.js";
 import { HeroSection } from "../components/home/HeroSection.js";
 import { HomeFooter } from "../components/home/HomeFooter.js";
 import { HomeHeader } from "../components/home/HomeHeader.js";
-import { PlaygroundSection } from "../components/home/PlaygroundSection.js";
 import { PrivacyTrustSection } from "../components/home/PrivacyTrustSection.js";
 import { WorkflowSection } from "../components/home/WorkflowSection.js";
 import { prefersReducedMotion, scrollToHomeSection } from "../components/home/home-utils.js";
 import "../components/home/home.css";
 
-const KNOWN_SECTIONS = new Set(["how-it-works", "playground", "compare", "faq"]);
+const KNOWN_SECTIONS = new Set(["how-it-works", "faq"]);
 
 /**
  * Official SaveDue public homepage (`/`).
@@ -72,8 +70,6 @@ export function HomePage() {
         <HeroSection />
         <CategoryMarquee />
         <WorkflowSection />
-        <PlaygroundSection />
-        <ComparisonSection />
         <PrivacyTrustSection />
         <FounderStorySection />
         <FaqSection />

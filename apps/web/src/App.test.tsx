@@ -28,7 +28,7 @@ describe("App foundation and SaveDue branding", () => {
     expect(skipLink).toHaveAttribute("href", "#main-content");
     expect(screen.getByRole("main")).toHaveAttribute("id", "main-content");
 
-    expect(screen.getAllByText("SaveDue").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(/^SaveDue\.?$/).length).toBeGreaterThanOrEqual(2);
     expect(screen.queryByText(/Working title/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Stage 03/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Final product name remains undecided/i)).not.toBeInTheDocument();

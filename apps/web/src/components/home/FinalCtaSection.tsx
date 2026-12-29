@@ -30,10 +30,10 @@ export function FinalCtaSection() {
                 tabIndex={-1}
                 className="sd-font-display text-[clamp(1.75rem,3.6vw,2.75rem)] leading-[1.08] font-extrabold tracking-tight text-white focus:outline-none"
               >
-                Good links deserve a second look.
+                Still sending links to yourself?
               </h2>
               <p className="mt-2 max-w-xl text-sm text-[#e7ecff] sm:text-base">
-                Save what matters. Remember why. Revisit when it counts.
+                Give your saved links a proper home.
               </p>
             </div>
           </div>

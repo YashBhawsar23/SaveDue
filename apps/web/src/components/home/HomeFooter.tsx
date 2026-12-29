@@ -40,20 +40,6 @@ export function HomeFooter() {
             How it works
           </a>
           <a
-            href="#playground"
-            onClick={(e) => handleSection(e, "playground")}
-            className="font-semibold text-[#211915] hover:underline"
-          >
-            Features
-          </a>
-          <a
-            href="#compare"
-            onClick={(e) => handleSection(e, "compare")}
-            className="font-semibold text-[#211915] hover:underline"
-          >
-            Compare
-          </a>
-          <a
             href="#faq"
             onClick={(e) => handleSection(e, "faq")}
             className="font-semibold text-[#211915] hover:underline"

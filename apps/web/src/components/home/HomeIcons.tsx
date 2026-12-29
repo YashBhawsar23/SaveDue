@@ -154,15 +154,6 @@ export function HomeIconCalendar(props: IconProps) {
   );
 }
 
-export function HomeIconSearch(props: IconProps) {
-  return (
-    <svg {...base(props, 16)}>
-      <circle cx="11" cy="11" r="7" />
-      <path d="m20 20-3.5-3.5" />
-    </svg>
-  );
-}
-
 export function HomeIconArrowRight(props: IconProps) {
   return (
     <svg {...base(props, 16)}>
@@ -199,6 +190,35 @@ export function HomeIconPlus(props: IconProps) {
   return (
     <svg {...base(props, 18)}>
       <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
+export function HomeIconInstagram(props: IconProps) {
+  return (
+    <svg {...base(props, 18)}>
+      <rect x="3" y="3" width="18" height="18" rx="5" />
+      <circle cx="12" cy="12" r="4" />
+      <circle cx="17.5" cy="6.5" r="0.8" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function HomeIconLinkedIn(props: IconProps) {
+  return (
+    <svg {...base(props, 18)}>
+      <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-4 0v7h-4v-7a6 6 0 0 1 6-6Z" />
+      <rect x="2" y="9" width="4" height="12" />
+      <circle cx="4" cy="4" r="2" />
+    </svg>
+  );
+}
+
+export function HomeIconWhatsApp(props: IconProps) {
+  return (
+    <svg {...base(props, 18)}>
+      <path d="M21 11.5a8.5 8.5 0 0 1-12.53 7.49L3 20.5l1.56-5.26A8.5 8.5 0 1 1 21 11.5Z" />
+      <path d="M9.1 8.8c.2-.45.42-.46.63-.47h.53c.18 0 .42.06.64.54.22.48.74 1.67.8 1.8.07.12.11.27.02.43-.09.17-.14.27-.28.42-.14.15-.29.33-.42.45-.14.13-.29.27-.12.54.17.27.74 1.18 1.59 1.91 1.09.94 2.01 1.23 2.29 1.37.28.14.44.12.6-.07.17-.19.7-.78.88-1.05.19-.27.37-.22.62-.13.26.09 1.62.74 1.9.88.28.13.46.2.53.31.07.11.07.65-.16 1.28-.23.62-1.35 1.2-1.85 1.26-.48.06-1.09.09-1.76-.12-.4-.13-.92-.3-1.59-.59-2.79-1.18-4.61-3.95-4.75-4.13-.14-.19-1.13-1.47-1.13-2.81 0-1.34.72-2 .97-2.27Z" />
     </svg>
   );
 }

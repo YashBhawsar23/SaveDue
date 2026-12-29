@@ -8,7 +8,6 @@ import { scrollToHomeSection } from "./home-utils.js";
 
 const SECTION_LINKS = [
   { id: "how-it-works", label: "How it works" },
-  { id: "playground", label: "Features" },
   { id: "faq", label: "FAQ" },
 ] as const;
 
