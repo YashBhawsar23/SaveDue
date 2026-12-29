@@ -16,6 +16,7 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createVerifiedTestDbGuard } from "../../../tests/support/verified-test-db.js";
+import { runPreLockedMigrationsDown } from "../../../tests/support/migration-rollback.js";
 import { buildApp } from "./app.js";
 import { loadApiConfig } from "./config.js";
 import { createEmailAdapter } from "./email.js";
@@ -603,7 +604,7 @@ describe("Stage 07 — PostgreSQL search, filters, sorting, pagination & isolati
       note: "Preserved private note",
     });
 
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 3);
+    await runPreLockedMigrationsDown({ databaseUrl: testMigrationUrl }, 3);
     try {
       await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
         /forward-only/i,

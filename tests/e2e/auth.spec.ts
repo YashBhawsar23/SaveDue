@@ -244,6 +244,12 @@ test.afterAll(async () => {
 test("Stage 03 full browser authentication lifecycle, isolation, responsiveness, and axe accessibility", async ({
   browser,
 }) => {
+  // This single end-to-end test runs the complete authentication lifecycle with real
+  // OWASP scrypt hashing (N=32768, r=8, p=3) plus multiple responsive axe-core scans,
+  // measured at 57.4s locally. Use a test-specific 90s timeout while preserving the
+  // global 45s Playwright timeout, security settings, and all assertions.
+  test.setTimeout(90_000);
+
   const emailA = "e2e-alice@example.invalid";
   const emailB = "e2e-bob@example.invalid";
 

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { UserQueryProvider } from "../../lib/query-client.js";
+import { QuickSaveCacheBridge } from "../quick-save/QuickSaveCacheBridge.js";
 import { AppShell } from "./AppShell.js";
 
 /**
@@ -20,6 +21,7 @@ export function ProtectedShell({
 }) {
   return (
     <UserQueryProvider sessionKey={sessionKey} userId={userId} isOwner={isOwner}>
+      <QuickSaveCacheBridge sessionKey={sessionKey} />
       <AppShell>{children}</AppShell>
     </UserQueryProvider>
   );

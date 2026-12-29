@@ -3,6 +3,7 @@ import { loadScopedEnvFile, readScopedEnvFile } from "@saved-resources/shared/en
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createVerifiedTestDbGuard } from "../../../tests/support/verified-test-db.js";
+import { runPreLockedMigrationsDown } from "../../../tests/support/migration-rollback.js";
 import {
   assertSameTestDatabaseTarget,
   cancelQueuedJob,
@@ -619,7 +620,7 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
     expect(stats.succeeded).toBe(0);
 
     // Migration 0016 is intentionally forward-only; queued row & stage markers remain intact.
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 3);
+    await runPreLockedMigrationsDown({ databaseUrl: testMigrationUrl }, 3);
     try {
       await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
         /forward-only/i,

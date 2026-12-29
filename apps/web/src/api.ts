@@ -60,6 +60,8 @@ export interface ApiResult<T> {
   message?: string;
   retryAfterSeconds?: number;
   aborted?: boolean;
+  /** True when this response synchronously triggered the active session's mismatch handler. */
+  contextMismatchHandled?: boolean;
 }
 
 export interface RequestJsonOptions<T> extends RequestInit {
@@ -320,6 +322,7 @@ export async function requestJson<T>(
           ? "Too many requests. Please wait a moment and try again."
           : "Something went wrong. Please try again.";
 
+  let contextMismatchHandled = false;
   if (
     !suppressMismatchListener &&
     response.status === 409 &&
@@ -329,6 +332,7 @@ export async function requestJson<T>(
     ctxToSend.userId === activeExpectedContext.userId &&
     ctxToSend.sessionId === activeExpectedContext.sessionId
   ) {
+    contextMismatchHandled = Boolean(contextMismatchListener);
     contextMismatchListener?.();
   }
 
@@ -339,6 +343,7 @@ export async function requestJson<T>(
     ...(existingResourceId ? { existingResourceId } : {}),
     message,
     ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+    ...(contextMismatchHandled ? { contextMismatchHandled: true } : {}),
   };
 }
 

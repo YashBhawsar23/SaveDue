@@ -82,6 +82,14 @@ function stopChild(proc: ChildProcess | undefined): Promise<void> {
   });
 }
 
+async function verifyQuickSaveAutoOpenAndMinimise(page: Page) {
+  const expanded = page.getByTestId("floating-quick-save-expanded");
+  await expect(expanded).toBeVisible();
+  await expanded.getByRole("button", { name: "Minimise quick save" }).click();
+  await expect(page.getByTestId("floating-quick-save-collapsed")).toBeVisible();
+  await expect(expanded).toHaveCount(0);
+}
+
 async function expectNoSeriousAxeViolations(page: Page, context: string) {
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
@@ -268,6 +276,7 @@ test.describe("Stage 13 — Dashboard & integrated UX E2E + axe", () => {
     );
 
     await page.reload();
+    await verifyQuickSaveAutoOpenAndMinimise(page);
     const overdueSection = page.locator("section", { hasText: "Overdue reminders" });
     const notifSection = page.locator("section", { hasText: "Notifications" });
     await expect(overdueSection.getByText("Overdue", { exact: true })).toBeVisible();
@@ -279,6 +288,7 @@ test.describe("Stage 13 — Dashboard & integrated UX E2E + axe", () => {
 
     // Visiting Dashboard must NOT auto-mark notifications read; verify across a reload
     await page.reload();
+    await verifyQuickSaveAutoOpenAndMinimise(page);
     await expect(notifSection.getByText("Unread", { exact: true })).toBeVisible();
     await expect(notifSection.getByRole("link", { name: /View all \(1 unread\)/i })).toBeVisible();
 
@@ -311,8 +321,12 @@ test.describe("Stage 13 — Dashboard & integrated UX E2E + axe", () => {
       .getByRole("link", { name: /View all \(1\)/i })
       .click();
     await expect(page).toHaveURL(/\/app\?isFavourite=true/);
+    await expect(page.getByTestId("floating-quick-save-collapsed")).toBeVisible();
+    await expect(page.getByTestId("floating-quick-save-expanded")).toHaveCount(0);
     await page.goBack();
     await expect(page).toHaveURL(/\/app\/dashboard$/);
+    await expect(page.getByTestId("floating-quick-save-collapsed")).toBeVisible();
+    await expect(page.getByTestId("floating-quick-save-expanded")).toHaveCount(0);
 
     // Cross-account privacy: sign out Alice, sign in Bob -> empty Dashboard with zero Alice data
     await page.getByRole("button", { name: "Sign out" }).click();

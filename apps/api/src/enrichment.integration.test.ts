@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createVerifiedTestDbGuard } from "../../../tests/support/verified-test-db.js";
+import { runPreLockedMigrationsDown } from "../../../tests/support/migration-rollback.js";
 import {
   assertSameTestDatabaseTarget,
   beginExtractionAttempt,
@@ -587,7 +588,7 @@ describe("Stage 10 — AI enrichment, RLS, durable quotas, provenance & suggesti
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: true,
     });
-    await runMigrationsDown({ databaseUrl: testMigrationUrl }, 3);
+    await runPreLockedMigrationsDown({ databaseUrl: testMigrationUrl }, 3);
     try {
       await expect(runMigrationsDown({ databaseUrl: testMigrationUrl }, 1)).rejects.toThrow(
         /forward-only/i,

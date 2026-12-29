@@ -372,7 +372,7 @@ test("Stage 07 end-to-end search, filters, sorting, URL state, isolation, mobile
   await page.getByRole("link", { name: "Tags" }).click();
   await page.getByRole("button", { name: "Rename deep-dive" }).click();
   await page.getByLabel("New name for deep-dive").fill("security-audit");
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("security-audit", { exact: true })).toBeVisible();
 
   // Browser Back returns to same-session cached ?q=deep-dive — must immediately show no match!

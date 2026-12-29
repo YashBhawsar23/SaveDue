@@ -5,6 +5,7 @@ import { useAuth } from "../../auth-hooks.js";
 import { notificationsApi } from "../../lib/notifications-api.js";
 import { queryKeys } from "../../lib/query-keys.js";
 import { ApiRequestError, useAuthExpiryRedirect } from "../../lib/query-utils.js";
+import { useQuickSaveBridge } from "../quick-save/quick-save-context.js";
 import { Link } from "../../router.js";
 import { useRouter } from "../../router-hooks.js";
 import { Alert } from "../ui/Alert.js";
@@ -47,8 +48,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   } = useAuth();
   const handleAuthExpiry = useAuthExpiryRedirect();
   const { location, navigate } = useRouter();
+  const { setOverlayOpen } = useQuickSaveBridge();
   const queryClient = useQueryClient();
   const [drawerOpenForPath, setDrawerOpenForPath] = useState<string | null>(null);
+  const drawerOverlayTokenRef = useRef<symbol>(Symbol("app-shell-mobile-drawer"));
   const [signingOut, setSigningOut] = useState(false);
   const [retryingAuth, setRetryingAuth] = useState(false);
   const signingOutRef = useRef(false);
@@ -98,6 +101,16 @@ export function AppShell({ children }: { children: ReactNode }) {
     },
   });
   const unreadCount = userId ? (unreadQuery.data?.unreadCount ?? 0) : 0;
+
+  // Inform Quick Save explicitly when the in-root mobile drawer is open so
+  // Quick Save becomes inert and excluded from keyboard/assistive-tech focus.
+  useEffect(() => {
+    const token = drawerOverlayTokenRef.current;
+    setOverlayOpen(token, drawerOpen);
+    return () => {
+      setOverlayOpen(token, false);
+    };
+  }, [drawerOpen, setOverlayOpen]);
 
   // Close mobile drawer cleanly when viewport expands to desktop width.
   useEffect(() => {

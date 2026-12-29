@@ -1,9 +1,26 @@
 import { APP_DISPLAY_NAME } from "@saved-resources/shared/constants";
-import { lazy, Suspense, useCallback, useEffect, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { AuthProvider } from "./auth-context.js";
 import { useAuth } from "./auth-hooks.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { Layout } from "./components/Layout.js";
+import {
+  QuickSaveBridgeContext,
+  hasActiveModalDialog,
+  isQuickSaveAutoOpenEligible,
+  isQuickSaveSuppressedRoute,
+  useQuickSaveBridge,
+  type QuickSaveCacheInvalidator,
+} from "./components/quick-save/quick-save-context.js";
 import {
   RouteBoundary,
   RouteContentFocus,
@@ -96,6 +113,8 @@ const loadOwnerDashboardPage = () => import("./pages/OwnerDashboardPage.js");
 const OwnerDashboardPage = lazy(() =>
   loadOwnerDashboardPage().then((m) => ({ default: m.OwnerDashboardPage })),
 );
+const loadQuickSavePanel = () => import("./components/quick-save/QuickSavePanel.js");
+const QuickSavePanel = lazy(loadQuickSavePanel);
 
 function safeDecodePathSegment(segment: string): string | null {
   try {
@@ -449,6 +468,165 @@ function AppRoutes() {
   );
 }
 
+interface QuickSaveHostState {
+  decided: boolean;
+  expanded: boolean;
+  lastPathname: string;
+  lastSessionKey: string | null;
+  hasBeenVisible: boolean;
+}
+
+/**
+ * Document-lifecycle controller for the floating Quick Save panel.
+ * - Opens automatically at most once per qualifying full document load when already authenticated.
+ * - Never auto-reopens on SPA navigation, Back/Forward, search/filter changes, rerenders,
+ *   session revalidation, tab focus, React StrictMode remounts, or fresh sign-in.
+ * - Never persists dismissal flags or drafts in browser storage.
+ */
+function QuickSaveHost() {
+  const { status, account, sessionGeneration } = useAuth();
+  const { location } = useRouter();
+  const { overlayOpen } = useQuickSaveBridge();
+  const pathname = location.pathname;
+
+  const sessionKey =
+    status === "authenticated" && account
+      ? `${account.user.id}:${account.session.id}:${sessionGeneration}`
+      : null;
+  const suppressed = isQuickSaveSuppressedRoute(pathname);
+  const shouldMount = status === "authenticated" && account !== null && sessionKey !== null;
+
+  const [ui, setUi] = useState<QuickSaveHostState>(() => ({
+    decided: false,
+    expanded: false,
+    lastPathname: pathname,
+    lastSessionKey: null,
+    hasBeenVisible: false,
+  }));
+
+  if (status !== "loading") {
+    if (!ui.decided) {
+      const autoOpen =
+        shouldMount && isQuickSaveAutoOpenEligible(pathname) && !hasActiveModalDialog();
+      setUi({
+        decided: true,
+        expanded: autoOpen,
+        lastPathname: pathname,
+        lastSessionKey: sessionKey,
+        hasBeenVisible: shouldMount && !suppressed,
+      });
+    } else {
+      const sessionChanged = ui.lastSessionKey !== sessionKey;
+      const pathnameChanged = ui.lastPathname !== pathname;
+      const nextExpanded = !shouldMount || sessionChanged || pathnameChanged ? false : ui.expanded;
+      const nextVisible = shouldMount ? ui.hasBeenVisible || !suppressed : false;
+      if (
+        sessionChanged ||
+        pathnameChanged ||
+        nextExpanded !== ui.expanded ||
+        nextVisible !== ui.hasBeenVisible
+      ) {
+        setUi({
+          decided: true,
+          expanded: nextExpanded,
+          lastPathname: pathname,
+          lastSessionKey: sessionKey,
+          hasBeenVisible: nextVisible,
+        });
+      }
+    }
+  }
+
+  const handleExpand = useCallback(() => {
+    setUi((prev) => ({ ...prev, expanded: true }));
+  }, []);
+  const handleCollapse = useCallback(() => {
+    setUi((prev) => ({ ...prev, expanded: false }));
+  }, []);
+
+  if (!shouldMount || (!ui.hasBeenVisible && suppressed)) {
+    return null;
+  }
+
+  return (
+    <Suspense fallback={null}>
+      <QuickSavePanel
+        key={sessionKey}
+        userId={account.user.id}
+        accountTimezone={account.preferences.timezone || "UTC"}
+        expanded={ui.expanded}
+        hidden={suppressed}
+        overlayOpen={overlayOpen}
+        onExpand={handleExpand}
+        onCollapse={handleCollapse}
+      />
+    </Suspense>
+  );
+}
+
+function QuickSaveBridgeProvider({ children }: { children: ReactNode }) {
+  const activeRef = useRef<{ token: symbol; fn: QuickSaveCacheInvalidator } | null>(null);
+  const overlayTokensRef = useRef<Set<symbol>>(new Set());
+  const [overlayOpen, setOverlayOpenState] = useState(false);
+
+  const registerCacheInvalidator = useCallback((token: symbol, fn: QuickSaveCacheInvalidator) => {
+    activeRef.current = { token, fn };
+  }, []);
+
+  const unregisterCacheInvalidator = useCallback((token: symbol) => {
+    if (activeRef.current?.token === token) {
+      activeRef.current = null;
+    }
+  }, []);
+
+  const setOverlayOpen = useCallback((token: symbol, open: boolean) => {
+    const tokens = overlayTokensRef.current;
+    const prevSize = tokens.size;
+    if (open) {
+      tokens.add(token);
+    } else {
+      tokens.delete(token);
+    }
+    if (prevSize > 0 !== tokens.size > 0) {
+      setOverlayOpenState(tokens.size > 0);
+    }
+  }, []);
+
+  const notifyResourceCreated = useCallback(
+    async (
+      created: Parameters<QuickSaveCacheInvalidator>[0],
+      userId: string,
+      capturedGen: number,
+    ): Promise<void> => {
+      const active = activeRef.current;
+      if (!active) return;
+      await active.fn(created, userId, capturedGen);
+    },
+    [],
+  );
+
+  const value = useMemo(
+    () => ({
+      registerCacheInvalidator,
+      unregisterCacheInvalidator,
+      notifyResourceCreated,
+      setOverlayOpen,
+      overlayOpen,
+    }),
+    [
+      registerCacheInvalidator,
+      unregisterCacheInvalidator,
+      notifyResourceCreated,
+      setOverlayOpen,
+      overlayOpen,
+    ],
+  );
+
+  return (
+    <QuickSaveBridgeContext.Provider value={value}>{children}</QuickSaveBridgeContext.Provider>
+  );
+}
+
 function SessionBoundary({ children }: { children: ReactNode }) {
   const { clearAll } = useToast();
   const { clearPending } = useDirtyGuard();
@@ -458,7 +636,14 @@ function SessionBoundary({ children }: { children: ReactNode }) {
     clearPending();
   }, [clearAll, clearPending]);
 
-  return <AuthProvider onSessionTransition={handleTransition}>{children}</AuthProvider>;
+  return (
+    <AuthProvider onSessionTransition={handleTransition}>
+      <QuickSaveBridgeProvider>
+        {children}
+        <QuickSaveHost />
+      </QuickSaveBridgeProvider>
+    </AuthProvider>
+  );
 }
 
 export function App() {
