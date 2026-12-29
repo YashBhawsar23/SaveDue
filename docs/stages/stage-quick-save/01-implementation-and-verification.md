@@ -109,3 +109,47 @@ All checks ran locally against isolated PostgreSQL (`127.0.0.1:55432`) and mocke
 - **No cross-tab draft sync:** By design (zero persistent storage), drafts live strictly in memory inside each tab's authenticated session.
 - **Home → App transition:** Saving while authenticated on `/` commits directly to PostgreSQL without a live `QueryClient`; navigating to `/app` or `/app/dashboard` mounts a fresh `UserQueryProvider` and fetches the newly saved item immediately.
 - **Rollback:** Pure frontend change with zero database migrations, API changes, or env changes; reverting the commit restores previous behavior cleanly with zero data impact.
+
+---
+
+## 8. Final Interaction & Verification Remediation
+
+Follow-up targeted refinement on top of `af6908a`:
+
+### Changes Made
+
+- **Keyboard focus management (`QuickSavePanel.tsx`):**
+  - Preserved no automatic focus steal on initial authenticated document-load auto-open.
+  - Added `urlInputRef` and StrictMode-safe focus transfer (clearing `focusOnExpandRef` / `focusLauncherOnCollapseRef` inside the scheduled `setTimeout` callback so React 19 StrictMode effect double-invocation never drops focus transfer).
+  - Clicking the collapsed launcher moves focus to the URL input.
+  - Pressing Escape or clicking Minimise from inside the panel returns focus to the collapsed launcher.
+  - After a successful save, focus returns to the collapsed launcher **only** if focus remained inside the panel when the request settled — never stealing focus if the user moved focus elsewhere during an asynchronous submission.
+  - Active overlays (`overlayOpen` or `hasActiveModalDialog()`) clear pending focus-transfer refs so closing an unrelated drawer or dialog later cannot hijack focus back to Quick Save.
+- **Mobile drawer & blocking-dialog interaction (`quick-save-context.ts`, `AppShell.tsx`, `App.tsx`, `QuickSavePanel.tsx`):**
+  - Existing `Modal` / `ConfirmDialog` and `HomeHeader` mobile drawer already mark `#root` `inert`, isolating Quick Save automatically.
+  - `AppShell`'s mobile navigation drawer renders inside `#root`, so it now explicitly reports open state via `QuickSaveBridgeContext.setOverlayOpen(token, drawerOpen)` (zero polling, cleanup resets on unmount).
+  - While `overlayOpen` is active, both collapsed and expanded Quick Save wrappers set `inert` and `aria-hidden="true"`, and panel Escape handling is guarded. Draft state survives untouched and closing a drawer or dialog never auto-reopens Quick Save.
+- **Pinned action footer layout (`QuickSavePanel.tsx`):**
+  - Converted the floating `<aside>` to a bounded flex column (`max-h-[min(78dvh,36rem)]` mobile, `sm:max-h-[min(82dvh,38rem)]` desktop) with a pinned header, scrollable middle fields region (`overflow-y-auto overscroll-contain`), and pinned action footer (`data-testid="floating-quick-save-footer"`) holding `Save link`, `Full form`, and conditional `Discard draft`.
+  - Keeps the primary action immediately accessible at `320x568`, `390x844`, and short viewports even with both Private note and Reminder expanded, without obscuring fields or becoming a full-screen modal.
+- **`SESSION_CONTEXT_MISMATCH` handling on public `/` (`api.ts`, `QuickSavePanel.tsx`):**
+  - Our new unit test caught that `api.ts` clears the session synchronously via `contextMismatchListener()` before returning `409 SESSION_CONTEXT_MISMATCH` to callers. On protected routes, `ProtectedShell` redirects to `/sign-in`; on `/`, `QuickSavePanel`'s `!isCurrentSession()` early return exited silently without navigating to `/sign-in`.
+  - Added optional `contextMismatchHandled?: boolean` to `ApiResult` (set only when that exact request triggered `contextMismatchListener()` for the active session). `QuickSavePanel` redirects to `/sign-in` when `res.contextMismatchHandled` is `true`, without redirecting a newer session or an intentional sign-out.
+- **Expanded tests (`apps/web/src/quick-save.test.tsx`, `tests/e2e/quick-save.spec.ts`):**
+  - Unit/component coverage expanded from 7 to **13 tests**: StrictMode focus transfer, async focus non-steal, URL-only & URL+note payloads, genuine mounted `User A → User B` session switch via `BroadcastChannel("savedue-auth-events")` without unmounting `<App />`, `SESSION_CONTEXT_MISMATCH` (`409`) redirect to `/sign-in`, network error & HTTP `429` draft recovery, and `AppShell` mobile drawer `inert` / `aria-hidden`.
+  - Playwright E2E coverage expanded with actual `page.reload()` on `/` and `/app`, newly opened authenticated tab (`context.newPage()`), URL-only save from `/` persisting to Library, immediate `/app` cache consistency without reload, network abort + HTTP `429` recovery, blocking `ConfirmDialog` (`#root` `inert`) & `AppShell` mobile drawer inertness/draft survival, launcher-to-URL focus check, and sticky footer bounding-box assertions across 320–1440px with both note and reminder expanded.
+
+### Verification Results (Final Remediation)
+
+- **Prettier (`npx prettier --check --end-of-line auto .`):** Passed.
+- **ESLint (`npm run lint`):** Passed (`0` errors, `0` warnings).
+- **Typecheck (`npm run typecheck`):** Passed across all 5 workspaces.
+- **Production Build (`npm run build`):** Passed (`QuickSavePanel` chunk `10.97 kB` / `4.00 kB` gz; `index` `354.03 kB` / `105.56 kB` gz).
+- **Unit & Component Tests (`npm test`):** **67/67 files, 497/497 tests passed** (`81.45s`), including `quick-save.test.tsx` (`13/13` passed).
+- **Playwright E2E (`npm run test:e2e`, default settings against isolated local PostgreSQL `127.0.0.1:55432`):**
+  - **13/15 passed** on the initial full run.
+  - `tests/e2e/quick-save.spec.ts` hit two initial test-script selector typos (`getByLabelText` instead of Playwright `getByLabel`, then matching the path instead of fallback hostname label on the Delete button). After fixing only those test selectors, `tests/e2e/quick-save.spec.ts` passed **1/1 (`33.9s`)** with zero serious axe violations, zero horizontal overflow, verified sticky footer bounds at 320–1440px, and refreshed screenshots `01`–`06`.
+  - `tests/e2e/auth.spec.ts:244` exceeded its default `45.0s` budget at step 8.5 of 9 (`sign in with new password` after multiple real OWASP `N=32768, r=8, p=3` scrypt hashes and axe scans). Diagnostic rerun with CLI `--timeout=90000` (no config or assertion changes, no security weakening) passed **1/1 in `57.4s`**, confirming no functional regression.
+- **Dependency Audit (`npm audit --audit-level=low`):** `0 vulnerabilities`.
+- **`git diff --check`:** Passed.
+- **Visual inspection:** All 6 refreshed screenshots under `docs/stages/stage-quick-save/screenshots/` inspected; pinned action footer is cleanly visible at desktop (`1440x900`), mobile (`390x844`), and narrow mobile (`320x568`) with both Private note and Reminder expanded. Regenerated historical stage screenshots were restored untouched.

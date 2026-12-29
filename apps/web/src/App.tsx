@@ -18,6 +18,7 @@ import {
   hasActiveModalDialog,
   isQuickSaveAutoOpenEligible,
   isQuickSaveSuppressedRoute,
+  useQuickSaveBridge,
   type QuickSaveCacheInvalidator,
 } from "./components/quick-save/quick-save-context.js";
 import {
@@ -485,6 +486,7 @@ interface QuickSaveHostState {
 function QuickSaveHost() {
   const { status, account, sessionGeneration } = useAuth();
   const { location } = useRouter();
+  const { overlayOpen } = useQuickSaveBridge();
   const pathname = location.pathname;
 
   const sessionKey =
@@ -554,6 +556,7 @@ function QuickSaveHost() {
         accountTimezone={account.preferences.timezone || "UTC"}
         expanded={ui.expanded}
         hidden={suppressed}
+        overlayOpen={overlayOpen}
         onExpand={handleExpand}
         onCollapse={handleCollapse}
       />
@@ -563,6 +566,8 @@ function QuickSaveHost() {
 
 function QuickSaveBridgeProvider({ children }: { children: ReactNode }) {
   const activeRef = useRef<{ token: symbol; fn: QuickSaveCacheInvalidator } | null>(null);
+  const overlayTokensRef = useRef<Set<symbol>>(new Set());
+  const [overlayOpen, setOverlayOpenState] = useState(false);
 
   const registerCacheInvalidator = useCallback((token: symbol, fn: QuickSaveCacheInvalidator) => {
     activeRef.current = { token, fn };
@@ -571,6 +576,19 @@ function QuickSaveBridgeProvider({ children }: { children: ReactNode }) {
   const unregisterCacheInvalidator = useCallback((token: symbol) => {
     if (activeRef.current?.token === token) {
       activeRef.current = null;
+    }
+  }, []);
+
+  const setOverlayOpen = useCallback((token: symbol, open: boolean) => {
+    const tokens = overlayTokensRef.current;
+    const prevSize = tokens.size;
+    if (open) {
+      tokens.add(token);
+    } else {
+      tokens.delete(token);
+    }
+    if (prevSize > 0 !== tokens.size > 0) {
+      setOverlayOpenState(tokens.size > 0);
     }
   }, []);
 
@@ -588,8 +606,20 @@ function QuickSaveBridgeProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo(
-    () => ({ registerCacheInvalidator, unregisterCacheInvalidator, notifyResourceCreated }),
-    [registerCacheInvalidator, unregisterCacheInvalidator, notifyResourceCreated],
+    () => ({
+      registerCacheInvalidator,
+      unregisterCacheInvalidator,
+      notifyResourceCreated,
+      setOverlayOpen,
+      overlayOpen,
+    }),
+    [
+      registerCacheInvalidator,
+      unregisterCacheInvalidator,
+      notifyResourceCreated,
+      setOverlayOpen,
+      overlayOpen,
+    ],
   );
 
   return (

@@ -20,6 +20,8 @@ export interface QuickSaveBridgeValue {
     userId: string,
     capturedGen: number,
   ) => Promise<void>;
+  setOverlayOpen: (token: symbol, open: boolean) => void;
+  overlayOpen: boolean;
 }
 
 const noop = () => {};
@@ -28,6 +30,8 @@ export const QuickSaveBridgeContext = createContext<QuickSaveBridgeValue>({
   registerCacheInvalidator: noop,
   unregisterCacheInvalidator: noop,
   notifyResourceCreated: async () => {},
+  setOverlayOpen: noop,
+  overlayOpen: false,
 });
 
 export function useQuickSaveBridge(): QuickSaveBridgeValue {

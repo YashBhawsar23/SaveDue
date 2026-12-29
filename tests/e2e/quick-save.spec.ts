@@ -251,6 +251,18 @@ test.describe("Floating Quick Save panel — lifecycle, flows, responsive, axe &
     await expectNoSeriousAxeViolations(page, "home-desktop-expanded");
     await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "01-desktop-homepage-expanded.png") });
 
+    // Actual page.reload() on authenticated `/` also opens automatically.
+    await page.reload();
+    await expect(page.getByTestId("floating-quick-save-expanded")).toBeVisible();
+
+    // URL-only save directly from authenticated `/` persists to Library.
+    const homeUrlOnly = "https://example.com/qs-home-url-only-save";
+    const homePanel = page.getByTestId("floating-quick-save-expanded");
+    await homePanel.getByLabel(/Link URL/i).fill(homeUrlOnly);
+    await homePanel.getByRole("button", { name: "Save link" }).click();
+    await expect(page.getByText("Link saved.")).toBeVisible();
+    await expect(page.getByTestId("floating-quick-save-collapsed")).toBeVisible();
+
     // Confirm zero browser storage persistence.
     const storageCounts = await page.evaluate(() => ({
       local: window.localStorage.length,
@@ -258,9 +270,20 @@ test.describe("Floating Quick Save panel — lifecycle, flows, responsive, axe &
     }));
     expect(storageCounts).toEqual({ local: 0, session: 0 });
 
-    // 4. Genuine refresh on `/app` opens automatically; internal nav collapses without reopening.
+    // Newly opened authenticated tab also auto-opens Quick Save.
+    const secondTab = await page.context().newPage();
+    await secondTab.goto(`${APP_URL}/app`);
+    await expect(secondTab.getByTestId("floating-quick-save-expanded")).toBeVisible();
+    await secondTab.close();
+
+    // 4. Navigate to `/app`: URL-only link saved from `/` is present; actual reload auto-opens.
     await page.goto(`${APP_URL}/app`);
     await expect(page.getByTestId("floating-quick-save-expanded")).toBeVisible();
+    await expect(page.getByText("qs-home-url-only-save")).toBeVisible();
+    await page.reload();
+    await expect(page.getByTestId("floating-quick-save-expanded")).toBeVisible();
+
+    // Internal nav collapses without reopening.
     await page.getByRole("link", { name: "Categories" }).click();
     await expect(page).toHaveURL(/\/app\/categories$/);
     await expect(page.getByTestId("floating-quick-save-collapsed")).toBeVisible();
@@ -268,9 +291,35 @@ test.describe("Floating Quick Save panel — lifecycle, flows, responsive, axe &
     await expect(page).toHaveURL(/\/app$/);
     await expect(page.getByTestId("floating-quick-save-collapsed")).toBeVisible();
 
-    // Reopen manually, expand note & reminder, verify axe + screenshot.
+    // Deliberate click on launcher transfers focus to URL input.
     await page.getByRole("button", { name: "Open quick save" }).click();
     const panel = page.getByTestId("floating-quick-save-expanded");
+    await expect(panel.getByLabel(/Link URL/i)).toBeFocused();
+
+    // Network error abort and HTTP 429 recovery without losing draft.
+    let interceptedAttempts = 0;
+    const postIntercept = async (route: import("@playwright/test").Route) => {
+      if (route.request().method() !== "POST") {
+        await route.continue();
+        return;
+      }
+      interceptedAttempts += 1;
+      if (interceptedAttempts === 1) {
+        await route.abort("failed");
+        return;
+      }
+      await route.fulfill({
+        status: 429,
+        contentType: "application/json",
+        body: JSON.stringify({
+          error: {
+            code: "RATE_LIMITED",
+            message: "Too many save attempts. Please wait a moment.",
+          },
+        }),
+      });
+    };
+    await page.route("**/api/resources", postIntercept);
     await panel
       .getByLabel(/Link URL/i)
       .fill("https://example.com/qs-long-article-with-context-path/deep/nested/section");
@@ -278,6 +327,19 @@ test.describe("Floating Quick Save panel — lifecycle, flows, responsive, axe &
     await panel
       .getByLabel("Private note")
       .fill("Remember to benchmark the query plan and compare indexes.");
+    await panel.getByRole("button", { name: "Save link" }).click();
+    await expect(panel.getByRole("alert").first()).toBeVisible();
+    await expect(panel.getByLabel("Private note")).toHaveValue(
+      "Remember to benchmark the query plan and compare indexes.",
+    );
+    await panel.getByRole("button", { name: "Save link" }).click();
+    await expect(panel.getByRole("alert").first()).toBeVisible();
+    await expect(panel.getByLabel("Private note")).toHaveValue(
+      "Remember to benchmark the query plan and compare indexes.",
+    );
+    await page.unroute("**/api/resources", postIntercept);
+
+    // Expand reminder too, verify axe + screenshot.
     await panel.getByRole("button", { name: "Set a reminder" }).click();
     await panel.getByRole("button", { name: "Tomorrow 09:00" }).click();
     await expectNoSeriousAxeViolations(page, "library-desktop-note-reminder");
@@ -285,14 +347,43 @@ test.describe("Floating Quick Save panel — lifecycle, flows, responsive, axe &
       path: path.join(SCREENSHOTS_DIR, "02-desktop-library-note-reminder.png"),
     });
 
-    // Save URL + note + reminder -> toast appears cleanly above collapsed launcher!
+    // Save URL + note + reminder -> toast appears cleanly above collapsed launcher,
+    // AND new item appears IMMEDIATELY on `/app` without reload (cache consistency).
     await panel.getByRole("button", { name: "Save link" }).click();
     await expect(page.getByText("Link saved.")).toBeVisible();
     await expect(page.getByTestId("floating-quick-save-collapsed")).toBeVisible();
+    await expect(page.getByText(/qs-long-article-with-context-path/i).first()).toBeVisible();
     await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "03-desktop-collapsed-toast.png") });
 
-    // Confirm duplicate handling preserves note draft and offers Open existing saved link.
+    // Blocking confirmation dialog: keep draft in collapsed Quick Save, open Delete ConfirmDialog,
+    // confirm #root becomes inert, cancel dialog, confirm no auto-reopen and draft survives.
     await page.getByRole("button", { name: "Open quick save" }).click();
+    const preDialogPanel = page.getByTestId("floating-quick-save-expanded");
+    await preDialogPanel.getByLabel(/Link URL/i).fill("https://example.com/draft-across-dialog");
+    await preDialogPanel.getByRole("button", { name: "Minimise quick save" }).click();
+    await expect(page.getByTestId("floating-quick-save-collapsed")).toBeVisible();
+
+    await page
+      .getByRole("button", { name: /^Delete /i })
+      .first()
+      .click();
+    const dialog = page.getByRole("dialog", { name: "Delete this link?" });
+    await expect(dialog).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() => document.getElementById("root")?.hasAttribute("inert") ?? false),
+      )
+      .toBe(true);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByTestId("floating-quick-save-collapsed")).toBeVisible();
+    await expect(page.getByTestId("floating-quick-save-expanded")).toHaveCount(0);
+    await page.getByRole("button", { name: "Open quick save (unsaved draft)" }).click();
+    await expect(
+      page.getByTestId("floating-quick-save-expanded").getByLabel(/Link URL/i),
+    ).toHaveValue("https://example.com/draft-across-dialog");
+
+    // Confirm duplicate handling preserves note draft and offers Open existing saved link.
     const dupPanel = page.getByTestId("floating-quick-save-expanded");
     await dupPanel
       .getByLabel(/Link URL/i)
@@ -314,7 +405,10 @@ test.describe("Floating Quick Save panel — lifecycle, flows, responsive, axe &
     await expect(dupPanel.getByRole("alert").first()).toBeVisible();
     await dupPanel.getByRole("button", { name: "Discard draft" }).click();
 
-    // Responsive sweep across 320, 390, 768, 1024, 1440 + short viewport height.
+    // Responsive sweep across 320, 390, 768, 1024, 1440 with BOTH note and reminder expanded,
+    // verifying the sticky action footer stays visible and panel is never a full-screen modal.
+    await dupPanel.getByRole("button", { name: "Add a private note" }).click();
+    await dupPanel.getByRole("button", { name: "Set a reminder" }).click();
     for (const [w, h] of [
       [1440, 900],
       [1024, 768],
@@ -324,6 +418,21 @@ test.describe("Floating Quick Save panel — lifecycle, flows, responsive, axe &
     ] as const) {
       await page.setViewportSize({ width: w, height: h });
       await expectNoHorizontalOverflow(page, `expanded-${w}x${h}`);
+      const asideBox = await dupPanel.locator("aside").boundingBox();
+      const footerBox = await dupPanel.getByTestId("floating-quick-save-footer").boundingBox();
+      const saveBtnBox = await dupPanel.getByRole("button", { name: "Save link" }).boundingBox();
+      expect(asideBox, `aside box at ${w}x${h}`).not.toBeNull();
+      expect(footerBox, `footer box at ${w}x${h}`).not.toBeNull();
+      expect(saveBtnBox, `save btn box at ${w}x${h}`).not.toBeNull();
+      expect(asideBox!.height, `panel height < viewport at ${w}x${h}`).toBeLessThan(h);
+      expect(
+        footerBox!.y + footerBox!.height,
+        `footer inside viewport at ${w}x${h}`,
+      ).toBeLessThanOrEqual(h + 1);
+      expect(saveBtnBox!.y, `save btn top >= 0 at ${w}x${h}`).toBeGreaterThanOrEqual(0);
+      expect(saveBtnBox!.y + saveBtnBox!.height, `save btn bottom <= ${h}`).toBeLessThanOrEqual(
+        h + 1,
+      );
       if (w === 390) {
         await expectNoSeriousAxeViolations(page, "mobile-390-expanded");
         await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "05-mobile-390-expanded.png") });
@@ -333,6 +442,24 @@ test.describe("Floating Quick Save panel — lifecycle, flows, responsive, axe &
         await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "06-mobile-320-expanded.png") });
       }
     }
+
+    // Mobile drawer interaction at 390x844: Quick Save becomes inert and draft survives without auto-reopen.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await dupPanel.getByLabel(/Link URL/i).fill("https://example.com/mobile-drawer-draft");
+    await dupPanel.getByRole("button", { name: "Minimise quick save" }).click();
+    const collapsedMobile = page.getByTestId("floating-quick-save-collapsed");
+    await expect(collapsedMobile).toBeVisible();
+    await page.getByRole("button", { name: "Open navigation menu" }).click();
+    await expect(page.getByRole("dialog", { name: "Navigation menu" })).toBeVisible();
+    await expect(collapsedMobile).toHaveAttribute("inert", /.*/);
+    await expect(collapsedMobile).toHaveAttribute("aria-hidden", "true");
+    await page.getByRole("button", { name: "Close navigation menu" }).click();
+    await expect(collapsedMobile).not.toHaveAttribute("inert");
+    await expect(page.getByTestId("floating-quick-save-expanded")).toHaveCount(0);
+    await page.getByRole("button", { name: "Open quick save (unsaved draft)" }).click();
+    await expect(
+      page.getByTestId("floating-quick-save-expanded").getByLabel(/Link URL/i),
+    ).toHaveValue("https://example.com/mobile-drawer-draft");
 
     // Suppressed dedicated creation form route hides Quick Save.
     await page.setViewportSize({ width: 1440, height: 900 });

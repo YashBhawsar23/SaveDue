@@ -548,4 +548,307 @@ describe("Floating Quick Save panel lifecycle, creation, privacy, and session sa
     expect(document.body.textContent).not.toContain("Alice private secret note");
     expect(document.body.textContent).not.toContain("private-alice-url");
   });
+
+  it("manages keyboard focus deliberately without stealing focus on auto-open or async completion under StrictMode", async () => {
+    const deferred = createDeferred<Response>();
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      buildDefaultFetch({
+        create: async () => deferred.promise,
+      }),
+    );
+
+    window.history.replaceState(null, "", "/");
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+
+    // Auto-open on initial document load must NOT steal focus.
+    const panel = await screen.findByTestId("floating-quick-save-expanded", undefined, {
+      timeout: 5_000,
+    });
+    expect(document.activeElement).not.toBe(within(panel).getByLabelText(/Link URL/i));
+
+    // Minimise via Escape from inside the panel -> focus returns to collapsed launcher.
+    within(panel)
+      .getByLabelText(/Link URL/i)
+      .focus();
+    fireEvent.keyDown(within(panel).getByLabelText(/Link URL/i), { key: "Escape" });
+    const launcher = await screen.findByRole("button", { name: "Open quick save" });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(launcher);
+    });
+
+    // Deliberately activating collapsed launcher transfers focus to URL input (even in StrictMode).
+    fireEvent.click(launcher);
+    const reopened = await screen.findByTestId("floating-quick-save-expanded");
+    const urlInput = within(reopened).getByLabelText(/Link URL/i);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(urlInput);
+    });
+
+    // Submitting while focus is inside the panel, then moving focus elsewhere mid-flight,
+    // must NOT steal focus back to the collapsed launcher when the save finishes.
+    fireEvent.change(urlInput, { target: { value: "https://example.com/async-focus" } });
+    const submitBtn = within(reopened).getByRole("button", { name: "Save link" });
+    submitBtn.focus();
+    fireEvent.click(submitBtn);
+    await waitFor(() => {
+      expect(within(reopened).getByRole("button", { name: "Saving..." })).toBeDisabled();
+    });
+
+    const externalTarget = screen
+      .getAllByRole("link")
+      .find((el) => !reopened.contains(el) && el.textContent?.trim().length);
+    expect(externalTarget).toBeDefined();
+    externalTarget!.focus();
+    expect(document.activeElement).toBe(externalTarget);
+
+    deferred.resolve(mockJson(makeResourceDetail({ id: "res-async-focus" }), 201));
+    expect(await screen.findByText("Link saved.")).toBeInTheDocument();
+    expect(await screen.findByTestId("floating-quick-save-collapsed")).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(document.activeElement).toBe(externalTarget);
+  });
+
+  it("returns focus to the collapsed launcher after successful save when focus stayed inside the panel", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      buildDefaultFetch({
+        create: async (_url, init) => {
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          expect(body).toEqual({ url: "https://example.com/url-only" });
+          return mockJson(
+            makeResourceDetail({ id: "res-url-only", originalUrl: "https://example.com/url-only" }),
+            201,
+          );
+        },
+      }),
+    );
+
+    window.history.replaceState(null, "", "/");
+    render(<App />);
+
+    const panel = await screen.findByTestId("floating-quick-save-expanded", undefined, {
+      timeout: 5_000,
+    });
+    const urlInput = within(panel).getByLabelText(/Link URL/i);
+    urlInput.focus();
+    fireEvent.change(urlInput, { target: { value: "https://example.com/url-only" } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Save link" }));
+
+    expect(await screen.findByText("Link saved.")).toBeInTheDocument();
+    const launcher = await screen.findByRole("button", { name: "Open quick save" });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(launcher);
+    });
+  });
+
+  it("isolates a genuine mounted User A -> User B session switch and drops stale User A completions", async () => {
+    const staleCreate = createDeferred<Response>();
+    let currentMe = ALICE_ME;
+    let createCalls = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      buildDefaultFetch({
+        me: () => mockJson(currentMe),
+        create: async () => {
+          createCalls += 1;
+          return staleCreate.promise;
+        },
+      }),
+    );
+
+    window.history.replaceState(null, "", "/");
+    render(<App />);
+
+    const alicePanel = await screen.findByTestId("floating-quick-save-expanded", undefined, {
+      timeout: 5_000,
+    });
+    fireEvent.change(within(alicePanel).getByLabelText(/Link URL/i), {
+      target: { value: "https://example.com/alice-secret-switch" },
+    });
+    fireEvent.click(within(alicePanel).getByRole("button", { name: "Add a private note" }));
+    fireEvent.change(within(alicePanel).getByLabelText("Private note"), {
+      target: { value: "Alice confidential note" },
+    });
+    fireEvent.click(within(alicePanel).getByRole("button", { name: "Save link" }));
+    await waitFor(() => expect(createCalls).toBe(1));
+
+    // Switch session in place while <App /> remains mounted via BroadcastChannel.
+    currentMe = BOB_ME;
+    const sender = new BroadcastChannel("savedue-auth-events");
+    sender.postMessage({ type: "signed-in", at: Date.now() });
+    sender.close();
+
+    // Wait for Bob's fresh session mount; Alice's draft must be completely gone.
+    await waitFor(() => {
+      expect(document.body.textContent).not.toContain("Alice confidential note");
+      expect(document.body.textContent).not.toContain("alice-secret-switch");
+    });
+
+    // Reopen Quick Save as Bob (if collapsed after session change) so we also verify
+    // stale Alice completion never collapses Bob's active panel.
+    const bobLauncher = screen.queryByRole("button", { name: /Open quick save/i });
+    if (bobLauncher) {
+      fireEvent.click(bobLauncher);
+    }
+    const bobPanel = await screen.findByTestId("floating-quick-save-expanded", undefined, {
+      timeout: 5_000,
+    });
+    expect(within(bobPanel).getByLabelText(/Link URL/i)).toHaveValue("");
+    expect(within(bobPanel).queryByLabelText("Private note")).not.toBeInTheDocument();
+
+    // Now resolve Alice's stale in-flight request while Bob is actively mounted.
+    staleCreate.resolve(
+      mockJson(
+        makeResourceDetail({
+          id: "stale-alice-res",
+          originalUrl: "https://example.com/alice-secret-switch",
+          note: "Alice confidential note",
+        }),
+        201,
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(screen.queryByText("Link saved.")).not.toBeInTheDocument();
+    expect(screen.getByTestId("floating-quick-save-expanded")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("Alice confidential note");
+    expect(document.body.textContent).not.toContain("alice-secret-switch");
+  });
+
+  it("handles SESSION_CONTEXT_MISMATCH (409) by clearing session and navigating to /sign-in", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      buildDefaultFetch({
+        create: async () =>
+          mockJson(
+            {
+              error: {
+                code: "SESSION_CONTEXT_MISMATCH",
+                message: "Your active session changed.",
+              },
+            },
+            409,
+          ),
+      }),
+    );
+
+    window.history.replaceState(null, "", "/");
+    render(<App />);
+
+    const panel = await screen.findByTestId("floating-quick-save-expanded", undefined, {
+      timeout: 5_000,
+    });
+    fireEvent.change(within(panel).getByLabelText(/Link URL/i), {
+      target: { value: "https://example.com/mismatch" },
+    });
+    fireEvent.click(within(panel).getByRole("button", { name: "Save link" }));
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/sign-in");
+    });
+    expect(screen.queryByTestId("floating-quick-save-expanded")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("floating-quick-save-collapsed")).not.toBeInTheDocument();
+  });
+
+  it("recovers from network failure and HTTP 429 rate limit without losing draft and sends URL + note payload cleanly", async () => {
+    let attempt = 0;
+    const payloads: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      buildDefaultFetch({
+        create: async (_url, init) => {
+          attempt += 1;
+          payloads.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          if (attempt === 1) {
+            throw new TypeError("Failed to fetch");
+          }
+          if (attempt === 2) {
+            return mockJson(
+              {
+                error: {
+                  code: "RATE_LIMITED",
+                  message: "Too many save attempts. Please wait a moment.",
+                },
+              },
+              429,
+            );
+          }
+          return mockJson(
+            makeResourceDetail({
+              id: "res-retry-ok",
+              originalUrl: "https://example.com/retry-note",
+              hasNote: true,
+              note: "Keep across retries",
+            }),
+            201,
+          );
+        },
+      }),
+    );
+
+    window.history.replaceState(null, "", "/");
+    render(<App />);
+
+    const panel = await screen.findByTestId("floating-quick-save-expanded", undefined, {
+      timeout: 5_000,
+    });
+    const q = within(panel);
+    fireEvent.change(q.getByLabelText(/Link URL/i), {
+      target: { value: "https://example.com/retry-note" },
+    });
+    fireEvent.click(q.getByRole("button", { name: "Add a private note" }));
+    fireEvent.change(q.getByLabelText("Private note"), {
+      target: { value: "Keep across retries" },
+    });
+
+    // Attempt 1: network failure preserves draft.
+    fireEvent.click(q.getByRole("button", { name: "Save link" }));
+    expect(await q.findByRole("alert")).toBeInTheDocument();
+    expect(q.getByLabelText(/Link URL/i)).toHaveValue("https://example.com/retry-note");
+    expect(q.getByLabelText("Private note")).toHaveValue("Keep across retries");
+
+    // Attempt 2: HTTP 429 preserves draft.
+    fireEvent.click(q.getByRole("button", { name: "Save link" }));
+    expect(await q.findByRole("alert")).toBeInTheDocument();
+    expect(q.getByLabelText(/Link URL/i)).toHaveValue("https://example.com/retry-note");
+    expect(q.getByLabelText("Private note")).toHaveValue("Keep across retries");
+
+    // Attempt 3: succeeds with exact URL + note payload (no reminder).
+    fireEvent.click(q.getByRole("button", { name: "Save link" }));
+    expect(await screen.findByText("Link saved.")).toBeInTheDocument();
+    expect(payloads[2]).toEqual({
+      url: "https://example.com/retry-note",
+      note: "Keep across retries",
+    });
+  });
+
+  it("marks Quick Save inert and aria-hidden while the AppShell mobile navigation drawer is open", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(buildDefaultFetch());
+    window.history.replaceState(null, "", "/app");
+    render(<App />);
+
+    const panel = await screen.findByTestId("floating-quick-save-expanded");
+    expect(panel).not.toHaveAttribute("inert");
+    expect(panel).not.toHaveAttribute("aria-hidden");
+
+    fireEvent.change(within(panel).getByLabelText(/Link URL/i), {
+      target: { value: "https://example.com/drawer-draft" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation menu" }));
+    await waitFor(() => {
+      expect(panel).toHaveAttribute("inert");
+      expect(panel).toHaveAttribute("aria-hidden", "true");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Close navigation menu" }));
+    await waitFor(() => {
+      expect(panel).not.toHaveAttribute("inert");
+      expect(panel).not.toHaveAttribute("aria-hidden");
+    });
+    expect(within(panel).getByLabelText(/Link URL/i)).toHaveValue(
+      "https://example.com/drawer-draft",
+    );
+  });
 });

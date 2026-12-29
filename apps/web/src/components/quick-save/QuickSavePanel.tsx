@@ -70,6 +70,7 @@ export interface QuickSavePanelProps {
   accountTimezone: string;
   expanded: boolean;
   hidden?: boolean;
+  overlayOpen?: boolean;
   onExpand: () => void;
   onCollapse: () => void;
 }
@@ -87,6 +88,7 @@ export function QuickSavePanel({
   accountTimezone,
   expanded,
   hidden = false,
+  overlayOpen = false,
   onExpand,
   onCollapse,
 }: QuickSavePanelProps) {
@@ -96,10 +98,14 @@ export function QuickSavePanel({
   const toast = useToast();
 
   const headingId = useId();
+  const formId = useId();
   const panelRef = useRef<HTMLElement>(null);
   const launcherRef = useRef<HTMLButtonElement>(null);
+  const urlInputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const submittingRef = useRef(false);
+  const focusOnExpandRef = useRef(false);
+  const focusLauncherOnCollapseRef = useRef(false);
 
   const [url, setUrl] = useState("");
   const [noteOpen, setNoteOpen] = useState(false);
@@ -173,18 +179,54 @@ export function QuickSavePanel({
     setDuplicateId(null);
   };
 
-  const handleMinimise = () => {
-    const focusWasInside = Boolean(panelRef.current?.contains(document.activeElement));
-    onCollapse();
-    if (focusWasInside) {
-      window.setTimeout(() => {
-        launcherRef.current?.focus();
-      }, 0);
+  // Deliberate keyboard focus transfers:
+  // - Never steal focus on initial authenticated document-load auto-open.
+  // - Focus URL input only when user explicitly activates the collapsed launcher.
+  // - Return focus to launcher only when user minimised/escaped from inside panel
+  //   or after a save whose originating focus remained inside the panel.
+  useEffect(() => {
+    if (hidden || overlayOpen || hasActiveModalDialog()) {
+      focusOnExpandRef.current = false;
+      focusLauncherOnCollapseRef.current = false;
+      return;
     }
+    if (expanded && focusOnExpandRef.current) {
+      const timer = window.setTimeout(() => {
+        focusOnExpandRef.current = false;
+        if (!hasActiveModalDialog() && urlInputRef.current?.isConnected) {
+          urlInputRef.current.focus();
+        }
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+    if (!expanded && focusLauncherOnCollapseRef.current) {
+      const timer = window.setTimeout(() => {
+        focusLauncherOnCollapseRef.current = false;
+        if (!hasActiveModalDialog() && launcherRef.current?.isConnected) {
+          launcherRef.current.focus();
+        }
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [expanded, hidden, overlayOpen]);
+
+  const handleLauncherClick = () => {
+    focusLauncherOnCollapseRef.current = false;
+    focusOnExpandRef.current = true;
+    onExpand();
+  };
+
+  const handleMinimise = () => {
+    focusOnExpandRef.current = false;
+    if (panelRef.current?.contains(document.activeElement)) {
+      focusLauncherOnCollapseRef.current = true;
+    }
+    onCollapse();
   };
 
   const handlePanelKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === "Escape" && !hasActiveModalDialog()) {
+    if (event.key === "Escape" && !overlayOpen && !hasActiveModalDialog()) {
       event.stopPropagation();
       event.preventDefault();
       handleMinimise();
@@ -255,6 +297,10 @@ export function QuickSavePanel({
       submittingRef.current = false;
     }
 
+    if (res.contextMismatchHandled) {
+      navigate("/sign-in", { replace: true, bypassDirty: true });
+      return;
+    }
     if (!isCurrentSession(capturedGen, userId)) {
       return;
     }
@@ -284,6 +330,11 @@ export function QuickSavePanel({
       return;
     }
 
+    const focusWasInsideOnSuccess = Boolean(panelRef.current?.contains(document.activeElement));
+    focusOnExpandRef.current = false;
+    if (focusWasInsideOnSuccess && !overlayOpen && !hasActiveModalDialog()) {
+      focusLauncherOnCollapseRef.current = true;
+    }
     clearDraftState();
     onCollapse();
     void notifyResourceCreated(res.data, userId, capturedGen);
@@ -303,12 +354,14 @@ export function QuickSavePanel({
       <div
         ref={containerRef}
         data-testid="floating-quick-save-collapsed"
+        inert={overlayOpen || undefined}
+        aria-hidden={overlayOpen || undefined}
         className="fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-30"
       >
         <button
           ref={launcherRef}
           type="button"
-          onClick={onExpand}
+          onClick={handleLauncherClick}
           aria-expanded={false}
           aria-label={hasDraft ? "Open quick save (unsaved draft)" : "Open quick save"}
           className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full border-2 border-ink bg-accent px-4 py-2 text-sm font-semibold whitespace-nowrap text-accent-ink shadow-[3px_3px_0_0_var(--color-ink)] transition-transform duration-150 hover:bg-accent-hover active:translate-x-[1px] active:translate-y-[1px] active:shadow-[1px_1px_0_0_var(--color-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none"
@@ -330,15 +383,17 @@ export function QuickSavePanel({
     <div
       ref={containerRef}
       data-testid="floating-quick-save-expanded"
+      inert={overlayOpen || undefined}
+      aria-hidden={overlayOpen || undefined}
       className="fixed right-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 z-30 sm:right-4 sm:bottom-4 sm:left-auto sm:w-[min(360px,calc(100vw-2rem))]"
     >
       <aside
         ref={panelRef}
         aria-labelledby={headingId}
         onKeyDown={handlePanelKeyDown}
-        className="max-h-[min(78dvh,36rem)] overflow-y-auto overscroll-contain rounded-2xl border-2 border-ink bg-surface p-4 shadow-[4px_4px_0_0_var(--color-ink)] transition-opacity duration-150 sm:max-h-[min(82dvh,38rem)] motion-reduce:transition-none"
+        className="flex max-h-[min(78dvh,36rem)] flex-col overflow-hidden rounded-2xl border-2 border-ink bg-surface shadow-[4px_4px_0_0_var(--color-ink)] transition-opacity duration-150 sm:max-h-[min(82dvh,38rem)] motion-reduce:transition-none"
       >
-        <div className="flex items-start justify-between gap-2">
+        <div className="flex shrink-0 items-start justify-between gap-2 border-b border-border/70 px-4 pt-3.5 pb-2.5">
           <div className="min-w-0">
             <h2
               id={headingId}
@@ -366,171 +421,184 @@ export function QuickSavePanel({
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} noValidate className="mt-3 space-y-3">
-          {error ? (
-            <Alert tone="error">
-              <p className="text-xs leading-snug">{error}</p>
-              {duplicateId ? (
-                <p className="mt-1.5">
-                  <Link
-                    to={`/app/resources/${encodeURIComponent(duplicateId)}`}
-                    onClick={handleOpenExisting}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-accent underline underline-offset-2 hover:text-accent-hover"
-                  >
-                    <span>Open existing saved link</span>
-                    <IconExternalLink className="h-3 w-3" />
-                  </Link>
-                </p>
-              ) : null}
-            </Alert>
-          ) : null}
-
-          <FormField
-            id="floating-quick-save-url"
-            label="Link URL"
-            required
-            {...(urlError ? { error: urlError } : {})}
-            {...(hasQueryParams
-              ? {
-                  hint: "Query parameters detected. Extraction will wait for your explicit privacy confirmation.",
-                }
-              : {})}
-          >
-            {(ariaProps) => (
-              <TextInput
-                {...ariaProps}
-                name="url"
-                type="url"
-                inputMode="url"
-                placeholder="https://example.com/article"
-                autoComplete="url"
-                disabled={submitting}
-                value={url}
-                onChange={(e) => {
-                  setUrl(e.target.value);
-                  if (urlError) setUrlError(null);
-                  if (error) setError(null);
-                  if (duplicateId) setDuplicateId(null);
-                }}
-              />
-            )}
-          </FormField>
-
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setNoteOpen((prev) => !prev)}
-              aria-expanded={noteOpen}
-              aria-controls="floating-quick-save-note-panel"
-              disabled={submitting}
-              className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg border border-border-control bg-bg px-2.5 py-1 text-xs font-semibold text-ink hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-55"
-            >
-              <IconEdit className="h-3.5 w-3.5" />
-              <span>{noteOpen ? "Hide note" : "Add a private note"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setReminderOpen((prev) => !prev)}
-              aria-expanded={reminderOpen}
-              aria-controls="floating-quick-save-reminder-panel"
-              disabled={submitting}
-              className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg border border-border-control bg-bg px-2.5 py-1 text-xs font-semibold text-ink hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-55"
-            >
-              <IconClock className="h-3.5 w-3.5" />
-              <span>{reminderOpen ? "Hide reminder" : "Set a reminder"}</span>
-            </button>
-          </div>
-
-          {noteOpen ? (
-            <div
-              id="floating-quick-save-note-panel"
-              className="rounded-xl border border-border bg-bg/70 p-2.5"
-            >
-              <FormField
-                id="floating-quick-save-note"
-                label="Private note"
-                {...(noteError ? { error: noteError } : {})}
-                hint={`${countCodePoints(note)} / ${NOTE_MAX_CODE_POINTS} characters. Kept private to your account.`}
-              >
-                {(ariaProps) => (
-                  <TextArea
-                    {...ariaProps}
-                    name="note"
-                    rows={3}
-                    placeholder="Why did you save this?"
-                    disabled={submitting}
-                    value={note}
-                    onChange={(e) => {
-                      setNote(e.target.value);
-                      if (noteError) setNoteError(null);
-                      if (error) setError(null);
-                    }}
-                  />
-                )}
-              </FormField>
-            </div>
-          ) : null}
-
-          {reminderOpen ? (
-            <div
-              id="floating-quick-save-reminder-panel"
-              className="rounded-xl border border-border bg-bg/70 p-2.5"
-            >
-              <Suspense
-                fallback={
-                  <p className="text-xs text-ink-secondary" role="status">
-                    Loading reminder controls...
+        <form
+          id={formId}
+          onSubmit={(e) => void handleSubmit(e)}
+          noValidate
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3">
+            {error ? (
+              <Alert tone="error">
+                <p className="text-xs leading-snug">{error}</p>
+                {duplicateId ? (
+                  <p className="mt-1.5">
+                    <Link
+                      to={`/app/resources/${encodeURIComponent(duplicateId)}`}
+                      onClick={handleOpenExisting}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-accent underline underline-offset-2 hover:text-accent-hover"
+                    >
+                      <span>Open existing saved link</span>
+                      <IconExternalLink className="h-3 w-3" />
+                    </Link>
                   </p>
-                }
-              >
-                <ReminderFormFields
-                  idPrefix="floating-qs-reminder"
-                  draft={reminderDraft}
-                  accountTimezone={accountTimezone}
-                  onChange={(next) => {
-                    setReminderDraft(next);
-                    if (reminderError) setReminderError(null);
-                    if (error) setError(null);
-                  }}
+                ) : null}
+              </Alert>
+            ) : null}
+
+            <FormField
+              id="floating-quick-save-url"
+              label="Link URL"
+              required
+              {...(urlError ? { error: urlError } : {})}
+              {...(hasQueryParams
+                ? {
+                    hint: "Query parameters detected. Extraction will wait for your explicit privacy confirmation.",
+                  }
+                : {})}
+            >
+              {(ariaProps) => (
+                <TextInput
+                  {...ariaProps}
+                  ref={urlInputRef}
+                  name="url"
+                  type="url"
+                  inputMode="url"
+                  placeholder="https://example.com/article"
+                  autoComplete="url"
                   disabled={submitting}
-                  error={reminderError}
-                  showClear
+                  value={url}
+                  onChange={(e) => {
+                    setUrl(e.target.value);
+                    if (urlError) setUrlError(null);
+                    if (error) setError(null);
+                    if (duplicateId) setDuplicateId(null);
+                  }}
                 />
-              </Suspense>
-            </div>
-          ) : null}
+              )}
+            </FormField>
 
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Button
-              type="submit"
-              variant="primary"
-              loading={submitting}
-              className="min-h-[40px] flex-1"
-            >
-              {submitting ? "Saving..." : "Save link"}
-            </Button>
-            <Link
-              to="/app/resources/new"
-              onClick={onCollapse}
-              className={buttonClassName({ variant: "secondary", size: "sm" })}
-            >
-              <IconPlus className="h-3.5 w-3.5" />
-              <span>Full form</span>
-            </Link>
-          </div>
-
-          {hasDraft ? (
-            <div className="flex justify-end border-t border-border pt-2">
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={clearDraftState}
+                onClick={() => setNoteOpen((prev) => !prev)}
+                aria-expanded={noteOpen}
+                aria-controls="floating-quick-save-note-panel"
                 disabled={submitting}
-                className="cursor-pointer rounded text-xs font-medium text-ink-muted underline underline-offset-2 hover:text-danger focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50"
+                className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg border border-border-control bg-bg px-2.5 py-1 text-xs font-semibold text-ink hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-55"
               >
-                Discard draft
+                <IconEdit className="h-3.5 w-3.5" />
+                <span>{noteOpen ? "Hide note" : "Add a private note"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setReminderOpen((prev) => !prev)}
+                aria-expanded={reminderOpen}
+                aria-controls="floating-quick-save-reminder-panel"
+                disabled={submitting}
+                className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg border border-border-control bg-bg px-2.5 py-1 text-xs font-semibold text-ink hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-55"
+              >
+                <IconClock className="h-3.5 w-3.5" />
+                <span>{reminderOpen ? "Hide reminder" : "Set a reminder"}</span>
               </button>
             </div>
-          ) : null}
+
+            {noteOpen ? (
+              <div
+                id="floating-quick-save-note-panel"
+                className="rounded-xl border border-border bg-bg/70 p-2.5"
+              >
+                <FormField
+                  id="floating-quick-save-note"
+                  label="Private note"
+                  {...(noteError ? { error: noteError } : {})}
+                  hint={`${countCodePoints(note)} / ${NOTE_MAX_CODE_POINTS} characters. Kept private to your account.`}
+                >
+                  {(ariaProps) => (
+                    <TextArea
+                      {...ariaProps}
+                      name="note"
+                      rows={3}
+                      placeholder="Why did you save this?"
+                      disabled={submitting}
+                      value={note}
+                      onChange={(e) => {
+                        setNote(e.target.value);
+                        if (noteError) setNoteError(null);
+                        if (error) setError(null);
+                      }}
+                    />
+                  )}
+                </FormField>
+              </div>
+            ) : null}
+
+            {reminderOpen ? (
+              <div
+                id="floating-quick-save-reminder-panel"
+                className="rounded-xl border border-border bg-bg/70 p-2.5"
+              >
+                <Suspense
+                  fallback={
+                    <p className="text-xs text-ink-secondary" role="status">
+                      Loading reminder controls...
+                    </p>
+                  }
+                >
+                  <ReminderFormFields
+                    idPrefix="floating-qs-reminder"
+                    draft={reminderDraft}
+                    accountTimezone={accountTimezone}
+                    onChange={(next) => {
+                      setReminderDraft(next);
+                      if (reminderError) setReminderError(null);
+                      if (error) setError(null);
+                    }}
+                    disabled={submitting}
+                    error={reminderError}
+                    showClear
+                  />
+                </Suspense>
+              </div>
+            ) : null}
+          </div>
+
+          <div
+            data-testid="floating-quick-save-footer"
+            className="shrink-0 border-t border-border bg-surface px-4 py-2.5"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="submit"
+                variant="primary"
+                loading={submitting}
+                className="min-h-[40px] flex-1"
+              >
+                {submitting ? "Saving..." : "Save link"}
+              </Button>
+              <Link
+                to="/app/resources/new"
+                onClick={onCollapse}
+                className={buttonClassName({ variant: "secondary", size: "sm" })}
+              >
+                <IconPlus className="h-3.5 w-3.5" />
+                <span>Full form</span>
+              </Link>
+            </div>
+
+            {hasDraft ? (
+              <div className="mt-2 flex justify-end">
+                <button
+                  type="button"
+                  onClick={clearDraftState}
+                  disabled={submitting}
+                  className="cursor-pointer rounded text-xs font-medium text-ink-muted underline underline-offset-2 hover:text-danger focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50"
+                >
+                  Discard draft
+                </button>
+              </div>
+            ) : null}
+          </div>
         </form>
       </aside>
     </div>
