@@ -3,7 +3,7 @@
  * Safe to import from `apps/web` without pulling Zod or Node.js modules into bundles.
  */
 
-export const MIN_PASSWORD_LENGTH = 15;
+export const MIN_PASSWORD_LENGTH = 10;
 export const MAX_PASSWORD_LENGTH = 128;
 export const MAX_DISPLAY_NAME_LENGTH = 120;
 export const MAX_EMAIL_LENGTH = 254;
@@ -78,9 +78,11 @@ export function validateDisplayName(
 
 /**
  * Validates password policy without silent truncation or arbitrary composition rules:
- * - Minimum 15 characters (passphrases and spaces permitted)
+ * - Minimum 10 characters (passphrases and spaces permitted; explicit owner-approved
+ *   departure from the 15-character single-factor recommendation in NIST SP 800-63B-4)
  * - Maximum 128 characters (protects scrypt hashing resources)
- * - Rejects known common/weak passwords, single-character repeats, and NUL bytes
+ * - Rejects entries in the local common/weak password blocklist (17 entries, not
+ *   comprehensive breached-password coverage), low-variety repeats (< 24 chars), and NUL bytes
  */
 export function validatePasswordPolicy(
   password: string,
@@ -110,7 +112,7 @@ export function validatePasswordPolicy(
       error: "This password is too common. Please choose a more unique passphrase.",
     };
   }
-  // Reject passwords consisting of a single repeated character (e.g. "aaaaaaaaaaaaaaa").
+  // Reject passwords consisting of a single repeated character (e.g. "aaaaaaaaaa").
   if (new Set(lowered).size <= 2 && lowered.length < 24) {
     return {
       valid: false,

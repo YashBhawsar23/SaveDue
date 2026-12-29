@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.js";
 import { parseApiBaseUrl } from "./config.js";
@@ -34,7 +34,7 @@ describe("App foundation and SaveDue branding", () => {
     expect(screen.queryByText(/Final product name remains undecided/i)).not.toBeInTheDocument();
   });
 
-  it("renders registration form with accessible password toggle and autofill attributes", async () => {
+  it("renders registration form with accessible password toggle, 10-char policy hint, and autofill attributes", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
     window.history.replaceState(null, "", "/register");
     render(<App />);
@@ -44,11 +44,49 @@ describe("App foundation and SaveDue branding", () => {
     ).toBeInTheDocument();
     expect(screen.getByLabelText(/Display name/)).toHaveAttribute("autocomplete", "name");
     expect(screen.getByLabelText(/Email address/)).toHaveAttribute("autocomplete", "email");
-    expect(screen.getByLabelText(/^Password/)).toHaveAttribute("autocomplete", "new-password");
+    const pwInput = screen.getByLabelText(/^Password/);
+    expect(pwInput).toHaveAttribute("autocomplete", "new-password");
+    expect(pwInput).toHaveAttribute("minlength", "10");
+    expect(pwInput).not.toHaveAttribute("maxlength");
+    expect(
+      screen.getByText("Use at least 10 characters. Longer passwords are recommended."),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Show password" })).toHaveAttribute(
       "aria-pressed",
       "false",
     );
+
+    // Client-side validation rejects 9-character password with accessible alert
+    fireEvent.change(screen.getByLabelText(/Display name/), { target: { value: "Alice" } });
+    fireEvent.change(screen.getByLabelText(/Email address/), {
+      target: { value: "alice@example.invalid" },
+    });
+    fireEvent.change(pwInput, { target: { value: "short1234" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    expect(await screen.findByText("Password must be at least 10 characters long.")).toBeVisible();
+  });
+
+  it("applies 10-character minimum hint on reset-password and keeps sign-in unrestricted", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+    window.history.replaceState(null, "", "/reset-password?token=test-reset-token");
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Choose a new password" }),
+    ).toBeInTheDocument();
+    const resetPw = screen.getByLabelText(/^New password/);
+    expect(resetPw).toHaveAttribute("minlength", "10");
+    expect(resetPw).not.toHaveAttribute("maxlength");
+    expect(
+      screen.getByText("Use at least 10 characters. Longer passwords are recommended."),
+    ).toBeInTheDocument();
+
+    cleanup();
+    window.history.replaceState(null, "", "/sign-in");
+    render(<App />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeInTheDocument();
+    const signInPw = screen.getByLabelText(/^Password/);
+    expect(signInPw).not.toHaveAttribute("minlength");
   });
 
   it("disables colour transitions on primary navigation links to prevent low-contrast intermediate states", async () => {

@@ -215,10 +215,11 @@ export function RegisterPage() {
           name="password"
           label="Password"
           autoComplete="new-password"
+          minLength={MIN_PASSWORD_LENGTH}
           value={password}
           onChange={setPassword}
           disabled={submitting}
-          hint={`Use at least ${MIN_PASSWORD_LENGTH} characters. Passphrases and spaces are encouraged.`}
+          hint={`Use at least ${MIN_PASSWORD_LENGTH} characters. Longer passwords are recommended.`}
         />
 
         <Button
@@ -742,10 +743,11 @@ export function ResetPasswordPage() {
           name="newPassword"
           label="New password"
           autoComplete="new-password"
+          minLength={MIN_PASSWORD_LENGTH}
           value={newPassword}
           onChange={setNewPassword}
           disabled={submitting || !token}
-          hint={`Use at least ${MIN_PASSWORD_LENGTH} characters. Passphrases and spaces are encouraged.`}
+          hint={`Use at least ${MIN_PASSWORD_LENGTH} characters. Longer passwords are recommended.`}
         />
 
         <Button

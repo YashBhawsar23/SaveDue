@@ -41,3 +41,9 @@ Adopt **`better-auth@1.7.31`** (with `kysely@0.29.10` `PostgresDialect` for expl
 - **Trade-off:** Session tokens are stored opaque (not hashed) inside `app.sessions.token` (`S3-39` documented exception), mitigated by HMAC-signed cookies, verified rejection of raw/unsigned/bearer/tampered tokens, and zero API/log exposure. Technically recommended for acceptance by the independent reviewer; awaiting final owner sign-off.
 - **Trade-off:** `scrypt(N=32768, r=8, p=3)` uses ~32 MiB transiently per concurrent hash; bounded by `AuthWorkLimiter` (atomic slot ownership, default `maxConcurrency=2`, `maxQueue=4`, `503 AUTH_BUSY`) to fit the ~512 MB RAM target.
 - **Reconsideration trigger:** Upstream Better Auth release adding native hashed DB session tokens, or any future security advisory affecting `1.7.31`.
+
+## Amendment — 2026-12-29 Password Policy Revision
+
+- Reduced `MIN_PASSWORD_LENGTH` from `15` to `10` (keeping `MAX_PASSWORD_LENGTH = 128`, `scrypt` `N=32768, r=8, p=3, dkLen=64`, no composition rules, and no MFA).
+- Wired Better Auth (`apps/api/src/auth.ts`) to import `MIN_PASSWORD_LENGTH` and `MAX_PASSWORD_LENGTH` from `@saved-resources/shared` so all layers share one constant.
+- Explicit owner-approved departure from the 15-character single-factor recommendation in NIST SP 800-63B-4. See [`docs/stages/stage-password-policy-revision/01-implementation-and-verification.md`](../stages/stage-password-policy-revision/01-implementation-and-verification.md).

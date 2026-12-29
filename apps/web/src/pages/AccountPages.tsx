@@ -394,10 +394,11 @@ export function ChangePasswordPage() {
           name="newPassword"
           label="New password"
           autoComplete="new-password"
+          minLength={MIN_PASSWORD_LENGTH}
           value={newPassword}
           onChange={setNewPassword}
           disabled={submitting}
-          hint={`Use at least ${MIN_PASSWORD_LENGTH} characters. Passphrases and spaces are encouraged.`}
+          hint={`Use at least ${MIN_PASSWORD_LENGTH} characters. Longer passwords are recommended.`}
         />
 
         <div className="flex flex-wrap gap-3 pt-2">

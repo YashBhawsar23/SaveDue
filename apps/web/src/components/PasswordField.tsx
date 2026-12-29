@@ -9,6 +9,7 @@ interface PasswordFieldProps {
   onChange: (value: string) => void;
   autoComplete: "current-password" | "new-password";
   required?: boolean;
+  minLength?: number;
   hint?: string;
   error?: string;
   disabled?: boolean;
@@ -22,6 +23,7 @@ export function PasswordField({
   onChange,
   autoComplete,
   required = true,
+  minLength,
   hint,
   error,
   disabled = false,
@@ -50,6 +52,7 @@ export function PasswordField({
           type={visible ? "text" : "password"}
           autoComplete={autoComplete}
           required={required}
+          minLength={minLength}
           disabled={disabled}
           value={value}
           onChange={(e) => onChange(e.target.value)}

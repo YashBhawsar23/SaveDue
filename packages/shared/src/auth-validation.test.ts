@@ -29,19 +29,33 @@ describe("display name validation", () => {
 });
 
 describe("password policy", () => {
-  it("enforces 15-128 length, allows passphrases with spaces, blocks weak/common values", () => {
-    expect(validatePasswordPolicy("short123456789").valid).toBe(false); // 14 chars
-    expect(validatePasswordPolicy("a".repeat(15)).valid).toBe(false); // repeated chars
-    expect(validatePasswordPolicy("password12345678").valid).toBe(false); // blocklist
-    expect(validatePasswordPolicy("bad\0password123456").valid).toBe(false); // NUL byte
+  it("enforces 10-128 length, allows passphrases with spaces, blocks weak/common values", () => {
+    // Reject < 10 characters and invalid/weak inputs
+    expect(validatePasswordPolicy("").valid).toBe(false); // empty
+    expect(validatePasswordPolicy("short123").valid).toBe(false); // 8 chars
+    expect(validatePasswordPolicy("short1234").valid).toBe(false); // 9 chars
+    expect(validatePasswordPolicy(" ".repeat(10)).valid).toBe(false); // whitespace only
+    expect(validatePasswordPolicy("a".repeat(10)).valid).toBe(false); // repeated chars (10)
+    expect(validatePasswordPolicy("ab".repeat(5)).valid).toBe(false); // 2 unique chars (< 24)
+    expect(validatePasswordPolicy("password12345678").valid).toBe(false); // blocklist (16 chars)
+    expect(validatePasswordPolicy("bad\0password1234").valid).toBe(false); // NUL byte
     expect(validatePasswordPolicy("x".repeat(129)).valid).toBe(false); // > 128 chars
 
-    expect(validatePasswordPolicy("correct maple river cloud").valid).toBe(true);
-    expect(validatePasswordPolicy("1234567890abcde").valid).toBe(true); // 15 chars, no composition rule
-    expect(
-      validatePasswordPolicy("k".repeat(128) === "" ? "" : `k${"m".repeat(60)}${"z".repeat(67)}`)
-        .valid,
-    ).toBe(true); // 128 chars
+    // Accept exact boundary and valid >= 10 character passwords (no composition rule)
+    expect(validatePasswordPolicy("123456789a").valid).toBe(true); // 10 chars exact minimum
+    expect(validatePasswordPolicy("maple12345").valid).toBe(true); // 10 chars lowercase+digits
+    expect(validatePasswordPolicy("maple123456").valid).toBe(true); // 11 chars
+    expect(validatePasswordPolicy("short123456789").valid).toBe(true); // 14 chars
+    expect(validatePasswordPolicy("1234567890abcde").valid).toBe(true); // 15 chars
+    expect(validatePasswordPolicy("correct maple river cloud").valid).toBe(true); // > 15 chars passphrase
+    expect(validatePasswordPolicy(`k${"m".repeat(60)}${"z".repeat(67)}`).valid).toBe(true); // 128 chars exact max
+
+    // Verify error message references the 10-character minimum
+    const nineRes = validatePasswordPolicy("short1234");
+    expect(nineRes.valid).toBe(false);
+    if (!nineRes.valid) {
+      expect(nineRes.error).toBe("Password must be at least 10 characters long.");
+    }
   });
 });
 
