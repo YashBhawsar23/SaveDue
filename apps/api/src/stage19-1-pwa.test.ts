@@ -1,13 +1,42 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { emitServiceWorker } from "../../web/pwa/build-sw.mjs";
 import { buildApp } from "./app.js";
 import { loadApiConfig } from "./config.js";
-import { resolveDefaultWebDistDir } from "./static-web.js";
+
+const WEB_PUBLIC_DIR = path.resolve(import.meta.dirname, "../../web/public");
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+function createTempPwaWebDist(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sr-pwa-api-dist-"));
+  tempDirs.push(dir);
+  fs.cpSync(WEB_PUBLIC_DIR, dir, { recursive: true });
+  fs.mkdirSync(path.join(dir, "assets"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, "index.html"),
+    "<!doctype html><html><body><div id='root'>SPA_OK</div></body></html>",
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(dir, "assets", "index-ci-test123.js"),
+    "console.log('savedue-pwa-ci-test');",
+    "utf8",
+  );
+  emitServiceWorker(dir);
+  return dir;
+}
 
 describe("Stage 19.1 — Fastify production PWA static serving and CSP", () => {
   it("serves manifest, service worker, offline page, icons, and hashed assets with exact MIME, caching, scope, and strict CSP", async () => {
-    const webDist = resolveDefaultWebDistDir();
+    const webDist = createTempPwaWebDist();
     const cfg = loadApiConfig({
       NODE_ENV: "test",
       SERVE_STATIC_WEB: "true",
