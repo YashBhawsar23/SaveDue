@@ -86,7 +86,7 @@ export function AiPreferencesCard() {
     <section aria-labelledby="ai-prefs-heading" className={CARD_CLASS}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id="ai-prefs-heading" className="text-base font-semibold text-ink">
-          Optional AI enrichment
+          AI assistance
         </h2>
         {data ? (
           <Badge

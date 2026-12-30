@@ -345,10 +345,13 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   await page.getByLabel("Password", { exact: true }).fill(PASS_A);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
-  await page.getByRole("link", { name: "Account", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { level: 1, name: "Welcome, Alice Reader" }),
-  ).toBeVisible();
+  await page.getByRole("link", { name: "Account Settings", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Account Settings" })).toBeVisible();
+  await expect(page).toHaveTitle(/Account Settings/);
+  await expect(page.getByLabel("Display name")).toHaveValue("Alice Reader");
+  await expect(page.getByRole("link", { name: "Profile", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Password", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Sessions", exact: true })).toHaveCount(0);
   await expectNavLinksInstantContrast();
   await expectNoSeriousAxeViolations(page, "account-home");
   await page.screenshot({
@@ -365,9 +368,8 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
 
   // Refresh preserves session.
   await page.reload();
-  await expect(
-    page.getByRole("heading", { level: 1, name: "Welcome, Alice Reader" }),
-  ).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Account Settings" })).toBeVisible();
+  await expect(page.getByLabel("Display name")).toHaveValue("Alice Reader");
 
   // Wait for any post-reload account requests (e.g. /api/ai/preferences) to settle
   // before aging the session row so they cannot consume the renewal ahead of reload().
@@ -396,9 +398,7 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   const renewResponse = await renewResponsePromise;
   expect(renewResponse.status()).toBe(200);
   expect(await renewResponse.headerValue("set-cookie")).toContain("session_token");
-  await expect(
-    page.getByRole("heading", { level: 1, name: "Welcome, Alice Reader" }),
-  ).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Account Settings" })).toBeVisible();
   const afterRenew = (
     await pool.query<{ expires_at: Date }>("SELECT expires_at FROM app.sessions WHERE id = $1", [
       beforeRenew.id,
@@ -409,9 +409,7 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   const cookiesAfterRenew = await ctxA1.cookies();
   expect(cookiesAfterRenew.some((c) => c.name.includes("session_token"))).toBe(true);
   await page.reload();
-  await expect(
-    page.getByRole("heading", { level: 1, name: "Welcome, Alice Reader" }),
-  ).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Account Settings" })).toBeVisible();
 
   // Expired/absolute-max session in an isolated browser context cannot receive a usable renewed cookie.
   const ctxExpired = await browser.newContext({ viewport: { width: 1280, height: 720 } });
@@ -443,11 +441,13 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   ).toBe(0);
   await ctxExpired.close();
 
-  // 5. Profile & timezone update persists after reload.
-  await page.getByRole("link", { name: "Profile", exact: true }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Profile settings" })).toBeVisible();
+  // 5. Legacy /settings/profile redirect + Profile & timezone update persists after reload.
+  await page.goto("/settings/profile");
+  await expect(page).toHaveURL(/\/settings#profile$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Account Settings" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Profile" })).toBeVisible();
   await page.getByLabel("Display name").fill("Alice Updated");
-  await page.getByLabel("Timezone (IANA)").selectOption("America/New_York");
+  await page.getByLabel("Timezone").selectOption("America/New_York");
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText(/have been saved/i)).toBeVisible();
   await expectNoSeriousAxeViolations(page, "profile-settings");
@@ -458,9 +458,28 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
 
   await page.reload();
   await expect(page.getByLabel("Display name")).toHaveValue("Alice Updated");
-  await expect(page.getByLabel("Timezone (IANA)")).toHaveValue("America/New_York");
+  await expect(page.getByLabel("Timezone")).toHaveValue("America/New_York");
 
-  // 6. Multi-session management across 2 independent browser contexts.
+  // Responsive overflow check across all required breakpoints + mobile drawer single Account Settings entry.
+  for (const width of [320, 360, 390, 480, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expectNoHorizontalOverflow(page, width);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: /menu|navigation/i }).click();
+  await expect(page.getByRole("link", { name: "Account Settings", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Profile", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Password", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Sessions", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1280, height: 720 });
+
+  // Legacy /settings/password redirects to /settings#password and opens the password form.
+  await page.goto("/settings/password");
+  await expect(page).toHaveURL(/\/settings#password$/);
+  await expect(page.getByLabel("Current password", { exact: true })).toBeVisible();
+
+  // 6. Multi-session management via legacy /settings/sessions redirect across 2 browser contexts.
   const ctxA2 = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   const pageA2 = await ctxA2.newPage();
   await pageA2.goto("/sign-in");
@@ -469,8 +488,9 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   await pageA2.getByRole("button", { name: "Sign in" }).click();
   await expect(pageA2.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 
-  await page.getByRole("link", { name: "Sessions", exact: true }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Active sessions" })).toBeVisible();
+  await page.goto("/settings/sessions");
+  await expect(page).toHaveURL(/\/settings#sessions$/);
+  await expect(page.getByRole("heading", { level: 3, name: "Active sessions" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Revoke" })).toHaveCount(1);
   await expectNoSeriousAxeViolations(page, "sessions");
   await page.screenshot({
@@ -487,8 +507,8 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   await ctxA2.close();
 
   // 7. Sign out & protected route redirects back to sign-in.
-  await page.getByRole("link", { name: "Account", exact: true }).click();
-  await page.getByRole("main").getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("link", { name: "Account Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Sign out" }).first().click();
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
   await page.goto("/app");
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
@@ -519,10 +539,9 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   await page.getByLabel("Password", { exact: true }).fill(PASS_A_NEW);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
-  await page.getByRole("link", { name: "Account", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { level: 1, name: "Welcome, Alice Updated" }),
-  ).toBeVisible();
+  await page.getByRole("link", { name: "Account Settings", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Account Settings" })).toBeVisible();
+  await expect(page.getByLabel("Display name")).toHaveValue("Alice Updated");
 
   // 9. Register & verify User B in separate context to confirm isolation during A's deletion.
   const ctxB = await browser.newContext({ viewport: { width: 1280, height: 720 } });
@@ -539,10 +558,9 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   await pageB.getByLabel("Password", { exact: true }).fill(PASS_B);
   await pageB.getByRole("button", { name: "Sign in" }).click();
   await expect(pageB.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
-  await pageB.getByRole("link", { name: "Account", exact: true }).click();
-  await expect(
-    pageB.getByRole("heading", { level: 1, name: "Welcome, Bob Isolated" }),
-  ).toBeVisible();
+  await pageB.getByRole("link", { name: "Account Settings", exact: true }).click();
+  await expect(pageB.getByRole("heading", { level: 1, name: "Account Settings" })).toBeVisible();
+  await expect(pageB.getByLabel("Display name")).toHaveValue("Bob Isolated");
 
   // 10. Delete User A permanently (capture tablet screenshot before filling password).
   await page.setViewportSize({ width: 768, height: 1024 });
@@ -564,9 +582,8 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
 
   // User B remains completely unaffected!
   await pageB.reload();
-  await expect(
-    pageB.getByRole("heading", { level: 1, name: "Welcome, Bob Isolated" }),
-  ).toBeVisible();
+  await expect(pageB.getByRole("heading", { level: 1, name: "Account Settings" })).toBeVisible();
+  await expect(pageB.getByLabel("Display name")).toHaveValue("Bob Isolated");
 
   // Expect no unexpected serious console errors beyond intentional 401/403 probe checks.
   const unexpectedConsole = consoleErrors.filter(

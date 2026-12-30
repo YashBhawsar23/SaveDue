@@ -328,8 +328,8 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
       ev.userChoice = Promise.resolve({ outcome: "dismissed", platform: "web" });
       window.dispatchEvent(ev);
     });
-    await page.getByRole("link", { name: "Account", exact: true }).click();
-    const installHeading = page.getByRole("heading", { level: 2, name: "Install app" });
+    await page.getByRole("link", { name: "Account Settings", exact: true }).click();
+    const installHeading = page.getByRole("heading", { level: 2, name: "Install SaveDue" });
     await expect(installHeading).toBeVisible();
     await expect(page.getByRole("button", { name: "Install SaveDue" })).toBeVisible();
     await installHeading.scrollIntoViewIfNeeded();
@@ -520,6 +520,11 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
         API_PUBLIC_ORIGIN: UPGRADE_ORIGIN_URL,
         EMAIL_TRANSPORT: "local-outbox",
         EMAIL_OUTBOX_DIR: outboxDir,
+        AUTH_RATE_LIMIT_SIGN_IN_MAX: "40",
+        AUTH_RATE_LIMIT_REGISTER_MAX: "40",
+        AUTH_RATE_LIMIT_EMAIL_MAX: "20",
+        RESOURCE_RATE_LIMIT_WRITE_MAX: "500",
+        RESOURCE_RATE_LIMIT_READ_MAX: "500",
       },
     });
     await waitForHttp(`${UPGRADE_ORIGIN_URL}/ready`);
@@ -620,31 +625,41 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
     ).toBe("alive");
     await expect(qsDraft.getByLabel(/Link URL/i)).toHaveValue(draftUrl);
     await expect(qsDraft.getByLabel(/Private note/i)).toHaveValue(draftNote);
-    await expect(
-      pageA.getByRole("status").filter({
-        hasText: "A new version of SaveDue is ready. Save your work and reopen SaveDue to update.",
-      }),
-    ).toBeVisible();
+    const updateNoticeText =
+      "A new version of SaveDue is available. Save your work, then close all SaveDue tabs and reopen to update.";
+    await expect(pageA.getByRole("status").filter({ hasText: updateNoticeText })).toBeVisible();
+    await expect(pageA.getByRole("button", { name: /Update now/i })).toHaveCount(0);
     // Confirm Build A's cache remains intact during waiting period and draft was NOT submitted unexpectedly.
     const waitingCaches = await pageA.evaluate(() => caches.keys());
     expect(waitingCaches).toContain(`savedue-static-${buildA.buildVersion}`);
     expect(waitingCaches).toContain(`savedue-static-${buildB.buildVersion}`);
     await expect(pageA.getByText("unsaved-draft.example.invalid")).toHaveCount(0);
 
-    // Screenshot update banner cleanly on public page without altering Tab A draft.
-    const pageB = await ctx.newPage();
-    await pageB.goto(`${UPGRADE_ORIGIN_URL}/`);
-    await expect(
-      pageB.getByRole("status").filter({
-        hasText: "A new version of SaveDue is ready. Save your work and reopen SaveDue to update.",
-      }),
-    ).toBeVisible();
-    await pageB.screenshot({
+    // Screenshot the simplified authenticated workspace update banner cleanly.
+    await pageA.screenshot({
       path: path.join(SCREENSHOTS_DIR, "07-update-banner-desktop.png"),
       fullPage: false,
     });
 
-    // Close all controlled clients so Build B activates and deletes Build A cache (preserving unrelated cache).
+    // Verify public homepage NEVER displays the update banner while Build B waits.
+    const pageB = await ctx.newPage();
+    await pageB.goto(`${UPGRADE_ORIGIN_URL}/`);
+    await expect(
+      pageB.getByRole("heading", { level: 1, name: /You saved it for a reason/i }),
+    ).toBeVisible();
+    await expect(pageB.getByText(updateNoticeText)).toHaveCount(0);
+
+    // Dismiss on Tab A and verify dismissal persists across ordinary reload for the same waiting version.
+    await pageA.getByRole("button", { name: "Dismiss update notice" }).click();
+    await expect(pageA.getByText(updateNoticeText)).toHaveCount(0);
+    expect(await pageA.evaluate(() => localStorage.getItem("savedue-sw-dismissed-version"))).toBe(
+      buildB.buildVersion,
+    );
+    await pageA.reload();
+    await expect(pageA.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+    await expect(pageA.getByText(updateNoticeText)).toHaveCount(0);
+
+    // Close all controlled clients so Build B activates naturally and deletes Build A cache (preserving unrelated cache).
     await pageA.close();
     await pageB.close();
     const pageC = await ctx.newPage();
@@ -657,6 +672,13 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
     const finalCaches = await pageC.evaluate(() => caches.keys());
     expect(finalCaches).not.toContain(`savedue-static-${buildA.buildVersion}`);
     expect(finalCaches).toContain("unrelated-origin-cache");
+
+    // Once on Build B, stale dismissed version key is cleared cleanly.
+    await expect
+      .poll(() => pageC.evaluate(() => localStorage.getItem("savedue-sw-dismissed-version")), {
+        timeout: 10_000,
+      })
+      .toBeNull();
 
     // Verify failed Build C update (missing precache asset) leaves Build B active & intact and removes partial Build C cache.
     const brokenAsset = path.join(upgradeDistDir, "assets", "missing-buildc.js");

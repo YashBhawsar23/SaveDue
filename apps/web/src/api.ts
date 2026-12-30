@@ -427,8 +427,11 @@ export const authApi = {
       body: JSON.stringify(input),
     });
   },
-  listSessions() {
-    return requestJson<{ sessions: SessionListItem[] }>("/api/sessions", { method: "GET" });
+  listSessions(signal?: AbortSignal) {
+    return requestJson<{ sessions: SessionListItem[] }>("/api/sessions", {
+      method: "GET",
+      ...(signal ? { signal } : {}),
+    });
   },
   revokeSession(sessionId: string) {
     return requestJson<{ status: "ok" }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {

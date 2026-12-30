@@ -1,14 +1,26 @@
-import { usePwaUpdate } from "../../lib/pwa.js";
-import { IconClose } from "../ui/Icons.js";
+import { useAuth } from "../../auth-hooks.js";
+import { isAuthenticatedWorkspaceRoute, usePwaUpdate } from "../../lib/pwa.js";
+import { useRouter } from "../../router-hooks.js";
+import { Button } from "../ui/Button.js";
 
 /**
- * Calm, non-blocking update notification placed in normal document flow so it
+ * Compact, dismissible update notification placed in normal document flow so it
  * never overlaps the floating Quick Save panel, mobile drawers, or active forms.
+ *
+ * Visibility policy:
+ * - Never displayed on the public homepage (`/`) or unauthenticated auth pages.
+ * - Displayed inside authenticated workspace routes (`/app*`, `/settings*`) only
+ *   when a genuine waiting service worker update exists.
  */
 export function PwaUpdateBanner() {
+  const { status } = useAuth();
+  const { location } = useRouter();
   const { updateAvailable, dismiss } = usePwaUpdate();
 
-  if (!updateAvailable) return null;
+  const inWorkspace =
+    status === "authenticated" && isAuthenticatedWorkspaceRoute(location.pathname);
+
+  if (!updateAvailable || !inWorkspace) return null;
 
   return (
     <div
@@ -16,18 +28,22 @@ export function PwaUpdateBanner() {
       aria-live="polite"
       className="border-b-2 border-ink bg-brand-yellow-soft px-4 py-2.5 text-ink"
     >
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
+      <div className="mx-auto flex max-w-7xl flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm font-medium text-ink">
-          A new version of SaveDue is ready. Save your work and reopen SaveDue to update.
+          A new version of SaveDue is available. Save your work, then close all SaveDue tabs and
+          reopen to update.
         </p>
-        <button
-          type="button"
-          onClick={dismiss}
-          aria-label="Dismiss update notice"
-          className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-ink/25 bg-surface text-ink hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-        >
-          <IconClose className="h-4 w-4" />
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            aria-label="Dismiss update notice"
+            onClick={dismiss}
+          >
+            Dismiss
+          </Button>
+        </div>
       </div>
     </div>
   );

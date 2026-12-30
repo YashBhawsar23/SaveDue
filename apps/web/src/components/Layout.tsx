@@ -52,7 +52,7 @@ export function Layout({ children }: { children: ReactNode }) {
                   Open Library
                 </Link>
                 <Link to="/settings" className={navLinkClass("/settings")}>
-                  Account
+                  Account Settings
                 </Link>
               </>
             ) : (

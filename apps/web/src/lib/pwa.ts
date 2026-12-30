@@ -20,7 +20,85 @@ export interface PwaInstallState {
 
 export interface PwaUpdateState {
   updateAvailable: boolean;
+  waitingVersion: string | null;
   dismiss: () => void;
+}
+
+const DISMISSED_VERSION_STORAGE_KEY = "savedue-sw-dismissed-version";
+const BUILD_VERSION_PATTERN = /^[0-9a-f]{16}$/;
+const GET_VERSION_TIMEOUT_MS = 1_000;
+
+export function isAuthenticatedWorkspaceRoute(pathname: string): boolean {
+  return (
+    pathname === "/app" ||
+    pathname.startsWith("/app/") ||
+    pathname === "/settings" ||
+    pathname.startsWith("/settings/")
+  );
+}
+
+function readDismissedVersion(): string | null {
+  try {
+    const raw = window.localStorage.getItem(DISMISSED_VERSION_STORAGE_KEY);
+    return raw && BUILD_VERSION_PATTERN.test(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDismissedVersion(version: string): void {
+  if (!BUILD_VERSION_PATTERN.test(version)) return;
+  try {
+    window.localStorage.setItem(DISMISSED_VERSION_STORAGE_KEY, version);
+  } catch {
+    // Ignore storage access restrictions (e.g. private browsing modes).
+  }
+}
+
+function clearDismissedVersion(): void {
+  try {
+    window.localStorage.removeItem(DISMISSED_VERSION_STORAGE_KEY);
+  } catch {
+    // Ignore storage access restrictions.
+  }
+}
+
+function queryWorkerVersion(worker: ServiceWorker): Promise<string | null> {
+  if (typeof worker.postMessage !== "function" || typeof MessageChannel === "undefined") {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let channel: MessageChannel | null = null;
+    const finish = (version: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (channel) {
+        try {
+          channel.port1.onmessage = null;
+          channel.port1.close();
+        } catch {
+          // Ignore close errors.
+        }
+      }
+      resolve(version);
+    };
+    const timer = setTimeout(() => finish(null), GET_VERSION_TIMEOUT_MS);
+    try {
+      channel = new MessageChannel();
+      channel.port1.onmessage = (ev) => {
+        const version =
+          ev.data && typeof ev.data === "object" && typeof ev.data.version === "string"
+            ? ev.data.version
+            : null;
+        finish(version && version.length > 0 ? version : null);
+      };
+      worker.postMessage({ type: "GET_VERSION" }, [channel.port2]);
+    } catch {
+      finish(null);
+    }
+  });
 }
 
 // Keep the latest native deferred install prompt strictly in memory (never persisted)
@@ -256,12 +334,18 @@ export function usePwaInstall(): PwaInstallState {
 }
 
 /**
- * Observes waiting service worker updates safely without auto-activating or
- * reloading active clients (protecting unsaved forms, notes, and Quick Save drafts).
+ * Observes genuine waiting service worker updates using the natural browser
+ * lifecycle — never calls `skipWaiting()`, `clients.claim()`, or forces reloads.
+ * Dismissals persist only the non-sensitive 16-hex public `BUILD_VERSION` in
+ * `localStorage` so ordinary refreshes do not redisplay the same notice.
  */
 export function usePwaUpdate(): PwaUpdateState {
   const [updateAvailable, setUpdateAvailable] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
+  const [waitingVersion, setWaitingVersion] = useState<string | null>(null);
+  const [dismissedVersion, setDismissedVersion] = useState<string | null>(() =>
+    typeof window !== "undefined" ? readDismissedVersion() : null,
+  );
+  const [dismissedWithoutVersion, setDismissedWithoutVersion] = useState(false);
 
   useEffect(() => {
     if (
@@ -273,11 +357,74 @@ export function usePwaUpdate(): PwaUpdateState {
     }
 
     let cancelled = false;
+    let activeVersion: string | null = null;
+    let currentWaitingWorker: ServiceWorker | null = null;
+    let waitingCleanup: (() => void) | null = null;
     const cleanups: Array<() => void> = [];
 
-    const markUpdateReady = () => {
+    const clearWaiting = () => {
+      if (waitingCleanup) {
+        waitingCleanup();
+        waitingCleanup = null;
+      }
+      currentWaitingWorker = null;
       if (!cancelled) {
+        setUpdateAvailable(false);
+        setWaitingVersion(null);
+        setDismissedWithoutVersion(false);
+      }
+    };
+
+    const setWaitingWorker = (worker: ServiceWorker | null) => {
+      if (!worker || !navigator.serviceWorker.controller) {
+        clearWaiting();
+        return;
+      }
+      if (worker.state === "redundant" || worker.state === "activated") {
+        if (currentWaitingWorker === worker) {
+          clearWaiting();
+        }
+        return;
+      }
+      if (currentWaitingWorker === worker) return;
+
+      if (waitingCleanup) {
+        waitingCleanup();
+        waitingCleanup = null;
+      }
+      currentWaitingWorker = worker;
+
+      const onWaitingStateChange = () => {
+        if (currentWaitingWorker !== worker) return;
+        if (worker.state === "redundant" || worker.state === "activated") {
+          clearWaiting();
+        }
+      };
+      worker.addEventListener?.("statechange", onWaitingStateChange);
+      waitingCleanup = () => {
+        worker.removeEventListener?.("statechange", onWaitingStateChange);
+      };
+
+      // Resolve version before surfacing the banner so a previously dismissed
+      // waiting version never flashes on ordinary page refreshes.
+      void queryWorkerVersion(worker).then((version) => {
+        if (cancelled || currentWaitingWorker !== worker) return;
+        if (version && activeVersion && version === activeVersion) {
+          clearWaiting();
+          return;
+        }
+        setWaitingVersion(version);
+        setDismissedWithoutVersion(false);
         setUpdateAvailable(true);
+      });
+    };
+
+    const syncRegistration = (registration: ServiceWorkerRegistration | undefined) => {
+      if (!registration || cancelled) return;
+      if (registration.waiting && navigator.serviceWorker.controller) {
+        setWaitingWorker(registration.waiting);
+      } else {
+        clearWaiting();
       }
     };
 
@@ -285,36 +432,66 @@ export function usePwaUpdate(): PwaUpdateState {
       if (!worker) return;
       const onStateChange = () => {
         if (worker.state === "installed" && navigator.serviceWorker.controller) {
-          markUpdateReady();
+          setWaitingWorker(worker);
+        } else if (worker.state === "redundant" && currentWaitingWorker === worker) {
+          clearWaiting();
         }
       };
-      worker.addEventListener("statechange", onStateChange);
-      cleanups.push(() => worker.removeEventListener("statechange", onStateChange));
+      worker.addEventListener?.("statechange", onStateChange);
+      cleanups.push(() => worker.removeEventListener?.("statechange", onStateChange));
       onStateChange();
     };
 
     const attachRegistration = (registration: ServiceWorkerRegistration | undefined) => {
       if (!registration || cancelled) return;
-      if (registration.waiting && navigator.serviceWorker.controller) {
-        markUpdateReady();
-      }
+      syncRegistration(registration);
       if (registration.installing) {
         watchInstallingWorker(registration.installing);
       }
       const onUpdateFound = () => {
         watchInstallingWorker(registration.installing);
       };
-      registration.addEventListener("updatefound", onUpdateFound);
-      cleanups.push(() => registration.removeEventListener("updatefound", onUpdateFound));
+      registration.addEventListener?.("updatefound", onUpdateFound);
+      cleanups.push(() => registration.removeEventListener?.("updatefound", onUpdateFound));
     };
+
+    const onFocusOrVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      navigator.serviceWorker
+        .getRegistration("/")
+        .then((reg) => syncRegistration(reg))
+        .catch(() => {});
+    };
+
+    if (navigator.serviceWorker.controller) {
+      void queryWorkerVersion(navigator.serviceWorker.controller).then((version) => {
+        if (cancelled || !version) return;
+        activeVersion = version;
+        if (readDismissedVersion() === version) {
+          clearDismissedVersion();
+          setDismissedVersion(null);
+        }
+      });
+    }
 
     navigator.serviceWorker
       .getRegistration("/")
       .then((reg) => attachRegistration(reg))
       .catch(() => {});
 
+    window.addEventListener("focus", onFocusOrVisibility);
+    document.addEventListener("visibilitychange", onFocusOrVisibility);
+    cleanups.push(() => {
+      window.removeEventListener("focus", onFocusOrVisibility);
+      document.removeEventListener("visibilitychange", onFocusOrVisibility);
+    });
+
     return () => {
       cancelled = true;
+      if (waitingCleanup) {
+        waitingCleanup();
+        waitingCleanup = null;
+      }
       for (const cleanup of cleanups) {
         cleanup();
       }
@@ -322,11 +499,22 @@ export function usePwaUpdate(): PwaUpdateState {
   }, []);
 
   const dismiss = useCallback(() => {
-    setDismissed(true);
-  }, []);
+    if (waitingVersion) {
+      writeDismissedVersion(waitingVersion);
+      setDismissedVersion(waitingVersion);
+      return;
+    }
+    setDismissedWithoutVersion(true);
+  }, [waitingVersion]);
+
+  const isDismissed =
+    waitingVersion !== null
+      ? dismissedVersion !== null && dismissedVersion === waitingVersion
+      : dismissedWithoutVersion;
 
   return {
-    updateAvailable: updateAvailable && !dismissed,
+    updateAvailable: updateAvailable && !isDismissed,
+    waitingVersion,
     dismiss,
   };
 }

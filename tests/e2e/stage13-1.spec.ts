@@ -304,6 +304,32 @@ test.describe("Refined official homepage E2E, geometry, axe & screenshots", () =
     await founderSection.screenshot({
       path: path.join(SCREENSHOTS_DIR, "08-creator-social-links.png"),
     });
+    // Verify consistent dimensions, alignment, single-line row, and zero overflow across required viewports.
+    for (const width of [320, 360, 390, 480, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      await founderSection.scrollIntoViewIfNeeded();
+      const metrics = await founderSection.evaluate((section) => {
+        const links = Array.from(section.querySelectorAll("a.sd-social-link"));
+        const rects = links.map((el) => {
+          const r = el.getBoundingClientRect();
+          return { width: r.width, height: r.height, top: r.top, right: r.right };
+        });
+        return {
+          count: links.length,
+          rects,
+          overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+        };
+      });
+      expect(metrics.count, `social icon count at ${width}px`).toBe(3);
+      expect(metrics.overflow, `horizontal overflow at ${width}px`).toBe(false);
+      for (const r of metrics.rects) {
+        expect(Math.round(r.width)).toBe(44);
+        expect(Math.round(r.height)).toBe(44);
+        expect(Math.abs(r.top - metrics.rects[0]!.top)).toBeLessThanOrEqual(1);
+        expect(r.right).toBeLessThanOrEqual(width + 1);
+      }
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     const faqSection = page.locator("#faq");
     const faqTriggers = faqSection.getByRole("button");

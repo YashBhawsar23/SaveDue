@@ -196,29 +196,44 @@ export function HomeIconPlus(props: IconProps) {
 
 export function HomeIconInstagram(props: IconProps) {
   return (
-    <svg {...base(props, 18)}>
-      <rect x="3" y="3" width="18" height="18" rx="5" />
-      <circle cx="12" cy="12" r="4" />
-      <circle cx="17.5" cy="6.5" r="0.8" fill="currentColor" stroke="none" />
+    <svg width={20} height={20} viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <rect x="3" y="3" width="18" height="18" rx="5" stroke="currentColor" strokeWidth="2.1" />
+      <circle cx="12" cy="12" r="4.1" stroke="currentColor" strokeWidth="2.1" />
+      <circle cx="17.35" cy="6.65" r="1.25" fill="currentColor" />
     </svg>
   );
 }
 
 export function HomeIconLinkedIn(props: IconProps) {
   return (
-    <svg {...base(props, 18)}>
-      <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-4 0v7h-4v-7a6 6 0 0 1 6-6Z" />
-      <rect x="2" y="9" width="4" height="12" />
-      <circle cx="4" cy="4" r="2" />
+    <svg
+      width={20}
+      height={20}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      {...props}
+    >
+      <circle cx="6.2" cy="6.2" r="2.05" />
+      <rect x="4.4" y="9.8" width="3.6" height="10.4" rx="0.7" />
+      <path d="M10.4 9.8h3.45v1.55h.05c.54-.95 1.75-1.85 3.6-1.85 3.25 0 4.5 2.05 4.5 5.15v5.55h-3.6v-4.9c0-1.35-.45-2.45-1.85-2.45-1.5 0-2.55 1-2.55 2.5v4.85h-3.6V9.8Z" />
     </svg>
   );
 }
 
 export function HomeIconWhatsApp(props: IconProps) {
   return (
-    <svg {...base(props, 18)}>
-      <path d="M21 11.5a8.5 8.5 0 0 1-12.53 7.49L3 20.5l1.56-5.26A8.5 8.5 0 1 1 21 11.5Z" />
-      <path d="M9.1 8.8c.2-.45.42-.46.63-.47h.53c.18 0 .42.06.64.54.22.48.74 1.67.8 1.8.07.12.11.27.02.43-.09.17-.14.27-.28.42-.14.15-.29.33-.42.45-.14.13-.29.27-.12.54.17.27.74 1.18 1.59 1.91 1.09.94 2.01 1.23 2.29 1.37.28.14.44.12.6-.07.17-.19.7-.78.88-1.05.19-.27.37-.22.62-.13.26.09 1.62.74 1.9.88.28.13.46.2.53.31.07.11.07.65-.16 1.28-.23.62-1.35 1.2-1.85 1.26-.48.06-1.09.09-1.76-.12-.4-.13-.92-.3-1.59-.59-2.79-1.18-4.61-3.95-4.75-4.13-.14-.19-1.13-1.47-1.13-2.81 0-1.34.72-2 .97-2.27Z" />
+    <svg width={20} height={20} viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path
+        d="M12 2.8a9.05 9.05 0 0 0-7.79 13.66L3 21.2l4.9-1.26A9.05 9.05 0 1 0 12 2.8Z"
+        stroke="currentColor"
+        strokeWidth="2.05"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M8.75 7.95c.22-.45.55-.5.82-.5h.48c.2 0 .42.1.53.36l.74 1.72c.1.24.06.5-.12.7l-.55.6c-.14.16-.17.34-.06.54a7.75 7.75 0 0 0 3.04 2.87c.2.1.38.07.52-.1l.64-.76c.18-.2.42-.26.68-.16l1.64.72c.27.12.42.34.4.62-.05.84-.56 1.66-1.38 1.97-.63.24-1.37.24-2.25-.02a10.4 10.4 0 0 1-5.8-5.05c-.55-1.08-.77-2.08-.44-2.97.1-.26.18-.42.25-.54Z"
+        fill="currentColor"
+      />
     </svg>
   );
 }

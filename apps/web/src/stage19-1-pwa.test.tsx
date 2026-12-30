@@ -4,8 +4,10 @@ import path from "node:path";
 import vm from "node:vm";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AuthProvider } from "./auth-context.js";
 import { PwaInstallFooterButton, PwaInstallSettingsCard } from "./components/pwa/PwaInstallCard.js";
 import { PwaUpdateBanner } from "./components/pwa/PwaUpdateBanner.js";
+import { RouterProvider } from "./router.js";
 import {
   __resetPwaPromptStateForTests,
   canRegisterServiceWorker,
@@ -639,14 +641,167 @@ describe("Stage 19.1 — PWA registration, install prompt, iOS guidance, and upd
     }
   });
 
-  it("displays calm update banner when waiting worker exists and allows dismissing without reloading", async () => {
+  it("displays calm update banner only in authenticated workspaces, persists dismissal per waiting version, reappears on newer versions, and clears when redundant", async () => {
+    const authResponse = () =>
+      new Response(
+        JSON.stringify({
+          user: {
+            id: "u1",
+            name: "Alice",
+            email: "alice@example.com",
+            emailVerified: true,
+            image: null,
+            createdAt: "2026-12-01T00:00:00.000Z",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          },
+          session: { id: "s1", expiresAt: "2027-01-01T00:00:00.000Z" },
+          preferences: { timezone: "UTC" },
+          isOwner: false,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    let waitingVersion = "aaaaaaaaaaaaaaaa";
+    let stateChangeCb: (() => void) | null = null;
+    const makeWorker = (getVersion: () => string, state = "installed") => ({
+      state,
+      addEventListener: (type: string, cb: () => void) => {
+        if (type === "statechange") stateChangeCb = cb;
+      },
+      removeEventListener: vi.fn(),
+      postMessage: (msg: Record<string, unknown>, ports?: MessagePort[]) => {
+        if (msg.type === "GET_VERSION" && ports?.[0]) {
+          ports[0].postMessage({ version: getVersion() });
+        }
+      },
+    });
+
+    const activeWorker = makeWorker(() => "1111111111111111", "activated");
+    let waitingWorker = makeWorker(() => waitingVersion, "installed");
     const origSw = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
     Object.defineProperty(navigator, "serviceWorker", {
       configurable: true,
       value: {
-        controller: { state: "activated" },
+        controller: activeWorker,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
         getRegistration: async () => ({
-          waiting: { state: "installed" },
+          waiting: waitingWorker,
+          installing: null,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }),
+      },
+    });
+
+    try {
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () => authResponse());
+      window.history.replaceState(null, "", "/app/dashboard");
+      const firstMount = render(
+        <RouterProvider>
+          <AuthProvider>
+            <PwaUpdateBanner />
+          </AuthProvider>
+        </RouterProvider>,
+      );
+
+      const banner = await screen.findByRole("status");
+      expect(banner).toHaveTextContent(
+        "A new version of SaveDue is available. Save your work, then close all SaveDue tabs and reopen to update.",
+      );
+      expect(screen.queryByRole("button", { name: /Update now/i })).not.toBeInTheDocument();
+
+      // Dismiss persists strictly the non-sensitive 16-hex BUILD_VERSION in localStorage.
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss update notice" }));
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      expect(window.localStorage.getItem("savedue-sw-dismissed-version")).toBe("aaaaaaaaaaaaaaaa");
+      expect(window.localStorage.length).toBe(1);
+      expect(window.sessionStorage.length).toBe(0);
+
+      // Re-mounting (simulating ordinary refresh) with the same waiting version stays hidden.
+      firstMount.unmount();
+      render(
+        <RouterProvider>
+          <AuthProvider>
+            <PwaUpdateBanner />
+          </AuthProvider>
+        </RouterProvider>,
+      );
+      await waitFor(() => {
+        expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      });
+      cleanup();
+
+      // A genuinely newer waiting version reappears cleanly.
+      waitingVersion = "bbbbbbbbbbbbbbbb";
+      waitingWorker = makeWorker(() => waitingVersion, "installed");
+      render(
+        <RouterProvider>
+          <AuthProvider>
+            <PwaUpdateBanner />
+          </AuthProvider>
+        </RouterProvider>,
+      );
+      expect(await screen.findByRole("status")).toBeVisible();
+
+      // Redundant waiting worker clears stale banner state immediately.
+      act(() => {
+        waitingWorker.state = "redundant";
+        stateChangeCb?.();
+      });
+      await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+      cleanup();
+
+      // When active controller catches up to the dismissed version, the stored key is cleared.
+      waitingVersion = "1111111111111111";
+      window.localStorage.setItem("savedue-sw-dismissed-version", "1111111111111111");
+      waitingWorker = makeWorker(() => "cccccccccccccccc", "installed");
+      render(
+        <RouterProvider>
+          <AuthProvider>
+            <PwaUpdateBanner />
+          </AuthProvider>
+        </RouterProvider>,
+      );
+      await waitFor(() => {
+        expect(window.localStorage.getItem("savedue-sw-dismissed-version")).toBeNull();
+      });
+      expect(await screen.findByRole("status")).toBeVisible();
+    } finally {
+      if (origSw) {
+        Object.defineProperty(navigator, "serviceWorker", origSw);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).serviceWorker;
+      }
+    }
+  });
+
+  it("never displays the update banner on public or unauthenticated routes even when a waiting worker exists", async () => {
+    const origSw = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        controller: {
+          state: "activated",
+          postMessage: (msg: Record<string, unknown>, ports?: MessagePort[]) => {
+            if (msg.type === "GET_VERSION" && ports?.[0]) {
+              ports[0].postMessage({ version: "1111111111111111" });
+            }
+          },
+        },
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        getRegistration: async () => ({
+          waiting: {
+            state: "installed",
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+            postMessage: (msg: Record<string, unknown>, ports?: MessagePort[]) => {
+              if (msg.type === "GET_VERSION" && ports?.[0]) {
+                ports[0].postMessage({ version: "aaaaaaaaaaaaaaaa" });
+              }
+            },
+          },
           installing: null,
           addEventListener: vi.fn(),
           removeEventListener: vi.fn(),
@@ -654,13 +809,19 @@ describe("Stage 19.1 — PWA registration, install prompt, iOS guidance, and upd
       },
     });
     try {
-      render(<PwaUpdateBanner />);
-      const banner = await screen.findByRole("status");
-      expect(banner).toHaveTextContent(
-        "A new version of SaveDue is ready. Save your work and reopen SaveDue to update.",
-      );
-      fireEvent.click(screen.getByRole("button", { name: "Dismiss update notice" }));
-      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+      for (const route of ["/", "/sign-in", "/register", "/forgot-password", "/reset-password"]) {
+        window.history.replaceState(null, "", route);
+        render(
+          <RouterProvider>
+            <AuthProvider>
+              <PwaUpdateBanner />
+            </AuthProvider>
+          </RouterProvider>,
+        );
+        await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+        cleanup();
+      }
     } finally {
       if (origSw) {
         Object.defineProperty(navigator, "serviceWorker", origSw);

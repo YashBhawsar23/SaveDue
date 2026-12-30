@@ -93,16 +93,9 @@ const CategoriesPage = lazy(() =>
 );
 const TagsPage = lazy(() => loadDictionaryPages().then((m) => ({ default: m.TagsPage })));
 const loadAccountPages = () => import("./pages/AccountPages.js");
-const AccountOverviewPage = lazy(() =>
-  loadAccountPages().then((m) => ({ default: m.AccountOverviewPage })),
+const AccountSettingsPage = lazy(() =>
+  loadAccountPages().then((m) => ({ default: m.AccountSettingsPage })),
 );
-const ProfileSettingsPage = lazy(() =>
-  loadAccountPages().then((m) => ({ default: m.ProfileSettingsPage })),
-);
-const ChangePasswordPage = lazy(() =>
-  loadAccountPages().then((m) => ({ default: m.ChangePasswordPage })),
-);
-const SessionsPage = lazy(() => loadAccountPages().then((m) => ({ default: m.SessionsPage })));
 const DeleteAccountPage = lazy(() =>
   loadAccountPages().then((m) => ({ default: m.DeleteAccountPage })),
 );
@@ -180,7 +173,15 @@ export function ProtectedWorkspace({
   useEffect(() => {
     if (status === "unauthenticated") {
       // Never propagate private Library search/filter query strings into sign-in return URLs.
-      const returnPath = location.pathname === "/app" ? "/app" : location.pathname;
+      const allowedSettingsHash =
+        location.pathname === "/settings" &&
+        (location.hash === "#profile" ||
+          location.hash === "#password" ||
+          location.hash === "#sessions")
+          ? location.hash
+          : "";
+      const returnPath =
+        location.pathname === "/app" ? "/app" : `${location.pathname}${allowedSettingsHash}`;
       const returnTo = encodeURIComponent(returnPath);
       navigate(`/sign-in?returnTo=${returnTo}`, {
         replace: true,
@@ -188,7 +189,7 @@ export function ProtectedWorkspace({
         searchScope: null,
       });
     }
-  }, [status, location.pathname, navigate]);
+  }, [status, location.pathname, location.hash, navigate]);
 
   if (status === "loading") {
     return (
@@ -250,12 +251,24 @@ function getPageTitle(pathname: string): string {
   if (/^\/app\/resources\/[^/]+$/.test(pathname)) return `Saved link · ${APP_DISPLAY_NAME}`;
   if (pathname === "/app/categories") return `Categories · ${APP_DISPLAY_NAME}`;
   if (pathname === "/app/tags") return `Tags · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/settings") return `Account · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/settings/profile") return `Profile · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/settings/password") return `Password · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/settings/sessions") return `Sessions · ${APP_DISPLAY_NAME}`;
+  if (
+    pathname === "/settings" ||
+    pathname === "/settings/profile" ||
+    pathname === "/settings/password" ||
+    pathname === "/settings/sessions"
+  ) {
+    return `Account Settings · ${APP_DISPLAY_NAME}`;
+  }
   if (pathname === "/settings/delete-account") return `Delete account · ${APP_DISPLAY_NAME}`;
   return `Not found · ${APP_DISPLAY_NAME}`;
+}
+
+function LegacySettingsRedirect({ hash }: { hash: "#profile" | "#password" | "#sessions" }) {
+  const { navigate } = useRouter();
+  useEffect(() => {
+    navigate(`/settings${hash}`, { replace: true, bypassDirty: true });
+  }, [hash, navigate]);
+  return <RouteLoadingFallback label="Opening Account Settings..." />;
 }
 
 function AppRoutes() {
@@ -369,25 +382,25 @@ function AppRoutes() {
     case "/settings":
       return (
         <ProtectedWorkspace preload={loadAccountPages}>
-          <AccountOverviewPage />
+          <AccountSettingsPage />
         </ProtectedWorkspace>
       );
     case "/settings/profile":
       return (
         <ProtectedWorkspace preload={loadAccountPages}>
-          <ProfileSettingsPage />
+          <LegacySettingsRedirect hash="#profile" />
         </ProtectedWorkspace>
       );
     case "/settings/password":
       return (
         <ProtectedWorkspace preload={loadAccountPages}>
-          <ChangePasswordPage />
+          <LegacySettingsRedirect hash="#password" />
         </ProtectedWorkspace>
       );
     case "/settings/sessions":
       return (
         <ProtectedWorkspace preload={loadAccountPages}>
-          <SessionsPage />
+          <LegacySettingsRedirect hash="#sessions" />
         </ProtectedWorkspace>
       );
     case "/settings/delete-account":

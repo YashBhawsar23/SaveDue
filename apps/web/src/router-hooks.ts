@@ -3,6 +3,7 @@ import { createContext, useContext } from "react";
 export interface RouterLocation {
   pathname: string;
   search: string;
+  hash: string;
   /** Opaque client-only session scope marker attached to history entries (never a credential). */
   historyScope: string | null;
 }

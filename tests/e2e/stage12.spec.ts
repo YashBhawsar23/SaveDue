@@ -283,7 +283,7 @@ test.describe("Stage 12 — Notification centre, preferences & isolation E2E + a
     await expect(page.getByText("Overdue")).toBeVisible();
 
     // 5. Manage notification preferences in Account settings + axe scan.
-    await page.getByRole("link", { name: "Account", exact: true }).click();
+    await page.getByRole("link", { name: "Account Settings", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Reminder notifications" })).toBeVisible();
     const emailToggle = page.getByLabel(/Optional reminder emails/i);
     await expect(emailToggle).not.toBeChecked();
