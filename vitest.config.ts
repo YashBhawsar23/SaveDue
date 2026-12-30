@@ -66,6 +66,13 @@ export default defineConfig({
       },
       {
         test: {
+          name: "extension",
+          environment: "jsdom",
+          include: ["apps/extension/tests/**/*.test.ts"],
+        },
+      },
+      {
+        test: {
           name: "scripts",
           environment: "node",
           include: ["scripts/**/*.test.ts", "infra/**/*.test.mjs"],

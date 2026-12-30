@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SaveDue</title>
+    <link rel="stylesheet" href="./src/popup/popup.css" />
+  </head>
+  <body>
+    <main class="sd-popup" aria-labelledby="sd-popup-brand">
+      <header class="sd-header">
+        <div class="sd-brand">
+          <img src="/icons/icon-32.png" alt="" width="28" height="28" class="sd-logo" />
+          <h1 id="sd-popup-brand" class="sd-brand-name">SaveDue</h1>
+        </div>
+        <span class="sd-badge">Quick capture</span>
+      </header>
+
+      <section id="sd-loading" class="sd-card sd-card-muted" role="status" aria-live="polite">
+        <p class="sd-body-text">Reading current tab…</p>
+      </section>
+
+      <section id="sd-capturable" class="sd-card" hidden aria-label="Current webpage">
+        <p class="sd-eyebrow">Current page</p>
+        <p id="sd-page-title" class="sd-page-title"></p>
+        <p id="sd-page-url" class="sd-page-url"></p>
+      </section>
+
+      <section id="sd-restricted" class="sd-card sd-card-warning" hidden role="status">
+        <p class="sd-warning-title">This page cannot be saved</p>
+        <p id="sd-restricted-reason" class="sd-body-text"></p>
+      </section>
+
+      <p id="sd-feedback" class="sd-feedback" hidden role="status" aria-live="polite"></p>
+
+      <div class="sd-actions">
+        <button id="sd-save-btn" type="button" class="sd-btn sd-btn-primary" disabled>
+          Save to SaveDue
+        </button>
+        <button id="sd-library-btn" type="button" class="sd-btn sd-btn-secondary">
+          Open my library
+        </button>
+      </div>
+
+      <footer class="sd-footer">
+        <p class="sd-footer-text">Opens SaveDue to review and confirm before saving.</p>
+      </footer>
+    </main>
+
+    <script type="module" src="./src/popup/popup.ts"></script>
+  </body>
+</html>

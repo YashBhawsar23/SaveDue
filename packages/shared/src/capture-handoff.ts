@@ -1,0 +1,358 @@
+/**
+ * Pure, Zod-free, browser-safe URL validation and capture-handoff helpers
+ * shared between the SaveDue MV3 browser extension (`apps/extension`) and
+ * the first-party web capture route (`apps/web`).
+ *
+ * Security notes:
+ * - Zero outbound network requests, zero storage, zero logging.
+ * - Accepts strictly `http:` and `https:` URLs validated by
+ *   `validateAndNormalizeResourceUrl()`.
+ * - Rejects internal browser schemes, credentials, control characters,
+ *   excessively long payloads, malformed encoding, and sensitive SaveDue
+ *   authentication / account-management routes.
+ * - Performs at most ONE `decodeURIComponent()` call when parsing fragments
+ *   (no double-decoding ambiguity).
+ */
+
+import {
+  RESOURCE_URL_MAX_BYTES,
+  utf8ByteLength,
+  validateAndNormalizeResourceUrl,
+  type ResourceUrlValidationErrorCode,
+} from "./resource-url.js";
+
+export const DEFAULT_SAVEDUE_ORIGIN = "https://savedue.online";
+export const CAPTURE_ROUTE_PATH = "/capture";
+export const CAPTURE_FRAGMENT_KEY = "url";
+export const CAPTURE_INVALID_FRAGMENT = "invalid=1";
+export const CAPTURE_MAX_FRAGMENT_LENGTH = 6144;
+export const EXTENSION_DISPLAY_MAX_URL_LENGTH = 140;
+
+const SENSITIVE_SAVEDUE_EXACT_PATHS = new Set([
+  "/sign-in",
+  "/register",
+  "/forgot-password",
+  "/reset-password",
+  "/verify-email",
+  "/verify-email-pending",
+  "/account-deleted",
+  "/unsubscribe",
+  "/settings",
+  "/capture",
+  "/app/owner",
+]);
+
+const SENSITIVE_SAVEDUE_PREFIXES = ["/settings/", "/api/", "/internal/", "/docs/"];
+
+export type CaptureUrlErrorCode =
+  | ResourceUrlValidationErrorCode
+  | "RESTRICTED_BROWSER_PAGE"
+  | "SENSITIVE_SAVEDUE_PAGE"
+  | "MISSING_FRAGMENT"
+  | "MALFORMED_FRAGMENT"
+  | "INVALID_HANDOFF_MARKER"
+  | "FRAGMENT_TOO_LONG";
+
+export type CaptureUrlValidationResult =
+  | {
+      valid: true;
+      originalUrl: string;
+      normalisedUrl: string;
+      hostname: string;
+    }
+  | {
+      valid: false;
+      code: CaptureUrlErrorCode;
+      error: string;
+    };
+
+export type CaptureFragmentParseResult =
+  | { kind: "empty" }
+  | { kind: "invalid_marker"; error: string }
+  | { kind: "url"; url: string; normalisedUrl: string; hostname: string }
+  | { kind: "rejected"; code: CaptureUrlErrorCode; error: string };
+
+const RESTRICTED_SCHEME_PREFIXES = [
+  "chrome:",
+  "chrome-extension:",
+  "chrome-search:",
+  "chrome-devtools:",
+  "edge:",
+  "extension:",
+  "brave:",
+  "vivaldi:",
+  "opera:",
+  "about:",
+  "view-source:",
+  "devtools:",
+  "file:",
+  "javascript:",
+  "data:",
+  "blob:",
+  "filesystem:",
+  "mailto:",
+  "tel:",
+];
+
+function normalizeOriginSafe(rawOrigin: string | undefined): string | null {
+  if (!rawOrigin || typeof rawOrigin !== "string") return null;
+  try {
+    const parsed = new URL(rawOrigin.trim());
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    if (parsed.username !== "" || parsed.password !== "") {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function isRestrictedSaveDuePath(pathname: string): boolean {
+  const collapsed = pathname.replace(/\/{2,}/g, "/").toLowerCase();
+  const normalized = collapsed.replace(/\/+$/, "") || "/";
+  if (
+    SENSITIVE_SAVEDUE_EXACT_PATHS.has(normalized) ||
+    normalized === "/api" ||
+    normalized === "/internal" ||
+    normalized === "/docs"
+  ) {
+    return true;
+  }
+  return SENSITIVE_SAVEDUE_PREFIXES.some((prefix) => collapsed.startsWith(prefix));
+}
+
+export interface ValidateCapturableUrlOptions {
+  /** Trusted SaveDue origin (defaults to `https://savedue.online`). */
+  saveDueOrigin?: string;
+}
+
+/**
+ * Validates whether a raw URL captured from a browser tab or hyperlink is
+ * eligible to be sent to SaveDue's `/capture` page.
+ */
+export function validateCapturableUrl(
+  rawUrl: unknown,
+  options: ValidateCapturableUrlOptions = {},
+): CaptureUrlValidationResult {
+  if (typeof rawUrl !== "string") {
+    return {
+      valid: false,
+      code: "INVALID_TYPE",
+      error: "This page does not provide a valid web address to save.",
+    };
+  }
+
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return {
+      valid: false,
+      code: "EMPTY",
+      error: "This page does not have a web address that can be saved.",
+    };
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (RESTRICTED_SCHEME_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
+    return {
+      valid: false,
+      code: "RESTRICTED_BROWSER_PAGE",
+      error: "Browser system pages and special links cannot be saved to SaveDue.",
+    };
+  }
+
+  if (utf8ByteLength(trimmed) > RESOURCE_URL_MAX_BYTES) {
+    return {
+      valid: false,
+      code: "TOO_LONG",
+      error: `This link is longer than the ${RESOURCE_URL_MAX_BYTES}-byte limit supported by SaveDue.`,
+    };
+  }
+
+  const baseCheck = validateAndNormalizeResourceUrl(trimmed);
+  if (!baseCheck.valid) {
+    if (baseCheck.code === "UNSUPPORTED_SCHEME") {
+      return {
+        valid: false,
+        code: "UNSUPPORTED_SCHEME",
+        error: "Only standard http and https webpages can be saved to SaveDue.",
+      };
+    }
+    return baseCheck;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(baseCheck.normalisedUrl);
+  } catch {
+    return {
+      valid: false,
+      code: "MALFORMED_URL",
+      error: "This link does not appear to be a valid web address.",
+    };
+  }
+
+  const trustedOrigin = normalizeOriginSafe(options.saveDueOrigin ?? DEFAULT_SAVEDUE_ORIGIN);
+  if (trustedOrigin && parsed.origin === trustedOrigin) {
+    if (isRestrictedSaveDuePath(parsed.pathname)) {
+      return {
+        valid: false,
+        code: "SENSITIVE_SAVEDUE_PAGE",
+        error: "SaveDue authentication and account pages cannot be saved as links.",
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    originalUrl: baseCheck.originalUrl,
+    normalisedUrl: baseCheck.normalisedUrl,
+    hostname: parsed.hostname,
+  };
+}
+
+/**
+ * Builds the first-party `/capture#url=...` handoff URL for a validated webpage
+ * or hyperlink. Returns `null` if the URL or target origin fails validation.
+ */
+export function buildCaptureHandoffUrl(
+  saveDueOrigin: string,
+  rawUrl: unknown,
+):
+  | {
+      ok: true;
+      captureUrl: string;
+      validation: Extract<CaptureUrlValidationResult, { valid: true }>;
+    }
+  | { ok: false; code: CaptureUrlErrorCode; error: string } {
+  const origin = normalizeOriginSafe(saveDueOrigin);
+  if (!origin) {
+    return {
+      ok: false,
+      code: "MALFORMED_URL",
+      error: "SaveDue destination origin is invalid.",
+    };
+  }
+
+  const validation = validateCapturableUrl(rawUrl, { saveDueOrigin: origin });
+  if (!validation.valid) {
+    return { ok: false, code: validation.code, error: validation.error };
+  }
+
+  const encoded = encodeURIComponent(validation.originalUrl);
+  const fragment = `${CAPTURE_FRAGMENT_KEY}=${encoded}`;
+  if (fragment.length > CAPTURE_MAX_FRAGMENT_LENGTH) {
+    return {
+      ok: false,
+      code: "FRAGMENT_TOO_LONG",
+      error: "This link is too long to pass safely to SaveDue.",
+    };
+  }
+
+  return {
+    ok: true,
+    captureUrl: `${origin}${CAPTURE_ROUTE_PATH}#${fragment}`,
+    validation,
+  };
+}
+
+/**
+ * Builds the safe marker URL used when a context-menu action rejects an
+ * ineligible target link (never transmits the rejected raw URL).
+ */
+export function buildInvalidCaptureUrl(saveDueOrigin: string): string {
+  const origin = normalizeOriginSafe(saveDueOrigin) ?? DEFAULT_SAVEDUE_ORIGIN;
+  return `${origin}${CAPTURE_ROUTE_PATH}#${CAPTURE_INVALID_FRAGMENT}`;
+}
+
+/**
+ * Safely parses `window.location.hash` on the `/capture` route.
+ * - Accepts only `#url=<single-percent-encoded-value>` or `#invalid=1`.
+ * - Rejects unknown keys, duplicate keys, extra parameters, and oversized payloads.
+ * - Performs EXACTLY ONE `decodeURIComponent()` call to prevent double-decoding attacks.
+ */
+export function parseCaptureFragment(
+  rawHash: string | null | undefined,
+  options: ValidateCapturableUrlOptions = {},
+): CaptureFragmentParseResult {
+  if (typeof rawHash !== "string") {
+    return { kind: "empty" };
+  }
+  const stripped = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
+  if (stripped.length === 0) {
+    return { kind: "empty" };
+  }
+  if (stripped.length > CAPTURE_MAX_FRAGMENT_LENGTH) {
+    return {
+      kind: "rejected",
+      code: "FRAGMENT_TOO_LONG",
+      error: "The captured link exceeded the maximum safe length and was discarded.",
+    };
+  }
+  if (stripped === CAPTURE_INVALID_FRAGMENT) {
+    return {
+      kind: "invalid_marker",
+      error:
+        "That page or link cannot be saved to SaveDue. Only standard http and https links are supported.",
+    };
+  }
+  // Reject multiple parameters, duplicate keys, or unexpected keys.
+  const prefix = `${CAPTURE_FRAGMENT_KEY}=`;
+  if (!stripped.startsWith(prefix)) {
+    return {
+      kind: "rejected",
+      code: "MALFORMED_FRAGMENT",
+      error: "The capture request format was invalid and was safely ignored.",
+    };
+  }
+  const encodedValue = stripped.slice(prefix.length);
+  if (!encodedValue || encodedValue.includes("&") || encodedValue.includes("#")) {
+    return {
+      kind: "rejected",
+      code: "MALFORMED_FRAGMENT",
+      error: "The capture request contained unexpected parameters and was safely ignored.",
+    };
+  }
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(encodedValue);
+  } catch {
+    return {
+      kind: "rejected",
+      code: "MALFORMED_PERCENT_ENCODING",
+      error: "The captured link contained invalid encoding and was safely ignored.",
+    };
+  }
+
+  const check = validateCapturableUrl(decoded, options);
+  if (!check.valid) {
+    return {
+      kind: "rejected",
+      code: check.code,
+      error: check.error,
+    };
+  }
+
+  return {
+    kind: "url",
+    url: check.originalUrl,
+    normalisedUrl: check.normalisedUrl,
+    hostname: check.hostname,
+  };
+}
+
+/**
+ * Formats a safe, readable shortened URL preview for compact popups without
+ * modifying the actual URL passed to SaveDue.
+ */
+export function formatUrlPreview(
+  rawUrl: string,
+  maxLength = EXTENSION_DISPLAY_MAX_URL_LENGTH,
+): string {
+  const trimmed = rawUrl.trim();
+  if (trimmed.length <= maxLength) return trimmed;
+  return `${trimmed.slice(0, Math.max(16, maxLength - 1))}…`;
+}
