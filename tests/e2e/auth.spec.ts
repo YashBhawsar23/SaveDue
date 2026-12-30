@@ -524,7 +524,7 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
   await expect(
     page.getByRole("heading", { level: 1, name: "Choose a new password" }),
   ).toBeVisible();
-  expect(page.url()).not.toContain("token=");
+  await expect(page).toHaveURL(`${WEB_URL}/reset-password`);
   await page.getByLabel("New password", { exact: true }).fill(PASS_A_NEW);
   await page.getByRole("button", { name: "Update password" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
