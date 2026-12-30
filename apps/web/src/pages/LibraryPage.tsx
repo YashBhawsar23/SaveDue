@@ -31,6 +31,7 @@ import {
 } from "../lib/data-hooks.js";
 import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
 import { invalidateRelatedResources } from "../lib/related-invalidation.js";
+import { useTrackActiveOperation, useTrackUnsavedWork } from "../lib/pwa-update-safety.js";
 import { queryKeys } from "../lib/query-keys.js";
 import {
   ApiRequestError,
@@ -344,6 +345,12 @@ export function LibraryPage() {
       setActionError(describeQueryError(error, "Bulk action could not be completed."));
     },
   });
+
+  useTrackUnsavedWork("library-dialog", bulkDialog !== null || deleteTarget !== null);
+  useTrackActiveOperation(
+    "library-mutations",
+    toggleMutation.isPending || deleteMutation.isPending || bulkMutation.isPending,
+  );
 
   const toggleSelection = (resourceId: string) => {
     setActionError(null);

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useAuth } from "../../auth-hooks.js";
 import { isAuthenticatedWorkspaceRoute, usePwaUpdate } from "../../lib/pwa.js";
+import type { DiscardConfirmationSnapshot } from "../../lib/pwa-update-safety.js";
 import { useRouter } from "../../router-hooks.js";
 import { Button } from "../ui/Button.js";
 import { ConfirmDialog } from "../ui/Modal.js";
@@ -18,7 +19,7 @@ export function PwaUpdateBanner() {
   const { status } = useAuth();
   const { location } = useRouter();
   const { updateAvailable, updating, updateMessage, updateNow, dismiss } = usePwaUpdate();
-  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const [discardSnapshot, setDiscardSnapshot] = useState<DiscardConfirmationSnapshot | null>(null);
 
   const inWorkspace =
     status === "authenticated" && isAuthenticatedWorkspaceRoute(location.pathname);
@@ -28,13 +29,18 @@ export function PwaUpdateBanner() {
   const handleUpdateNow = async () => {
     const result = await updateNow();
     if (result.outcome === "confirm_discard") {
-      setConfirmDiscardOpen(true);
+      setDiscardSnapshot(result.discardSnapshot);
     }
   };
 
   const handleConfirmDiscard = async () => {
-    setConfirmDiscardOpen(false);
-    await updateNow({ allowDiscardLocal: true });
+    const snapshot = discardSnapshot;
+    setDiscardSnapshot(null);
+    if (!snapshot) return;
+    const result = await updateNow({ allowDiscardLocal: true, discardSnapshot: snapshot });
+    if (result.outcome === "confirm_discard") {
+      setDiscardSnapshot(result.discardSnapshot);
+    }
   };
 
   return (
@@ -77,14 +83,14 @@ export function PwaUpdateBanner() {
       </div>
 
       <ConfirmDialog
-        open={confirmDiscardOpen}
+        open={discardSnapshot !== null}
         title="Discard unsaved work and update?"
         description="You have unsaved changes in this tab. Updating now will discard them and reload SaveDue."
         confirmLabel="Discard and update"
         cancelLabel="Cancel"
         destructive
         busy={updating}
-        onCancel={() => setConfirmDiscardOpen(false)}
+        onCancel={() => setDiscardSnapshot(null)}
         onConfirm={() => void handleConfirmDiscard()}
       />
     </>

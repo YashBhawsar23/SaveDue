@@ -34,6 +34,7 @@ import {
 } from "../lib/data-hooks.js";
 import { useDirtyGuard } from "../lib/dirty-guard-hooks.js";
 import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
+import { beginActiveOperation, useTrackActiveOperation } from "../lib/pwa-update-safety.js";
 import { invalidateRelatedResources } from "../lib/related-invalidation.js";
 import { queryKeys } from "../lib/query-keys.js";
 import { ApiRequestError, useAuthExpiryRedirect } from "../lib/query-utils.js";
@@ -196,9 +197,10 @@ function EditResourceForm({ initial, userId }: { initial: ResourceDetail; userId
     isArchived !== isResourceArchived(snapshot);
 
   useEffect(() => {
-    setDirty(isDirty && !submitting);
+    setDirty(isDirty);
     return () => setDirty(false);
-  }, [isDirty, submitting, setDirty]);
+  }, [isDirty, setDirty]);
+  useTrackActiveOperation("edit-resource-submit", submitting || loadingLatest);
 
   const draftValues = useMemo<Record<FieldKey, string | boolean | string[] | null>>(
     () => ({
@@ -269,39 +271,46 @@ function EditResourceForm({ initial, userId }: { initial: ResourceDetail; userId
     if (loadingLatest) return;
     const capturedGen = sessionGeneration;
     const authContext = captureAuth();
+    const releaseLoad = beginActiveOperation("edit-resource-load-latest");
     setLoadingLatest(true);
     setError(null);
-    const res = await resourcesApi.get(snapshot.id, undefined, authContext);
-    if (!isCurrentSession(capturedGen)) return;
-    setLoadingLatest(false);
+    try {
+      const res = await resourcesApi.get(snapshot.id, undefined, authContext);
+      if (!isCurrentSession(capturedGen)) return;
 
-    if (res.status === 401 || res.errorCode === "SESSION_CONTEXT_MISMATCH") {
-      handleAuthExpiry(new ApiRequestError(res), capturedGen);
-      return;
-    }
-    if (res.status === 404) {
-      setDeletedElsewhere(true);
-      setLatestServer(null);
-      setError(
-        "This link was deleted in another tab or device. Your draft is still preserved below so you can copy any text you need.",
-      );
-      return;
-    }
-    if (!res.ok || !res.data) {
-      setError(
-        `${mapApiErrorMessage(res, "Unable to load the latest version.")} Your unsaved draft has been preserved.`,
-      );
-      return;
-    }
+      if (res.status === 401 || res.errorCode === "SESSION_CONTEXT_MISMATCH") {
+        handleAuthExpiry(new ApiRequestError(res), capturedGen);
+        return;
+      }
+      if (res.status === 404) {
+        setDeletedElsewhere(true);
+        setLatestServer(null);
+        setError(
+          "This link was deleted in another tab or device. Your draft is still preserved below so you can copy any text you need.",
+        );
+        return;
+      }
+      if (!res.ok || !res.data) {
+        setError(
+          `${mapApiErrorMessage(res, "Unable to load the latest version.")} Your unsaved draft has been preserved.`,
+        );
+        return;
+      }
 
-    const latest = res.data;
-    setLatestServer(latest);
-    setDeletedElsewhere(false);
-    setResolutions({});
-    queryClient.setQueryData(queryKeys.resourceDetail(userId, latest.id), latest);
-    setError(
-      "Compare the changes below. Unrelated server changes are preserved automatically; choose how to handle any conflicting fields.",
-    );
+      const latest = res.data;
+      setLatestServer(latest);
+      setDeletedElsewhere(false);
+      setResolutions({});
+      queryClient.setQueryData(queryKeys.resourceDetail(userId, latest.id), latest);
+      setError(
+        "Compare the changes below. Unrelated server changes are preserved automatically; choose how to handle any conflicting fields.",
+      );
+    } finally {
+      if (isCurrentSession(capturedGen)) {
+        setLoadingLatest(false);
+      }
+      releaseLoad();
+    }
   };
 
   const validateDraft = ():
@@ -374,54 +383,61 @@ function EditResourceForm({ initial, userId }: { initial: ResourceDetail; userId
     const capturedGen = sessionGeneration;
     const authContext = captureAuth();
     submittingRef.current = true;
+    const releaseSubmit = beginActiveOperation("edit-resource-submit");
     setSubmitting(true);
-    const res = await resourcesApi.update(baseForNoop.id, patch, authContext);
-    submittingRef.current = false;
+    try {
+      const res = await resourcesApi.update(baseForNoop.id, patch, authContext);
 
-    if (!isCurrentSession(capturedGen)) return;
-    setSubmitting(false);
+      if (!isCurrentSession(capturedGen)) return;
 
-    if (res.status === 401 || res.errorCode === "SESSION_CONTEXT_MISMATCH") {
-      handleAuthExpiry(new ApiRequestError(res), capturedGen);
-      return;
-    }
-    if (res.status === 404) {
-      setDeletedElsewhere(true);
-      setConflict(true);
-      setError(
-        "This link was deleted in another tab or device. Your draft has been preserved below.",
-      );
-      return;
-    }
-    if (!res.ok || !res.data) {
-      if (res.errorCode === "RESOURCE_VERSION_CONFLICT") {
+      if (res.status === 401 || res.errorCode === "SESSION_CONTEXT_MISMATCH") {
+        handleAuthExpiry(new ApiRequestError(res), capturedGen);
+        return;
+      }
+      if (res.status === 404) {
+        setDeletedElsewhere(true);
         setConflict(true);
-        setLatestServer(null);
-        setResolutions({});
         setError(
-          "This link was modified in another tab or device while you were editing. Your draft has been kept below—load the latest version to review and resolve changes.",
+          "This link was deleted in another tab or device. Your draft has been preserved below.",
         );
         return;
       }
-      if (res.errorCode === "RESOURCE_DUPLICATE") {
-        setDuplicateId(res.existingResourceId ?? null);
-        setError("Another link in your library already uses that URL.");
+      if (!res.ok || !res.data) {
+        if (res.errorCode === "RESOURCE_VERSION_CONFLICT") {
+          setConflict(true);
+          setLatestServer(null);
+          setResolutions({});
+          setError(
+            "This link was modified in another tab or device while you were editing. Your draft has been kept below—load the latest version to review and resolve changes.",
+          );
+          return;
+        }
+        if (res.errorCode === "RESOURCE_DUPLICATE") {
+          setDuplicateId(res.existingResourceId ?? null);
+          setError("Another link in your library already uses that URL.");
+          return;
+        }
+        setError(mapApiErrorMessage(res, "Unable to save your changes right now."));
         return;
       }
-      setError(mapApiErrorMessage(res, "Unable to save your changes right now."));
-      return;
-    }
 
-    void invalidateRelatedResources(queryClient, userId);
-    queryClient.setQueryData(queryKeys.resourceDetail(userId, res.data.id), res.data);
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
-      invalidateDashboard(queryClient, userId),
-    ]);
-    if (!isCurrentSession(capturedGen)) return;
-    setDirty(false);
-    toast.push("Changes saved.", "success");
-    navigate(`/app/resources/${res.data.id}`, { replace: true });
+      void invalidateRelatedResources(queryClient, userId);
+      queryClient.setQueryData(queryKeys.resourceDetail(userId, res.data.id), res.data);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
+        invalidateDashboard(queryClient, userId),
+      ]);
+      if (!isCurrentSession(capturedGen)) return;
+      setDirty(false);
+      toast.push("Changes saved.", "success");
+      navigate(`/app/resources/${res.data.id}`, { replace: true });
+    } finally {
+      submittingRef.current = false;
+      if (isCurrentSession(capturedGen)) {
+        setSubmitting(false);
+      }
+      releaseSubmit();
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {

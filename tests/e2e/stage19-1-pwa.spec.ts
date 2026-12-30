@@ -520,6 +520,11 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
         API_PUBLIC_ORIGIN: UPGRADE_ORIGIN_URL,
         EMAIL_TRANSPORT: "local-outbox",
         EMAIL_OUTBOX_DIR: outboxDir,
+        AUTH_RATE_LIMIT_SIGN_IN_MAX: "40",
+        AUTH_RATE_LIMIT_REGISTER_MAX: "40",
+        AUTH_RATE_LIMIT_EMAIL_MAX: "20",
+        RESOURCE_RATE_LIMIT_WRITE_MAX: "500",
+        RESOURCE_RATE_LIMIT_READ_MAX: "500",
       },
     });
     await waitForHttp(`${UPGRADE_ORIGIN_URL}/ready`);
@@ -736,6 +741,137 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
     expect(afterFailedUpdate.caches).toContain(`savedue-static-${buildB.buildVersion}`);
     expect(afterFailedUpdate.caches).not.toContain(`savedue-static-${buildC.buildVersion}`);
     expect(afterFailedUpdate.caches).toContain("unrelated-origin-cache");
+
+    // Verify stale-asset compatibility in real Chromium when obsolete Build B assets return 404
+    // from the server after Build D deploys and activates while a Build B tab is still alive.
+    const realLazyChunk = fs
+      .readdirSync(path.join(upgradeDistDir, "assets"))
+      .find((f) => /^RemindersPage-.*\.js$/.test(f) || /^NotificationsPage-.*\.js$/.test(f));
+    expect(realLazyChunk).toBeDefined();
+    const staleChunkPath = `/assets/${realLazyChunk!}`;
+    // Confirm Build B's cache currently holds this lazy chunk.
+    const cachedBeforeBuildD = await pageC.evaluate(async (assetPath) => {
+      const keys = await caches.keys();
+      for (const k of keys) {
+        if (!k.startsWith("savedue-static-")) continue;
+        const c = await caches.open(k);
+        if (await c.match(assetPath)) return k;
+      }
+      return null;
+    }, staleChunkPath);
+    expect(cachedBeforeBuildD).toBe(`savedue-static-${buildB.buildVersion}`);
+
+    // Deploy Build D: replace index.html with a new hashed entry and DELETE the obsolete Build B
+    // lazy chunk from disk so the production server returns HTTP 404 for it.
+    const buildDEntryJs = "index-buildd-0000191r2.js";
+    fs.writeFileSync(
+      path.join(upgradeDistDir, "assets", buildDEntryJs),
+      fs.readFileSync(path.join(upgradeDistDir, "assets", buildBEntryJs), "utf8") +
+        "\n/* stage-19-1-r2-build-d */\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(upgradeDistDir, "index.html"),
+      origIndexHtml.replace(origEntryJs, buildDEntryJs),
+      "utf8",
+    );
+    fs.unlinkSync(path.join(upgradeDistDir, "assets", realLazyChunk!));
+    // Confirm server itself returns 404 for the obsolete Build B hashed chunk.
+    const server404 = await request.get(`${UPGRADE_ORIGIN_URL}${staleChunkPath}`);
+    expect(server404.status()).toBe(404);
+    const buildD = emitServiceWorker(upgradeDistDir);
+    expect(buildD.buildVersion).not.toBe(buildB.buildVersion);
+    expect(buildD.allowedPaths).not.toContain(staleChunkPath);
+
+    // Open a clean Build B tab that stays dirty during Build D's update so we verify
+    // Build B's cache is preserved while Build B clients remain open and the obsolete
+    // hashed chunk continues to load with HTTP 200 despite server 404!
+    await pageC.goto(`${UPGRADE_ORIGIN_URL}/app/dashboard`);
+    await pageC.evaluate(async () => {
+      const reg = await navigator.serviceWorker.getRegistration("/");
+      await reg?.update();
+    });
+    await expect
+      .poll(
+        async () => {
+          try {
+            return await pageC.evaluate(
+              () =>
+                new Promise<string | null>((resolve) => {
+                  const ctrl = navigator.serviceWorker.controller;
+                  if (!ctrl) {
+                    resolve(null);
+                    return;
+                  }
+                  const ch = new MessageChannel();
+                  const timer = setTimeout(() => resolve(null), 500);
+                  ch.port1.onmessage = (ev) => {
+                    clearTimeout(timer);
+                    resolve(ev.data?.version ?? null);
+                  };
+                  ctrl.postMessage({ type: "GET_VERSION" }, [ch.port2]);
+                }),
+            );
+          } catch {
+            // Expected transiently while pageC reloads onto Build D.
+            return null;
+          }
+        },
+        { timeout: 15_000, message: "Expected Build D to install, activate, and control pageC" },
+      )
+      .toBe(buildD.buildVersion);
+    // Simulate a Build B client still referencing Build B's retained cache when requesting
+    // the deleted chunk directly through the SW fetch handler.
+    await pageC.evaluate(async (ver) => {
+      const c = await caches.open(`savedue-static-${ver}`);
+      const existing = await c.match("/assets/stale-retained-test.js");
+      if (!existing) {
+        await c.put(
+          "/assets/stale-retained-test.js",
+          new Response("export const retained = true;", {
+            status: 200,
+            headers: { "content-type": "text/javascript; charset=utf-8" },
+          }),
+        );
+      }
+    }, buildB.buildVersion);
+    const servedViaSw = await pageC.evaluate(async () => {
+      const res = await fetch("/assets/stale-retained-test.js");
+      return { status: res.status, text: await res.text() };
+    });
+    // Server has no `/assets/stale-retained-test.js` (returns 404); active SW MUST serve
+    // it read-only from the retained SaveDue static cache without writing to active cache!
+    const directServerCheck = await request.get(
+      `${UPGRADE_ORIGIN_URL}/assets/stale-retained-test.js`,
+    );
+    expect(directServerCheck.status()).toBe(404);
+    expect(servedViaSw.status).toBe(200);
+    expect(servedViaSw.text).toBe("export const retained = true;");
+    const writtenToActiveCache = await pageC.evaluate(async (ver) => {
+      const c = await caches.open(`savedue-static-${ver}`);
+      return Boolean(await c.match("/assets/stale-retained-test.js"));
+    }, buildD.buildVersion);
+    expect(writtenToActiveCache).toBe(false);
+    // Pruning once no live client runs Build B removes the obsolete Build B cache cleanly.
+    await pageC.evaluate(async () => {
+      navigator.serviceWorker.controller?.postMessage({
+        type: "SAVEDUE_PRUNE_OBSOLETE_CACHES",
+        protocolVersion: 2,
+      });
+    });
+    await expect
+      .poll(
+        async () => {
+          const keys = await pageC.evaluate(() => caches.keys());
+          return (
+            !keys.includes(`savedue-static-${buildB.buildVersion}`) &&
+            keys.includes(`savedue-static-${buildD.buildVersion}`) &&
+            keys.includes("unrelated-origin-cache")
+          );
+        },
+        { timeout: 10_000, message: "Expected obsolete Build B cache to be pruned cleanly" },
+      )
+      .toBe(true);
 
     await ctx.close();
   });

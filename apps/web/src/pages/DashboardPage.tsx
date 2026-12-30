@@ -602,6 +602,14 @@ export function DashboardPage() {
     });
   };
 
+  useTrackUnsavedWork("dashboard-archive-dialog", archiveTarget !== null);
+  useTrackActiveOperation(
+    "dashboard-mutations",
+    resourcePatchMutation.isPending ||
+      completeReminderMutation.isPending ||
+      markNotifReadMutation.isPending,
+  );
+
   const data = dashboardQuery.data;
 
   return (

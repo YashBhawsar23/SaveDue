@@ -14,6 +14,7 @@ import {
   type SignOutOutcome,
 } from "./auth-hooks.js";
 import { setOwnerCapabilityActive } from "./lib/owner-api.js";
+import { beginActiveOperation } from "./lib/pwa-update-safety.js";
 
 const AUTH_CHANNEL_NAME = "savedue-auth-events";
 const REVALIDATE_MIN_INTERVAL_MS = 5_000;
@@ -350,73 +351,78 @@ export function AuthProvider({
 
       const requestEpoch = ++epochRef.current;
       lastRevalidateAtRef.current = Date.now();
+      const releaseEstablish = isEstablish ? beginActiveOperation("auth-establish") : null;
 
-      if (isEstablish) {
-        // Explicit sign-in / account switch: immediately clear any cached previous
-        // account, timers, cooldown, and query caches BEFORE calling /api/me so a
-        // failed verification can NEVER return or display the obsolete account.
-        clearExpiryTimer();
-        clearRetryCooldown();
-        const hadAccount = accountRef.current !== null;
-        accountRef.current = null;
-        signOutUnconfirmedRef.current = false;
-        lastUnconfirmedSignOutContextRef.current = null;
-        setAccountState(null);
-        setStatus("unauthenticated");
-        setError(null);
-        setSignOutWarning(null);
-        if (hadAccount) {
-          bumpGeneration();
-        } else {
-          syncExpectedContext();
+      try {
+        if (isEstablish) {
+          // Explicit sign-in / account switch: immediately clear any cached previous
+          // account, timers, cooldown, and query caches BEFORE calling /api/me so a
+          // failed verification can NEVER return or display the obsolete account.
+          clearExpiryTimer();
+          clearRetryCooldown();
+          const hadAccount = accountRef.current !== null;
+          accountRef.current = null;
+          signOutUnconfirmedRef.current = false;
+          lastUnconfirmedSignOutContextRef.current = null;
+          setAccountState(null);
+          setStatus("unauthenticated");
+          setError(null);
+          setSignOutWarning(null);
+          if (hadAccount) {
+            bumpGeneration();
+          } else {
+            syncExpectedContext();
+          }
+          if (options?.broadcastOnSignIn) {
+            // Server cookie already changed; invalidate other tabs immediately.
+            broadcast("signed-in");
+          }
         }
-        if (options?.broadcastOnSignIn) {
-          // Server cookie already changed; invalidate other tabs immediately.
-          broadcast("signed-in");
-        }
-      }
 
-      const res = await authApi.getMe();
-      if (requestEpoch !== epochRef.current) {
-        return null;
-      }
-      if (res.ok && res.data) {
-        const prev = accountRef.current;
-        const accountChanged =
-          Boolean(prev) &&
-          (prev!.user.id !== res.data.user.id || prev!.session.id !== res.data.session.id);
-        const accepted = applyAuthenticated(res.data, isEstablish);
-        if (!accepted) {
+        const res = await authApi.getMe();
+        if (requestEpoch !== epochRef.current) {
           return null;
         }
-        if (!isEstablish && accountChanged) {
-          broadcast("signed-in");
+        if (res.ok && res.data) {
+          const prev = accountRef.current;
+          const accountChanged =
+            Boolean(prev) &&
+            (prev!.user.id !== res.data.user.id || prev!.session.id !== res.data.session.id);
+          const accepted = applyAuthenticated(res.data, isEstablish);
+          if (!accepted) {
+            return null;
+          }
+          if (!isEstablish && accountChanged) {
+            broadcast("signed-in");
+          }
+          return res.data;
         }
-        return res.data;
-      }
-      if (res.status === 401 || res.status === 403) {
-        applyUnauthenticated(null);
+        if (res.status === 401 || res.status === 403) {
+          applyUnauthenticated(null);
+          return null;
+        }
+        if (
+          !isEstablish &&
+          (res.status === 429 || res.status === 503 || res.errorCode === "NETWORK_ERROR")
+        ) {
+          applyTransientRevalidationFailure(res);
+          return accountRef.current;
+        }
+        // Fail closed on explicit sign-in / session establishment or unknown errors.
+        const retryNote =
+          res.status === 429 && res.retryAfterSeconds
+            ? ` Please wait ${res.retryAfterSeconds} seconds before trying again.`
+            : "";
+        if (res.status === 429 && res.retryAfterSeconds) {
+          setRetryCooldown(res.retryAfterSeconds * 1000);
+        }
+        applyUnauthenticated(
+          `${res.message ?? "Unable to verify session status right now."}${retryNote}`,
+        );
         return null;
+      } finally {
+        releaseEstablish?.();
       }
-      if (
-        !isEstablish &&
-        (res.status === 429 || res.status === 503 || res.errorCode === "NETWORK_ERROR")
-      ) {
-        applyTransientRevalidationFailure(res);
-        return accountRef.current;
-      }
-      // Fail closed on explicit sign-in / session establishment or unknown errors.
-      const retryNote =
-        res.status === 429 && res.retryAfterSeconds
-          ? ` Please wait ${res.retryAfterSeconds} seconds before trying again.`
-          : "";
-      if (res.status === 429 && res.retryAfterSeconds) {
-        setRetryCooldown(res.retryAfterSeconds * 1000);
-      }
-      applyUnauthenticated(
-        `${res.message ?? "Unable to verify session status right now."}${retryNote}`,
-      );
-      return null;
     },
     [
       applyAuthenticated,
@@ -483,6 +489,7 @@ export function AuthProvider({
     const opEpoch = ++epochRef.current;
 
     signOutInFlightCountRef.current += 1;
+    const releaseSignOut = beginActiveOperation("auth-signout");
     let res;
     try {
       res = await authApi.signOut({
@@ -492,6 +499,7 @@ export function AuthProvider({
       });
     } finally {
       signOutInFlightCountRef.current = Math.max(0, signOutInFlightCountRef.current - 1);
+      releaseSignOut();
     }
 
     if (

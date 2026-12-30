@@ -21,7 +21,12 @@ import {
 } from "./lib/pwa.js";
 import {
   __resetUpdateSafetyForTests,
+  beginActiveOperation,
   getLocalUpdateSafety,
+  isUpdateReservationActive,
+  matchesDiscardConfirmationSnapshot,
+  releaseLocalUpdateReservation,
+  reserveLocalUpdateActivation,
   setActiveOperation,
   setUnsavedWork,
 } from "./lib/pwa-update-safety.js";
@@ -843,54 +848,88 @@ describe("Stage 19.1 — PWA registration, install prompt, iOS guidance, and upd
     }
   });
 
-  it("enforces cross-client safety census inside SW before calling skipWaiting()", async () => {
+  it("enforces two-phase cross-client safety census, sibling-generated cancellation, and concurrent activation fencing inside SW", async () => {
     const dist = createFakeWebDist();
     const emitted = emitServiceWorker(dist);
     const swSource = fs.readFileSync(emitted.outPath, "utf8");
 
     const runProtocolScenario = async (scenario: {
-      siblingBehavior: "safe" | "dirty" | "timeout" | "add_client_mid_probe";
+      siblingBehavior:
+        | "safe"
+        | "dirty"
+        | "timeout"
+        | "add_client_mid_probe"
+        | "dirty_before_commit"
+        | "add_client_before_commit";
       wrongTargetVersion?: boolean;
       cancelMidProbe?: boolean;
+      cancelWithWrongVersion?: boolean;
     }) => {
       let skipWaitingCalls = 0;
       const listeners = new Map<string, (event: unknown) => void>();
-      const released: string[] = [];
+      const released: Array<{ id: string; requestId: string; targetVersion: string }> = [];
       let matchAllCalls = 0;
       let cancelTrigger: (() => void) | null = null;
+      let commitCalls = 0;
 
-      const makeSibling = (id: string) => ({
+      const makeClient = (id: string, isSender = false) => ({
         id,
         postMessage: (msg: Record<string, unknown>, ports?: MessagePort[]) => {
           if (msg.type === "SAVEDUE_RELEASE_UPDATE_RESERVATION") {
-            released.push(id);
+            released.push({
+              id,
+              requestId: String(msg.requestId),
+              targetVersion: String(msg.targetVersion),
+            });
             return;
           }
-          if (msg.type !== "SAVEDUE_UPDATE_SAFETY_PROBE" || !ports?.[0]) return;
-          if (scenario.cancelMidProbe && cancelTrigger) {
-            cancelTrigger();
+          if (msg.type === "SAVEDUE_UPDATE_SAFETY_PROBE" && ports?.[0]) {
+            if (!isSender && scenario.cancelMidProbe && cancelTrigger) {
+              cancelTrigger();
+            }
+            if (!isSender && scenario.siblingBehavior === "timeout") return;
+            const reply =
+              !isSender && scenario.siblingBehavior === "dirty"
+                ? {
+                    protocolVersion: 2,
+                    targetVersion: msg.targetVersion,
+                    requestId: msg.requestId,
+                    safe: false,
+                    reason: "dirty",
+                  }
+                : {
+                    protocolVersion: 2,
+                    targetVersion: msg.targetVersion,
+                    requestId: msg.requestId,
+                    safe: true,
+                  };
+            ports[0].postMessage(reply);
+            return;
           }
-          if (scenario.siblingBehavior === "timeout") return;
-          const reply =
-            scenario.siblingBehavior === "dirty"
-              ? {
-                  protocolVersion: 1,
-                  requestId: msg.requestId,
-                  safe: false,
-                  reason: "dirty",
-                }
-              : {
-                  protocolVersion: 1,
-                  requestId: msg.requestId,
-                  safe: true,
-                  reservationId: `res-${id}`,
-                };
-          ports[0].postMessage(reply);
+          if (msg.type === "SAVEDUE_UPDATE_COMMIT_CHECK" && ports?.[0]) {
+            commitCalls += 1;
+            const reply =
+              !isSender && scenario.siblingBehavior === "dirty_before_commit"
+                ? {
+                    protocolVersion: 2,
+                    targetVersion: msg.targetVersion,
+                    requestId: msg.requestId,
+                    commit: false,
+                    reason: "dirty",
+                  }
+                : {
+                    protocolVersion: 2,
+                    targetVersion: msg.targetVersion,
+                    requestId: msg.requestId,
+                    commit: true,
+                  };
+            ports[0].postMessage(reply);
+          }
         },
       });
 
-      const sender = { id: "tab-sender", postMessage: () => {} };
-      const sibling = makeSibling("tab-sibling");
+      const sender = makeClient("tab-sender", true);
+      const sibling = makeClient("tab-sibling", false);
 
       vm.runInNewContext(swSource, {
         self: {
@@ -904,8 +943,11 @@ describe("Stage 19.1 — PWA registration, install prompt, iOS guidance, and upd
               // Waiting service workers MUST pass includeUncontrolled: true per the W3C SW spec.
               expect(opts).toEqual({ type: "window", includeUncontrolled: true });
               matchAllCalls += 1;
-              if (scenario.siblingBehavior === "add_client_mid_probe" && matchAllCalls >= 2) {
-                return [sender, sibling, makeSibling("tab-new")];
+              if (scenario.siblingBehavior === "add_client_mid_probe" && matchAllCalls === 2) {
+                return [sender, sibling, makeClient("tab-new")];
+              }
+              if (scenario.siblingBehavior === "add_client_before_commit" && matchAllCalls >= 3) {
+                return [sender, sibling, makeClient("tab-late")];
               }
               return [sender, sibling];
             },
@@ -928,7 +970,14 @@ describe("Stage 19.1 — PWA registration, install prompt, iOS guidance, and upd
       const requestId = "req-test-1";
       cancelTrigger = () => {
         listeners.get("message")!({
-          data: { type: "SAVEDUE_CANCEL_UPDATE_RESERVATION", protocolVersion: 1, requestId },
+          data: {
+            type: "SAVEDUE_CANCEL_UPDATE_RESERVATION",
+            protocolVersion: 2,
+            targetVersion: scenario.cancelWithWrongVersion
+              ? "ffffffffffffffff"
+              : emitted.buildVersion,
+            requestId,
+          },
         });
       };
 
@@ -941,7 +990,7 @@ describe("Stage 19.1 — PWA registration, install prompt, iOS guidance, and upd
         source: sender,
         data: {
           type: "SAVEDUE_ACTIVATE_UPDATE",
-          protocolVersion: 1,
+          protocolVersion: 2,
           targetVersion: scenario.wrongTargetVersion ? "deadbeefdeadbeef" : emitted.buildVersion,
           requestId,
         },
@@ -953,17 +1002,24 @@ describe("Stage 19.1 — PWA registration, install prompt, iOS guidance, and upd
       await waitPromise;
       const reply = await replyPromise;
       ch.port1.close();
-      return { reply, skipWaitingCalls, released };
+      return { reply, skipWaitingCalls, released, commitCalls };
     };
 
     const safeRes = await runProtocolScenario({ siblingBehavior: "safe" });
     expect(safeRes.reply.ok).toBe(true);
+    expect(safeRes.commitCalls).toBe(2);
     expect(safeRes.skipWaitingCalls).toBe(1);
 
     const dirtyRes = await runProtocolScenario({ siblingBehavior: "dirty" });
     expect(dirtyRes.reply).toMatchObject({ ok: false, reason: "clients_blocked" });
     expect(dirtyRes.skipWaitingCalls).toBe(0);
-    expect(dirtyRes.released).toContain("tab-sibling");
+    expect(dirtyRes.released.map((r) => r.id)).toContain("tab-sibling");
+
+    const commitDirtyRes = await runProtocolScenario({ siblingBehavior: "dirty_before_commit" });
+    expect(commitDirtyRes.reply).toMatchObject({ ok: false, reason: "clients_blocked" });
+    expect(commitDirtyRes.skipWaitingCalls).toBe(0);
+    expect(commitDirtyRes.released.map((r) => r.id)).toContain("tab-sender");
+    expect(commitDirtyRes.released.map((r) => r.id)).toContain("tab-sibling");
 
     const badVerRes = await runProtocolScenario({
       siblingBehavior: "safe",
@@ -979,12 +1035,467 @@ describe("Stage 19.1 — PWA registration, install prompt, iOS guidance, and upd
     expect(cancelRes.reply).toMatchObject({ ok: false, reason: "cancelled" });
     expect(cancelRes.skipWaitingCalls).toBe(0);
 
+    // Cancellation targeting a different worker version must NOT cancel this activation.
+    const wrongVerCancelRes = await runProtocolScenario({
+      siblingBehavior: "safe",
+      cancelMidProbe: true,
+      cancelWithWrongVersion: true,
+    });
+    expect(wrongVerCancelRes.reply.ok).toBe(true);
+    expect(wrongVerCancelRes.skipWaitingCalls).toBe(1);
+
     const raceClientRes = await runProtocolScenario({ siblingBehavior: "add_client_mid_probe" });
     expect(raceClientRes.reply).toMatchObject({ ok: false, reason: "clients_changed" });
     expect(raceClientRes.skipWaitingCalls).toBe(0);
 
+    const lateClientRes = await runProtocolScenario({
+      siblingBehavior: "add_client_before_commit",
+    });
+    expect(lateClientRes.reply).toMatchObject({ ok: false, reason: "clients_changed" });
+    expect(lateClientRes.skipWaitingCalls).toBe(0);
+
     const timeoutRes = await runProtocolScenario({ siblingBehavior: "timeout" });
     expect(timeoutRes.reply).toMatchObject({ ok: false, reason: "client_unresponsive" });
     expect(timeoutRes.skipWaitingCalls).toBe(0);
+  });
+
+  it("reproduces real sibling-generated cancellation without prior waiting-worker discovery and rejects concurrent overlap", async () => {
+    const dist = createFakeWebDist();
+    const emitted = emitServiceWorker(dist);
+    const swSource = fs.readFileSync(emitted.outPath, "utf8");
+
+    const swListeners = new Map<string, (event: unknown) => void>();
+    let siblingMessageListener: ((event: MessageEvent) => void) | null = null;
+    let skipWaitingCalls = 0;
+
+    // Sibling SW object intentionally does NOT expose registration.waiting (never discovered).
+    const origSw = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        controller: { state: "activated" },
+        addEventListener: (type: string, cb: (event: MessageEvent) => void) => {
+          if (type === "message") siblingMessageListener = cb;
+        },
+        removeEventListener: vi.fn(),
+        getRegistration: async () => ({
+          waiting: null,
+          installing: null,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }),
+      },
+    });
+
+    try {
+      initPwaUpdateCoordinator();
+      expect(siblingMessageListener).not.toBeNull();
+
+      const postedCancellations: Array<Record<string, unknown>> = [];
+      const waitingWorkerProxy = {
+        postMessage: (msg: Record<string, unknown>) => {
+          postedCancellations.push(msg);
+          swListeners.get("message")!({ data: msg });
+        },
+      };
+
+      const siblingClient = {
+        id: "tab-sibling-real",
+        postMessage: (msg: Record<string, unknown>, ports?: MessagePort[]) => {
+          // Deliver the SW message straight into the REAL sibling coordinator handler.
+          siblingMessageListener!({
+            data: msg,
+            ports: ports ?? [],
+            source: waitingWorkerProxy,
+          } as unknown as MessageEvent);
+
+          // Immediately after Phase 1 probe reserves on sibling, simulate user typing in sibling!
+          if (msg.type === "SAVEDUE_UPDATE_SAFETY_PROBE") {
+            setUnsavedWork("sibling-quick-save", true);
+          }
+        },
+      };
+      const senderClient = {
+        id: "tab-sender-real",
+        postMessage: (msg: Record<string, unknown>, ports?: MessagePort[]) => {
+          if (msg.type === "SAVEDUE_UPDATE_COMMIT_CHECK" && ports?.[0]) {
+            ports[0].postMessage({
+              protocolVersion: 2,
+              targetVersion: emitted.buildVersion,
+              requestId: msg.requestId,
+              commit: true,
+            });
+          }
+        },
+      };
+
+      vm.runInNewContext(swSource, {
+        self: {
+          location: { origin: "https://app.test" },
+          addEventListener: (type: string, cb: (event: unknown) => void) =>
+            swListeners.set(type, cb),
+          skipWaiting: async () => {
+            skipWaitingCalls += 1;
+          },
+          clients: {
+            matchAll: async () => [senderClient, siblingClient],
+          },
+        },
+        caches: {},
+        MessageChannel,
+        setTimeout,
+        clearTimeout,
+        URL,
+        Request,
+        Response,
+        Headers,
+        Set,
+        Number,
+        Promise,
+        Error,
+      });
+
+      const requestId = "real-activation-req-42";
+      const ch = new MessageChannel();
+      const replyPromise = new Promise<Record<string, unknown>>((resolve) => {
+        ch.port1.onmessage = (e) => resolve(e.data as Record<string, unknown>);
+      });
+      let waitPromise: Promise<unknown> | undefined;
+      swListeners.get("message")!({
+        source: senderClient,
+        data: {
+          type: "SAVEDUE_ACTIVATE_UPDATE",
+          protocolVersion: 2,
+          targetVersion: emitted.buildVersion,
+          requestId,
+        },
+        ports: [ch.port2],
+        waitUntil: (p: Promise<unknown>) => {
+          waitPromise = p;
+        },
+      });
+      await waitPromise;
+      const reply = await replyPromise;
+      ch.port1.close();
+
+      // Sibling generated cancellation MUST carry the EXACT matching requestId & targetVersion!
+      expect(postedCancellations).toHaveLength(1);
+      expect(postedCancellations[0]).toMatchObject({
+        type: "SAVEDUE_CANCEL_UPDATE_RESERVATION",
+        protocolVersion: 2,
+        targetVersion: emitted.buildVersion,
+        requestId,
+      });
+      expect(reply).toMatchObject({ ok: false, reason: "cancelled" });
+      expect(skipWaitingCalls).toBe(0);
+    } finally {
+      if (origSw) {
+        Object.defineProperty(navigator, "serviceWorker", origSw);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).serviceWorker;
+      }
+    }
+  });
+
+  it("protects dirty-to-submitting transitions, scopes reservations & discard snapshots, and clears redundant waiting workers", async () => {
+    // 1. Dirty -> submitting transition never reports false-safe.
+    setUnsavedWork("dirty-guard", true);
+    const releaseSubmit = beginActiveOperation("save-resource-submit");
+    setUnsavedWork("dirty-guard", false);
+    expect(getLocalUpdateSafety().safe).toBe(false);
+    expect(getLocalUpdateSafety().busy).toBe(true);
+    releaseSubmit();
+    expect(getLocalUpdateSafety().safe).toBe(true);
+
+    // 2. Concurrent reservations are strictly scoped by (requestId, targetVersion).
+    expect(reserveLocalUpdateActivation("req-a", "ver-1")).toBe(true);
+    expect(reserveLocalUpdateActivation("req-b", "ver-1")).toBe(true);
+    expect(reserveLocalUpdateActivation("req-a", "ver-2")).toBe(true);
+    releaseLocalUpdateReservation("req-a", "ver-1");
+    // Unrelated concurrent reservations remain intact!
+    expect(isUpdateReservationActive("ver-1", "req-a")).toBe(false);
+    expect(isUpdateReservationActive("ver-1", "req-b")).toBe(true);
+    expect(isUpdateReservationActive("ver-2", "req-a")).toBe(true);
+    // Conflicting discard mode replacement rejected while req-b is active.
+    expect(
+      reserveLocalUpdateActivation("req-b", "ver-1", {
+        discardSnapshot: { dirtySources: [], draftRevision: 0, targetVersion: "ver-1" },
+      }),
+    ).toBe(false);
+    setUnsavedWork("check-keep", true);
+    expect(isUpdateReservationActive("ver-1", "req-b")).toBe(false);
+    expect(isUpdateReservationActive("ver-2", "req-a")).toBe(false);
+    const captured = getLocalUpdateSafety();
+    const discardSnap = {
+      dirtySources: [...captured.dirtySources],
+      draftRevision: captured.draftRevision,
+      targetVersion: "ver-1",
+    };
+    expect(matchesDiscardConfirmationSnapshot(discardSnap, "ver-1")).toBe(true);
+    expect(matchesDiscardConfirmationSnapshot(discardSnap, "ver-2")).toBe(false);
+    // Starting an active operation invalidates discard snapshot immediately!
+    const relOp = beginActiveOperation("api-mutation");
+    expect(matchesDiscardConfirmationSnapshot(discardSnap, "ver-1")).toBe(false);
+    relOp();
+    // Adding a new draft invalidates discard snapshot immediately!
+    setUnsavedWork("new-draft", true);
+    expect(matchesDiscardConfirmationSnapshot(discardSnap, "ver-1")).toBe(false);
+    setUnsavedWork("new-draft", false);
+    setUnsavedWork("check-keep", false);
+
+    // 3. Redundant waiting worker clears stale update banner immediately.
+    let stateChangeCb: (() => void) | null = null;
+    const fakeWaitingWorker = {
+      state: "installed",
+      addEventListener: (type: string, cb: () => void) => {
+        if (type === "statechange") stateChangeCb = cb;
+      },
+      removeEventListener: vi.fn(),
+      postMessage: (msg: Record<string, unknown>, ports?: MessagePort[]) => {
+        if (msg.type === "GET_VERSION" && ports?.[0]) {
+          ports[0].postMessage({ version: "bbbbbbbbbbbbbbbb" });
+        }
+      },
+    };
+    const origSw = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        controller: { state: "activated" },
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        getRegistration: async () => ({
+          waiting: fakeWaitingWorker,
+          installing: null,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }),
+      },
+    });
+    try {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            user: {
+              id: "u1",
+              name: "Alice",
+              email: "alice@example.com",
+              emailVerified: true,
+              image: null,
+              createdAt: "2026-12-01T00:00:00.000Z",
+              updatedAt: "2026-12-01T00:00:00.000Z",
+            },
+            session: { id: "s1", expiresAt: "2027-01-01T00:00:00.000Z" },
+            preferences: { timezone: "UTC" },
+            isOwner: false,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+      window.history.replaceState(null, "", "/app/dashboard");
+      setUnsavedWork("keep-dirty", true);
+      render(
+        <RouterProvider>
+          <AuthProvider>
+            <PwaUpdateBanner />
+          </AuthProvider>
+        </RouterProvider>,
+      );
+      expect(await screen.findByRole("status")).toBeVisible();
+      act(() => {
+        fakeWaitingWorker.state = "redundant";
+        stateChangeCb?.();
+      });
+      await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+    } finally {
+      if (origSw) {
+        Object.defineProperty(navigator, "serviceWorker", origSw);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).serviceWorker;
+      }
+    }
+  });
+
+  it("retains older-build cache while a live client executes it, serves stale hashed assets read-only, and prunes cleanly afterwards", async () => {
+    const dist = createFakeWebDist();
+    const emitted = emitServiceWorker(dist);
+    const swSource = fs.readFileSync(emitted.outPath, "utf8");
+    const activeCacheName = `savedue-static-${emitted.buildVersion}`;
+    const buildAVersion = "aaaaaaaaaaaaaaaa";
+    const buildACacheName = `savedue-static-${buildAVersion}`;
+    const ancientCacheName = "savedue-static-0000000000000000";
+
+    const store = new Map<string, Map<string, Response>>();
+    store.set("unrelated-origin-cache", new Map([["/keep", new Response("keep")]]));
+    store.set(activeCacheName, new Map([["/offline.html", new Response("offline")]]));
+    store.set(
+      buildACacheName,
+      new Map([
+        [
+          "/assets/lazy-builda.js",
+          new Response("export const ok = true;", {
+            status: 200,
+            headers: { "content-type": "text/javascript; charset=utf-8" },
+          }),
+        ],
+      ]),
+    );
+    store.set(ancientCacheName, new Map([["/assets/ancient.js", new Response("old")]]));
+
+    const makeCache = (name: string) => {
+      if (!store.has(name)) store.set(name, new Map());
+      const map = store.get(name)!;
+      return {
+        put: async (key: string, value: Response) => {
+          map.set(key, value);
+        },
+        match: async (key: string | Request) => {
+          const pathname = typeof key === "string" ? key : new URL(key.url).pathname;
+          const hit = map.get(pathname);
+          return hit ? hit.clone() : undefined;
+        },
+        keys: async () => Array.from(map.keys()).map((k) => new Request(`https://app.test${k}`)),
+      };
+    };
+
+    let reportedBuild = buildAVersion;
+    const listeners = new Map<string, (event: unknown) => void>();
+    vm.runInNewContext(swSource, {
+      self: {
+        location: { origin: "https://app.test" },
+        addEventListener: (type: string, cb: (event: unknown) => void) => listeners.set(type, cb),
+        clients: {
+          matchAll: async () => [
+            {
+              id: "live-tab-a",
+              postMessage: (msg: Record<string, unknown>, ports?: MessagePort[]) => {
+                if (msg.type === "SAVEDUE_GET_CLIENT_BUILD" && ports?.[0]) {
+                  ports[0].postMessage({
+                    protocolVersion: 2,
+                    buildVersion: reportedBuild,
+                  });
+                }
+              },
+            },
+          ],
+        },
+      },
+      caches: {
+        open: async (name: string) => makeCache(name),
+        has: async (name: string) => store.has(name),
+        keys: async () => Array.from(store.keys()),
+        delete: async (name: string) => store.delete(name),
+      },
+      fetch: async () => new Response("not found", { status: 404 }),
+      MessageChannel,
+      setTimeout,
+      clearTimeout,
+      URL,
+      Request,
+      Response,
+      Headers,
+      Set,
+      Number,
+      Promise,
+      Error,
+    });
+
+    // Activate: retains Build A (live client), deletes unreferenced ancient cache, preserves unrelated.
+    let waitPromise: Promise<unknown> | undefined;
+    listeners.get("activate")!({
+      waitUntil: (p: Promise<unknown>) => {
+        waitPromise = p;
+      },
+    });
+    await waitPromise;
+    expect(store.has(buildACacheName)).toBe(true);
+    expect(store.has(ancientCacheName)).toBe(false);
+    expect(store.has("unrelated-origin-cache")).toBe(true);
+
+    // Fetch obsolete Build A hashed asset while server returns 404 -> served read-only from Build A cache.
+    let responded: Promise<Response> | null = null;
+    listeners.get("fetch")!({
+      request: new Request("https://app.test/assets/lazy-builda.js"),
+      respondWith: (p: Promise<Response>) => {
+        responded = p;
+      },
+    });
+    expect(responded).not.toBeNull();
+    const fallbackRes = await responded!;
+    expect(fallbackRes.status).toBe(200);
+    expect(await fallbackRes.text()).toBe("export const ok = true;");
+    // Active cache remains clean (zero writes into Build B cache).
+    expect(store.get(activeCacheName)!.has("/assets/lazy-builda.js")).toBe(false);
+
+    // Query-bearing or Authorization-bearing hashed asset requests MUST still bypass SW.
+    let bypassed: Promise<Response> | null = null;
+    listeners.get("fetch")!({
+      request: new Request("https://app.test/assets/lazy-builda.js?secret=1"),
+      respondWith: (p: Promise<Response>) => {
+        bypassed = p;
+      },
+    });
+    expect(bypassed).toBeNull();
+
+    // Once all clients move to active Build B, SAVEDUE_PRUNE_OBSOLETE_CACHES deletes Build A cache.
+    reportedBuild = emitted.buildVersion;
+    listeners.get("message")!({
+      data: { type: "SAVEDUE_PRUNE_OBSOLETE_CACHES", protocolVersion: 2 },
+      waitUntil: (p: Promise<unknown>) => {
+        waitPromise = p;
+      },
+    });
+    await waitPromise;
+    expect(store.has(buildACacheName)).toBe(false);
+    expect(store.has(activeCacheName)).toBe(true);
+    expect(store.has("unrelated-origin-cache")).toBe(true);
+  });
+
+  it("never prunes a waiting or installing worker cache during SAVEDUE_PRUNE_OBSOLETE_CACHES", async () => {
+    const dist = createFakeWebDist();
+    const emitted = emitServiceWorker(dist);
+    const swSource = fs.readFileSync(emitted.outPath, "utf8");
+    const activeCacheName = `savedue-static-${emitted.buildVersion}`;
+    const waitingCacheName = "savedue-static-bbbbbbbbbbbbbbbb";
+
+    const store = new Map<string, Map<string, Response>>();
+    store.set(activeCacheName, new Map([["/offline.html", new Response("offline")]]));
+    store.set(waitingCacheName, new Map([["/offline.html", new Response("waiting-offline")]]));
+
+    const listeners = new Map<string, (event: unknown) => void>();
+    vm.runInNewContext(swSource, {
+      self: {
+        location: { origin: "https://app.test" },
+        registration: { waiting: { state: "installed" }, installing: null },
+        addEventListener: (type: string, cb: (event: unknown) => void) => listeners.set(type, cb),
+        clients: { matchAll: async () => [] },
+      },
+      caches: {
+        keys: async () => Array.from(store.keys()),
+        delete: async (name: string) => store.delete(name),
+      },
+      MessageChannel,
+      setTimeout,
+      clearTimeout,
+      URL,
+      Request,
+      Response,
+      Headers,
+      Set,
+      Number,
+      Promise,
+      Error,
+    });
+
+    let waitPromise: Promise<unknown> | undefined;
+    listeners.get("message")!({
+      data: { type: "SAVEDUE_PRUNE_OBSOLETE_CACHES", protocolVersion: 2 },
+      waitUntil: (p: Promise<unknown>) => {
+        waitPromise = p;
+      },
+    });
+    await waitPromise;
+    expect(store.has(waitingCacheName)).toBe(true);
+    expect(store.has(activeCacheName)).toBe(true);
   });
 });

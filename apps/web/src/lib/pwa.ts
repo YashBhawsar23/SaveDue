@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  commitLocalUpdateReservation,
   getLocalUpdateSafety,
+  matchesDiscardConfirmationSnapshot,
   releaseLocalUpdateReservation,
   reserveLocalUpdateActivation,
   setUpdateReservationCancelHandler,
   subscribeUpdateSafety,
+  type CancelReservationContext,
+  type DiscardConfirmationSnapshot,
 } from "./pwa-update-safety.js";
 
 export interface BeforeInstallPromptEvent extends Event {
@@ -38,7 +42,7 @@ export type PwaUpdateBlockedReason =
 
 export type PwaUpdateNowResult =
   | { outcome: "activating" }
-  | { outcome: "confirm_discard" }
+  | { outcome: "confirm_discard"; discardSnapshot: DiscardConfirmationSnapshot }
   | { outcome: "busy" }
   | { outcome: "blocked_other_tabs"; reason: PwaUpdateBlockedReason }
   | { outcome: "unavailable" };
@@ -48,14 +52,17 @@ export interface PwaUpdateState {
   blockedReason: PwaUpdateBlockedReason;
   updating: boolean;
   updateMessage: string | null;
-  updateNow: (options?: { allowDiscardLocal?: boolean }) => Promise<PwaUpdateNowResult>;
+  updateNow: (options?: {
+    allowDiscardLocal?: boolean;
+    discardSnapshot?: DiscardConfirmationSnapshot;
+  }) => Promise<PwaUpdateNowResult>;
   dismiss: () => void;
 }
 
-export const UPDATE_PROTOCOL_VERSION = 1;
+export const UPDATE_PROTOCOL_VERSION = 2;
 const RELOADED_VERSION_STORAGE_KEY = "savedue-sw-reloaded-version";
 const GET_VERSION_TIMEOUT_MS = 1_000;
-const ACTIVATE_REQUEST_TIMEOUT_MS = 3_500;
+const ACTIVATE_REQUEST_TIMEOUT_MS = 5_000;
 const AUTO_RETRY_DEBOUNCE_MS = 500;
 
 export function isAuthenticatedWorkspaceRoute(pathname: string): boolean {
@@ -82,10 +89,13 @@ const promptSubscribers = new Set<() => void>();
 // public build version written to sessionStorage solely to prevent reload loops).
 let updateCoordinatorInitialized = false;
 let hadControllerOnBoot = false;
+let runningBuildVersion: string | null = null;
 let hasReloadedForUpdate = false;
-let forceConfirmedReload = false;
+let deferredReloadPending = false;
+let confirmedDiscardReloadSnapshot: DiscardConfirmationSnapshot | null = null;
 let reloadTargetVersion: string | null = null;
 let waitingWorkerRef: ServiceWorker | null = null;
+let waitingWorkerStateCleanup: (() => void) | null = null;
 let waitingVersionRef: string | null = null;
 let waitingAvailable = false;
 let dismissedVersion: string | null = null;
@@ -187,17 +197,74 @@ function queryWorkerVersion(worker: ServiceWorker): Promise<string | null> {
   });
 }
 
-function sendCancelReservationToWorker(requestId: string): void {
-  const target = waitingWorkerRef;
-  if (!target || typeof target.postMessage !== "function") return;
+function clearWaitingWorkerState(options?: {
+  clearDismissed?: boolean;
+  preserveDeferredReload?: boolean;
+}) {
+  if (waitingWorkerStateCleanup) {
+    waitingWorkerStateCleanup();
+    waitingWorkerStateCleanup = null;
+  }
+  waitingWorkerRef = null;
+  waitingVersionRef = null;
+  if (!options?.preserveDeferredReload || !deferredReloadPending) {
+    waitingAvailable = false;
+    blockedReasonState = null;
+    deferredReloadPending = false;
+  }
+  confirmedDiscardReloadSnapshot = null;
+  if (autoRetryTimer !== null) {
+    clearTimeout(autoRetryTimer);
+    autoRetryTimer = null;
+  }
+  if (options?.clearDismissed) {
+    dismissedVersion = null;
+  }
+  notifyUpdateSubscribers();
+}
+
+function sendCancelMessageToWorker(
+  worker: ServiceWorker | null | undefined,
+  requestId: string,
+  targetVersion: string,
+): boolean {
+  if (!worker || typeof worker.postMessage !== "function") return false;
   try {
-    target.postMessage({
+    worker.postMessage({
       type: "SAVEDUE_CANCEL_UPDATE_RESERVATION",
       protocolVersion: UPDATE_PROTOCOL_VERSION,
+      targetVersion,
       requestId,
     });
+    return true;
   } catch {
-    // Best-effort cancellation.
+    return false;
+  }
+}
+
+function sendCancelReservationToWorker(context: CancelReservationContext): void {
+  const { requestId, targetVersion, sourceWorker } = context;
+  let sent = sendCancelMessageToWorker(sourceWorker, requestId, targetVersion);
+
+  // Fallback for siblings whose probe event lacked a direct ServiceWorker reference:
+  // use waitingWorkerRef only when it matches the reserved targetVersion, and also
+  // look up the registration's waiting worker directly without relying on prior discovery.
+  if (!sent && waitingWorkerRef && waitingVersionRef === targetVersion) {
+    sent = sendCancelMessageToWorker(waitingWorkerRef, requestId, targetVersion);
+  }
+  if (
+    !sent &&
+    typeof navigator !== "undefined" &&
+    typeof navigator.serviceWorker?.getRegistration === "function"
+  ) {
+    navigator.serviceWorker
+      .getRegistration("/")
+      .then((reg) => {
+        if (reg?.waiting) {
+          sendCancelMessageToWorker(reg.waiting, requestId, targetVersion);
+        }
+      })
+      .catch(() => {});
   }
 }
 
@@ -238,6 +305,7 @@ function sendActivationRequest(
           reply &&
           typeof reply === "object" &&
           reply.protocolVersion === UPDATE_PROTOCOL_VERSION &&
+          reply.targetVersion === targetVersion &&
           reply.requestId === requestId &&
           reply.ok === true
         ) {
@@ -265,32 +333,73 @@ function sendActivationRequest(
   });
 }
 
+function executeSafeReloadForVersion(versionKey: string): void {
+  if (hasReloadedForUpdate) return;
+  if (versionKey !== "unknown" && readReloadedVersionGuard() === versionKey) {
+    return;
+  }
+  hasReloadedForUpdate = true;
+  deferredReloadPending = false;
+  if (versionKey !== "unknown") {
+    writeReloadedVersionGuard(versionKey);
+  }
+  reloadExecutor();
+}
+
 async function attemptActivation(options: {
   mode: "auto" | "manual";
   allowDiscardLocal?: boolean;
+  discardSnapshot?: DiscardConfirmationSnapshot;
 }): Promise<PwaUpdateNowResult> {
+  if (deferredReloadPending) {
+    const targetVersion = reloadTargetVersion ?? waitingVersionRef ?? "unknown";
+    const safety = getLocalUpdateSafety();
+    if (safety.busy) {
+      blockedReasonState = "local_busy";
+      notifyUpdateSubscribers();
+      return { outcome: "busy" };
+    }
+    const discardOk =
+      Boolean(options.allowDiscardLocal) &&
+      matchesDiscardConfirmationSnapshot(
+        options.discardSnapshot,
+        targetVersion === "unknown" ? undefined : targetVersion,
+      );
+    if (safety.dirty && !discardOk) {
+      blockedReasonState = "local_dirty";
+      notifyUpdateSubscribers();
+      return options.mode === "manual"
+        ? {
+            outcome: "confirm_discard",
+            discardSnapshot: {
+              dirtySources: [...safety.dirtySources],
+              draftRevision: safety.draftRevision,
+              targetVersion,
+            },
+          }
+        : { outcome: "blocked_other_tabs", reason: "local_dirty" };
+    }
+    executeSafeReloadForVersion(targetVersion);
+    return { outcome: "activating" };
+  }
+
   const worker = waitingWorkerRef;
   if (!worker || !waitingAvailable) {
+    return { outcome: "unavailable" };
+  }
+  if (worker.state === "redundant" || worker.state === "activated") {
+    clearWaitingWorkerState({ clearDismissed: true, preserveDeferredReload: true });
     return { outcome: "unavailable" };
   }
   if (activationRequestInFlight) {
     return { outcome: "activating" };
   }
 
-  const safety = getLocalUpdateSafety();
-  if (safety.busy) {
+  const safetyBefore = getLocalUpdateSafety();
+  if (safetyBefore.busy) {
     blockedReasonState = "local_busy";
     notifyUpdateSubscribers();
     return { outcome: "busy" };
-  }
-
-  const allowDiscard = Boolean(options.allowDiscardLocal);
-  if (safety.dirty && !allowDiscard) {
-    blockedReasonState = "local_dirty";
-    notifyUpdateSubscribers();
-    return options.mode === "manual"
-      ? { outcome: "confirm_discard" }
-      : { outcome: "blocked_other_tabs", reason: "local_dirty" };
   }
 
   let version = waitingVersionRef;
@@ -300,34 +409,68 @@ async function attemptActivation(options: {
       waitingVersionRef = version;
     }
   }
+
+  const safety = getLocalUpdateSafety();
+  if (safety.busy) {
+    blockedReasonState = "local_busy";
+    notifyUpdateSubscribers();
+    return { outcome: "busy" };
+  }
+
+  const hasValidDiscardAuth =
+    Boolean(options.allowDiscardLocal) &&
+    version !== null &&
+    matchesDiscardConfirmationSnapshot(options.discardSnapshot, version);
+
+  if (safety.dirty && !hasValidDiscardAuth) {
+    blockedReasonState = "local_dirty";
+    notifyUpdateSubscribers();
+    return options.mode === "manual"
+      ? {
+          outcome: "confirm_discard",
+          discardSnapshot: {
+            dirtySources: [...safety.dirtySources],
+            draftRevision: safety.draftRevision,
+            targetVersion: version ?? "unknown",
+          },
+        }
+      : { outcome: "blocked_other_tabs", reason: "local_dirty" };
+  }
+
   if (!version) {
     blockedReasonState = "unsupported";
     notifyUpdateSubscribers();
     return { outcome: "blocked_other_tabs", reason: "unsupported" };
   }
 
-  // Re-check local safety after awaiting version query.
-  const safetyAfter = getLocalUpdateSafety();
-  if (safetyAfter.busy) {
-    blockedReasonState = "local_busy";
-    notifyUpdateSubscribers();
-    return { outcome: "busy" };
-  }
-  if (safetyAfter.dirty && !allowDiscard) {
+  const requestId = nextRequestId();
+  const reserved = reserveLocalUpdateActivation(requestId, version, {
+    sourceWorker: worker,
+    discardSnapshot: hasValidDiscardAuth ? (options.discardSnapshot ?? null) : null,
+  });
+  if (!reserved) {
+    const latestSafety = getLocalUpdateSafety();
+    if (latestSafety.busy) {
+      blockedReasonState = "local_busy";
+      notifyUpdateSubscribers();
+      return { outcome: "busy" };
+    }
     blockedReasonState = "local_dirty";
     notifyUpdateSubscribers();
     return options.mode === "manual"
-      ? { outcome: "confirm_discard" }
+      ? {
+          outcome: "confirm_discard",
+          discardSnapshot: {
+            dirtySources: [...latestSafety.dirtySources],
+            draftRevision: latestSafety.draftRevision,
+            targetVersion: version,
+          },
+        }
       : { outcome: "blocked_other_tabs", reason: "local_dirty" };
   }
 
-  const requestId = nextRequestId();
   reloadTargetVersion = version;
-  if (allowDiscard) {
-    forceConfirmedReload = true;
-  } else {
-    reserveLocalUpdateActivation(requestId, version);
-  }
+  confirmedDiscardReloadSnapshot = hasValidDiscardAuth ? (options.discardSnapshot ?? null) : null;
 
   activationRequestInFlight = true;
   notifyUpdateSubscribers();
@@ -339,8 +482,8 @@ async function attemptActivation(options: {
   }
 
   if (!result.ok) {
-    if (allowDiscard) forceConfirmedReload = false;
-    releaseLocalUpdateReservation(requestId);
+    if (hasValidDiscardAuth) confirmedDiscardReloadSnapshot = null;
+    releaseLocalUpdateReservation(requestId, version);
     blockedReasonState = result.reason;
     notifyUpdateSubscribers();
     return { outcome: "blocked_other_tabs", reason: result.reason };
@@ -371,17 +514,64 @@ function scheduleAutoActivationAttempt(immediate = false) {
   void attemptActivation({ mode: "auto" });
 }
 
+function attachWaitingWorkerStateListener(worker: ServiceWorker) {
+  if (waitingWorkerStateCleanup) {
+    waitingWorkerStateCleanup();
+    waitingWorkerStateCleanup = null;
+  }
+  const onStateChange = () => {
+    if (waitingWorkerRef !== worker) return;
+    if (worker.state === "redundant") {
+      clearWaitingWorkerState({ clearDismissed: true, preserveDeferredReload: false });
+    } else if (worker.state === "activated") {
+      clearWaitingWorkerState({
+        clearDismissed: !deferredReloadPending,
+        preserveDeferredReload: true,
+      });
+    }
+  };
+  worker.addEventListener?.("statechange", onStateChange);
+  waitingWorkerStateCleanup = () => {
+    worker.removeEventListener?.("statechange", onStateChange);
+  };
+}
+
 async function handleWaitingWorkerDetected(worker: ServiceWorker | null) {
-  if (!worker) return;
+  if (!worker) {
+    if (waitingAvailable) {
+      clearWaitingWorkerState({ clearDismissed: true });
+    }
+    return;
+  }
+  if (worker.state === "redundant" || worker.state === "activated") {
+    if (waitingWorkerRef === worker) {
+      clearWaitingWorkerState({ clearDismissed: true });
+    }
+    return;
+  }
   if (typeof navigator === "undefined" || !navigator.serviceWorker?.controller) {
     return;
   }
+
   const isNewWorker = waitingWorkerRef !== worker;
-  waitingWorkerRef = worker;
+  if (isNewWorker) {
+    waitingWorkerRef = worker;
+    waitingVersionRef = null;
+    blockedReasonState = null;
+    confirmedDiscardReloadSnapshot = null;
+    attachWaitingWorkerStateListener(worker);
+  }
   waitingAvailable = true;
 
   if (isNewWorker) {
-    waitingVersionRef = await queryWorkerVersion(worker);
+    const version = await queryWorkerVersion(worker);
+    if (waitingWorkerRef !== worker) return;
+    waitingVersionRef = version;
+    if (waitingVersionRef && runningBuildVersion && waitingVersionRef === runningBuildVersion) {
+      // Redundant waiting worker matching the currently executing build version.
+      clearWaitingWorkerState({ clearDismissed: true });
+      return;
+    }
     // Reset prior dismissal only when a genuinely newer version arrives.
     if (waitingVersionRef && dismissedVersion && dismissedVersion !== waitingVersionRef) {
       dismissedVersion = null;
@@ -396,6 +586,16 @@ function handleSwMessage(event: MessageEvent) {
   const data = event.data;
   if (!data || typeof data !== "object") return;
 
+  if (data.type === "SAVEDUE_GET_CLIENT_BUILD") {
+    const replyPort = event.ports?.[0];
+    if (!replyPort) return;
+    replyPort.postMessage({
+      protocolVersion: UPDATE_PROTOCOL_VERSION,
+      buildVersion: runningBuildVersion,
+    });
+    return;
+  }
+
   if (data.type === "SAVEDUE_UPDATE_SAFETY_PROBE") {
     const replyPort = event.ports?.[0];
     if (!replyPort) return;
@@ -408,6 +608,7 @@ function handleSwMessage(event: MessageEvent) {
     ) {
       replyPort.postMessage({
         protocolVersion: UPDATE_PROTOCOL_VERSION,
+        targetVersion: typeof data.targetVersion === "string" ? data.targetVersion : "",
         requestId: typeof data.requestId === "string" ? data.requestId : "",
         safe: false,
         reason: "invalid_probe",
@@ -419,6 +620,7 @@ function handleSwMessage(event: MessageEvent) {
     if (!safety.safe) {
       replyPort.postMessage({
         protocolVersion: UPDATE_PROTOCOL_VERSION,
+        targetVersion: data.targetVersion,
         requestId: data.requestId,
         safe: false,
         reason: safety.busy ? "busy" : "dirty",
@@ -426,44 +628,125 @@ function handleSwMessage(event: MessageEvent) {
       return;
     }
 
-    const reservationId = nextRequestId();
-    reserveLocalUpdateActivation(reservationId, data.targetVersion);
+    const sourceWorker =
+      event.source && typeof (event.source as ServiceWorker).postMessage === "function"
+        ? (event.source as ServiceWorker)
+        : null;
+    const reserved = reserveLocalUpdateActivation(data.requestId, data.targetVersion, {
+      sourceWorker,
+    });
+    if (!reserved) {
+      const latestSafety = getLocalUpdateSafety();
+      replyPort.postMessage({
+        protocolVersion: UPDATE_PROTOCOL_VERSION,
+        targetVersion: data.targetVersion,
+        requestId: data.requestId,
+        safe: false,
+        reason: latestSafety.busy ? "busy" : "dirty",
+      });
+      return;
+    }
+
     reloadTargetVersion = data.targetVersion;
     replyPort.postMessage({
       protocolVersion: UPDATE_PROTOCOL_VERSION,
+      targetVersion: data.targetVersion,
       requestId: data.requestId,
       safe: true,
-      reservationId,
+    });
+    return;
+  }
+
+  if (data.type === "SAVEDUE_UPDATE_COMMIT_CHECK") {
+    const replyPort = event.ports?.[0];
+    if (!replyPort) return;
+    if (
+      data.protocolVersion !== UPDATE_PROTOCOL_VERSION ||
+      typeof data.requestId !== "string" ||
+      data.requestId.length === 0 ||
+      typeof data.targetVersion !== "string" ||
+      data.targetVersion.length === 0
+    ) {
+      replyPort.postMessage({
+        protocolVersion: UPDATE_PROTOCOL_VERSION,
+        targetVersion: typeof data.targetVersion === "string" ? data.targetVersion : "",
+        requestId: typeof data.requestId === "string" ? data.requestId : "",
+        commit: false,
+        reason: "invalid_commit_check",
+      });
+      return;
+    }
+
+    const commitResult = commitLocalUpdateReservation(data.requestId, data.targetVersion);
+    if (!commitResult.ok) {
+      replyPort.postMessage({
+        protocolVersion: UPDATE_PROTOCOL_VERSION,
+        targetVersion: data.targetVersion,
+        requestId: data.requestId,
+        commit: false,
+        reason: commitResult.reason,
+      });
+      return;
+    }
+
+    reloadTargetVersion = data.targetVersion;
+    replyPort.postMessage({
+      protocolVersion: UPDATE_PROTOCOL_VERSION,
+      targetVersion: data.targetVersion,
+      requestId: data.requestId,
+      commit: true,
     });
     return;
   }
 
   if (data.type === "SAVEDUE_RELEASE_UPDATE_RESERVATION") {
-    releaseLocalUpdateReservation();
+    if (
+      data.protocolVersion === UPDATE_PROTOCOL_VERSION &&
+      typeof data.requestId === "string" &&
+      typeof data.targetVersion === "string"
+    ) {
+      releaseLocalUpdateReservation(data.requestId, data.targetVersion);
+      if (
+        confirmedDiscardReloadSnapshot &&
+        confirmedDiscardReloadSnapshot.targetVersion === data.targetVersion
+      ) {
+        confirmedDiscardReloadSnapshot = null;
+      }
+    }
   }
 }
 
 function handleControllerChange() {
   if (!hadControllerOnBoot || hasReloadedForUpdate) return;
   const safety = getLocalUpdateSafety();
-  if (!forceConfirmedReload && !safety.safe) {
+  const targetVersion = reloadTargetVersion ?? waitingVersionRef ?? undefined;
+  const discardAllowed =
+    !safety.busy &&
+    matchesDiscardConfirmationSnapshot(confirmedDiscardReloadSnapshot, targetVersion);
+
+  if (!safety.safe && !discardAllowed) {
     // Stay safe: never discard unsaved user work or interrupt an active request.
+    confirmedDiscardReloadSnapshot = null;
+    deferredReloadPending = true;
     blockedReasonState = safety.busy ? "local_busy" : "local_dirty";
     waitingAvailable = true;
     notifyUpdateSubscribers();
     return;
   }
 
-  const versionKey = reloadTargetVersion ?? waitingVersionRef ?? "unknown";
-  if (versionKey !== "unknown" && readReloadedVersionGuard() === versionKey) {
-    return;
-  }
+  executeSafeReloadForVersion(targetVersion ?? "unknown");
+}
 
-  hasReloadedForUpdate = true;
-  if (versionKey !== "unknown") {
-    writeReloadedVersionGuard(versionKey);
+function notifyActiveControllerToPruneCaches(controller: ServiceWorker | null | undefined) {
+  if (!controller || typeof controller.postMessage !== "function") return;
+  try {
+    controller.postMessage({
+      type: "SAVEDUE_PRUNE_OBSOLETE_CACHES",
+      protocolVersion: UPDATE_PROTOCOL_VERSION,
+    });
+  } catch {
+    // Best-effort cleanup ping.
   }
-  reloadExecutor();
 }
 
 /**
@@ -480,7 +763,20 @@ export function initPwaUpdateCoordinator(): void {
     return;
   }
   updateCoordinatorInitialized = true;
-  hadControllerOnBoot = Boolean(navigator.serviceWorker.controller);
+  const initialController = navigator.serviceWorker.controller;
+  hadControllerOnBoot = Boolean(initialController);
+
+  if (initialController) {
+    void queryWorkerVersion(initialController).then((version) => {
+      if (runningBuildVersion === null && version) {
+        runningBuildVersion = version;
+      }
+      // Safe cleanup pass: now that this newly loaded document has confirmed its
+      // active build version, allow the controller to prune any obsolete older-build
+      // caches no longer referenced by any live tab.
+      notifyActiveControllerToPruneCaches(initialController);
+    });
+  }
 
   setUpdateReservationCancelHandler(sendCancelReservationToWorker);
 
@@ -499,7 +795,11 @@ export function initPwaUpdateCoordinator(): void {
     const transitionedToSafe = !prevSafe && snap.safe;
     prevSafe = snap.safe;
     if (waitingAvailable && transitionedToSafe) {
-      scheduleAutoActivationAttempt(false);
+      if (deferredReloadPending) {
+        executeSafeReloadForVersion(reloadTargetVersion ?? waitingVersionRef ?? "unknown");
+      } else {
+        scheduleAutoActivationAttempt(false);
+      }
     } else if (waitingAvailable) {
       blockedReasonState = snap.busy ? "local_busy" : snap.dirty ? "local_dirty" : null;
       notifyUpdateSubscribers();
@@ -511,6 +811,18 @@ export function initPwaUpdateCoordinator(): void {
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     if (waitingAvailable && getLocalUpdateSafety().safe) {
       scheduleAutoActivationAttempt(false);
+    }
+    if (typeof navigator !== "undefined" && navigator.serviceWorker?.getRegistration) {
+      navigator.serviceWorker
+        .getRegistration("/")
+        .then((reg) => {
+          if (waitingAvailable && !reg?.waiting && !deferredReloadPending) {
+            clearWaitingWorkerState({ clearDismissed: true });
+          } else if (reg?.waiting && reg.waiting !== waitingWorkerRef) {
+            void handleWaitingWorkerDetected(reg.waiting);
+          }
+        })
+        .catch(() => {});
     }
   };
   window.addEventListener("focus", onVisibilityOrFocus);
@@ -525,6 +837,8 @@ export function initPwaUpdateCoordinator(): void {
     const onStateChange = () => {
       if (worker.state === "installed" && navigator.serviceWorker.controller) {
         void handleWaitingWorkerDetected(worker);
+      } else if (worker.state === "redundant" && waitingWorkerRef === worker) {
+        clearWaitingWorkerState({ clearDismissed: true });
       }
     };
     worker.addEventListener?.("statechange", onStateChange);
@@ -536,6 +850,8 @@ export function initPwaUpdateCoordinator(): void {
     if (!registration) return;
     if (registration.waiting && navigator.serviceWorker.controller) {
       void handleWaitingWorkerDetected(registration.waiting);
+    } else if (waitingAvailable) {
+      clearWaitingWorkerState({ clearDismissed: true });
     }
     if (registration.installing) {
       watchInstallingWorker(registration.installing);
@@ -611,12 +927,18 @@ export function __resetPwaPromptStateForTests(): void {
     clearTimeout(autoRetryTimer);
     autoRetryTimer = null;
   }
+  if (waitingWorkerStateCleanup) {
+    waitingWorkerStateCleanup();
+    waitingWorkerStateCleanup = null;
+  }
   setUpdateReservationCancelHandler(null);
   releaseLocalUpdateReservation();
   updateCoordinatorInitialized = false;
   hadControllerOnBoot = false;
+  runningBuildVersion = null;
   hasReloadedForUpdate = false;
-  forceConfirmedReload = false;
+  deferredReloadPending = false;
+  confirmedDiscardReloadSnapshot = null;
   reloadTargetVersion = null;
   waitingWorkerRef = null;
   waitingVersionRef = null;
@@ -849,21 +1171,32 @@ export function usePwaUpdate(): PwaUpdateState {
     };
   }, []);
 
-  const updateNow = useCallback(async (options?: { allowDiscardLocal?: boolean }) => {
-    setUpdateMessage(null);
-    const result = await attemptActivation({
-      mode: "manual",
-      allowDiscardLocal: Boolean(options?.allowDiscardLocal),
-    });
-    if (result.outcome === "busy") {
-      setUpdateMessage("Please wait for the current action to finish before updating.");
-    } else if (result.outcome === "blocked_other_tabs") {
-      setUpdateMessage(
-        "Another SaveDue tab has unsaved work or is not ready yet. Save or close other tabs, then reopen SaveDue to update.",
-      );
-    }
-    return result;
-  }, []);
+  const updateNow = useCallback(
+    async (options?: {
+      allowDiscardLocal?: boolean;
+      discardSnapshot?: DiscardConfirmationSnapshot;
+    }) => {
+      setUpdateMessage(null);
+      const result = await attemptActivation({
+        mode: "manual",
+        ...(options?.allowDiscardLocal !== undefined
+          ? { allowDiscardLocal: options.allowDiscardLocal }
+          : {}),
+        ...(options?.discardSnapshot !== undefined
+          ? { discardSnapshot: options.discardSnapshot }
+          : {}),
+      });
+      if (result.outcome === "busy") {
+        setUpdateMessage("Please wait for the current action to finish before updating.");
+      } else if (result.outcome === "blocked_other_tabs") {
+        setUpdateMessage(
+          "Another SaveDue tab has unsaved work or is not ready yet. Save or close other tabs, then reopen SaveDue to update.",
+        );
+      }
+      return result;
+    },
+    [],
+  );
 
   const dismiss = useCallback(() => {
     dismissedVersion = waitingVersionRef ?? "__unknown__";

@@ -47,7 +47,11 @@ import {
 } from "../ui/Icons.js";
 import { useToast } from "../ui/toast-hooks.js";
 import { useQuickSaveBridge, hasActiveModalDialog } from "./quick-save-context.js";
-import { useTrackActiveOperation, useTrackUnsavedWork } from "../../lib/pwa-update-safety.js";
+import {
+  beginActiveOperation,
+  useTrackActiveOperation,
+  useTrackUnsavedWork,
+} from "../../lib/pwa-update-safety.js";
 
 // Keep reminder scheduling UI lazily split until the user opens "Set a reminder".
 const ReminderFormFields = lazy(() =>
@@ -315,12 +319,14 @@ export function QuickSavePanel({
       panelRef.current?.contains(document.activeElement),
     );
     submittingRef.current = true;
+    const releaseSubmit = beginActiveOperation("floating-quick-save-submit");
     setSubmitting(true);
     let res;
     try {
       res = await resourcesApi.create(payload, authContext);
     } finally {
       submittingRef.current = false;
+      releaseSubmit();
     }
 
     if (res.contextMismatchHandled) {

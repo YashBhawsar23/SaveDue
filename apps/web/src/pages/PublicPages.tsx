@@ -24,7 +24,11 @@ import { buttonClassName } from "../components/ui/button-styles.js";
 import { FormField, TextInput } from "../components/ui/Field.js";
 import { Link } from "../router.js";
 import { useRouter } from "../router-hooks.js";
-import { useTrackActiveOperation, useTrackUnsavedWork } from "../lib/pwa-update-safety.js";
+import {
+  beginActiveOperation,
+  useTrackActiveOperation,
+  useTrackUnsavedWork,
+} from "../lib/pwa-update-safety.js";
 
 const CARD_CLASS = "sd-auth-card mx-auto w-full max-w-md p-6 sm:p-8";
 const LINK_CLASS =
@@ -281,28 +285,33 @@ export function SignInPage() {
       return;
     }
 
+    const releaseSignIn = beginActiveOperation("auth-signin-submit");
     setSubmitting(true);
-    const res = await authApi.signIn({ email: email.trim(), password });
-    setSubmitting(false);
+    try {
+      const res = await authApi.signIn({ email: email.trim(), password });
 
-    if (!res.ok) {
-      if (res.status === 403 || res.errorCode === "EMAIL_NOT_VERIFIED") {
-        setNeedsVerification(true);
-        setError("Please verify your email address before signing in.");
-      } else if (res.status === 429) {
-        setError(res.message ?? "Too many sign-in attempts. Please wait and try again.");
-      } else {
-        setError("Invalid email address or password.");
+      if (!res.ok) {
+        if (res.status === 403 || res.errorCode === "EMAIL_NOT_VERIFIED") {
+          setNeedsVerification(true);
+          setError("Please verify your email address before signing in.");
+        } else if (res.status === 429) {
+          setError(res.message ?? "Too many sign-in attempts. Please wait and try again.");
+        } else {
+          setError("Invalid email address or password.");
+        }
+        return;
       }
-      return;
-    }
 
-    const me = await refresh({ mode: "establish", broadcastOnSignIn: true });
-    if (!me) {
-      setError("Your session could not be established. Please try again.");
-      return;
+      const me = await refresh({ mode: "establish", broadcastOnSignIn: true });
+      if (!me) {
+        setError("Your session could not be established. Please try again.");
+        return;
+      }
+      navigate(returnTo, { replace: true });
+    } finally {
+      setSubmitting(false);
+      releaseSignIn();
     }
-    navigate(returnTo, { replace: true });
   };
 
   return (

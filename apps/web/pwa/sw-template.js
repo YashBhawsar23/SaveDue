@@ -11,8 +11,13 @@
  * - Never deletes an already-existing cache on failed install.
  * - Never calls `skipWaiting()` unconditionally or `clients.claim()` automatically;
  *   early activation is strictly gated behind the explicit, protocol-versioned
- *   cross-client safety probe (`SAVEDUE_ACTIVATE_UPDATE`).
- * - Only deletes obsolete `savedue-static-*` caches owned by SaveDue on activate.
+ *   two-phase cross-client safety protocol (`SAVEDUE_ACTIVATE_UPDATE` ->
+ *   `SAVEDUE_UPDATE_SAFETY_PROBE` -> `SAVEDUE_UPDATE_COMMIT_CHECK`).
+ * - Retains bounded previous `savedue-static-*` caches while live clients still
+ *   execute those builds and serves exact immutable `/assets/*` files from retained
+ *   SaveDue caches (read-only, zero cache writes) when old build assets are gone
+ *   from the server.
+ * - Only deletes unreferenced obsolete `savedue-static-*` caches owned by SaveDue.
  */
 
 const BUILD_VERSION = __SAVEDUE_BUILD_VERSION__;
@@ -20,9 +25,13 @@ const CACHE_PREFIX = __SAVEDUE_CACHE_PREFIX__;
 const CACHE_NAME = CACHE_PREFIX + BUILD_VERSION;
 const OFFLINE_URL = "/offline.html";
 const OFFLINE_CSP = __SAVEDUE_OFFLINE_CSP__;
-const UPDATE_PROTOCOL_VERSION = 1;
+const UPDATE_PROTOCOL_VERSION = 2;
 const UPDATE_PROBE_TIMEOUT_MS = 1500;
+const UPDATE_COMMIT_TIMEOUT_MS = 1000;
+const CLIENT_BUILD_PROBE_TIMEOUT_MS = 500;
 const MAX_CANCELLED_REQUESTS = 64;
+const MAX_RETAINED_PREVIOUS_CACHES = 2;
+const HASHED_ASSET_PATTERN = /^\/assets\/[A-Za-z0-9._-]+\.(?:js|mjs|css|woff|woff2)$/;
 
 const ALLOWED_PATHS = new Set(__SAVEDUE_ALLOWED_PATHS__);
 const NETWORK_FIRST_PATHS = new Set(__SAVEDUE_NETWORK_FIRST_PATHS__);
@@ -171,6 +180,127 @@ async function precacheAllowlist(cache) {
   }
 }
 
+function queryClientBuildVersion(client) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let channel = null;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      if (channel && channel.port1) {
+        try {
+          channel.port1.onmessage = null;
+          channel.port1.close();
+        } catch {
+          // Ignore close errors.
+        }
+      }
+      resolve(result);
+    };
+
+    if (
+      typeof MessageChannel === "undefined" ||
+      !client ||
+      typeof client.postMessage !== "function"
+    ) {
+      finish({ confirmed: false, buildVersion: null });
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      finish({ confirmed: false, buildVersion: null });
+    }, CLIENT_BUILD_PROBE_TIMEOUT_MS);
+
+    try {
+      channel = new MessageChannel();
+      channel.port1.onmessage = (ev) => {
+        const reply = ev.data;
+        if (
+          reply &&
+          typeof reply === "object" &&
+          reply.protocolVersion === UPDATE_PROTOCOL_VERSION &&
+          typeof reply.buildVersion === "string" &&
+          reply.buildVersion.length > 0
+        ) {
+          finish({ confirmed: true, buildVersion: reply.buildVersion });
+          return;
+        }
+        finish({ confirmed: false, buildVersion: null });
+      };
+      client.postMessage(
+        {
+          type: "SAVEDUE_GET_CLIENT_BUILD",
+          protocolVersion: UPDATE_PROTOCOL_VERSION,
+        },
+        [channel.port2],
+      );
+    } catch {
+      finish({ confirmed: false, buildVersion: null });
+    }
+  });
+}
+
+async function pruneObsoleteCaches() {
+  // Never prune caches while a newer worker is installing or waiting, because
+  // an active older worker cannot distinguish the waiting worker's precache from
+  // an obsolete version solely by asking live clients for their running build.
+  if (self.registration && (self.registration.waiting || self.registration.installing)) {
+    return;
+  }
+
+  const keys = await caches.keys();
+  const obsoleteKeys = keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME);
+  if (obsoleteKeys.length === 0) return;
+
+  const retainedKeys = new Set();
+  if (self.clients && typeof self.clients.matchAll === "function") {
+    let liveClients;
+    try {
+      liveClients = await self.clients.matchAll({
+        type: "window",
+        includeUncontrolled: true,
+      });
+    } catch {
+      liveClients = [];
+    }
+
+    if (Array.isArray(liveClients) && liveClients.length > 0) {
+      const buildResults = await Promise.all(
+        liveClients.map((client) => queryClientBuildVersion(client)),
+      );
+      let unconfirmedCount = 0;
+      for (const result of buildResults) {
+        if (!result.confirmed) {
+          unconfirmedCount += 1;
+          continue;
+        }
+        const candidateCache = CACHE_PREFIX + result.buildVersion;
+        if (
+          candidateCache !== CACHE_NAME &&
+          obsoleteKeys.includes(candidateCache) &&
+          retainedKeys.size < MAX_RETAINED_PREVIOUS_CACHES
+        ) {
+          retainedKeys.add(candidateCache);
+        }
+      }
+      // If any open client could not confirm its build version, retain up to the
+      // bounded cap of existing SaveDue caches instead of deleting assets out from
+      // under a live tab.
+      if (unconfirmedCount > 0) {
+        for (const key of obsoleteKeys) {
+          if (retainedKeys.size >= MAX_RETAINED_PREVIOUS_CACHES) break;
+          retainedKeys.add(key);
+        }
+      }
+    }
+  }
+
+  await Promise.all(
+    obsoleteKeys.filter((key) => !retainedKeys.has(key)).map((key) => caches.delete(key)),
+  );
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
@@ -197,32 +327,42 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
-            .map((key) => caches.delete(key)),
-        ),
-      ),
-  );
+  event.waitUntil(pruneObsoleteCaches());
 });
 
 let activationInProgress = false;
 const cancelledUpdateRequests = new Set();
 
-function recordCancelledUpdateRequest(requestId) {
-  if (typeof requestId !== "string" || requestId.length === 0) return;
-  cancelledUpdateRequests.add(requestId);
+function makeCancelKey(targetVersion, requestId) {
+  return targetVersion + "\0" + requestId;
+}
+
+function recordCancelledUpdateRequest(targetVersion, requestId) {
+  if (
+    typeof targetVersion !== "string" ||
+    targetVersion.length === 0 ||
+    typeof requestId !== "string" ||
+    requestId.length === 0
+  ) {
+    return;
+  }
+  const key = makeCancelKey(targetVersion, requestId);
+  cancelledUpdateRequests.add(key);
   if (cancelledUpdateRequests.size > MAX_CANCELLED_REQUESTS) {
     const oldest = cancelledUpdateRequests.values().next().value;
     if (oldest !== undefined) cancelledUpdateRequests.delete(oldest);
   }
 }
 
-function probeControlledClient(client, requestId) {
+function isRequestCancelled(requestId) {
+  return cancelledUpdateRequests.has(makeCancelKey(BUILD_VERSION, requestId));
+}
+
+function clearRequestCancelled(requestId) {
+  cancelledUpdateRequests.delete(makeCancelKey(BUILD_VERSION, requestId));
+}
+
+function sendClientPhaseCheck(client, messageType, requestId, timeoutMs) {
   return new Promise((resolve) => {
     let settled = false;
     let channel = null;
@@ -242,28 +382,29 @@ function probeControlledClient(client, requestId) {
     };
 
     const timer = setTimeout(() => {
-      finish({ clientId: client.id, safe: false, reason: "timeout" });
-    }, UPDATE_PROBE_TIMEOUT_MS);
+      finish({ clientId: client.id, ok: false, reason: "timeout" });
+    }, timeoutMs);
 
     try {
       channel = new MessageChannel();
-      channel.port1.onmessage = (probeEvent) => {
-        const reply = probeEvent.data;
+      channel.port1.onmessage = (phaseEvent) => {
+        const reply = phaseEvent.data;
+        const expectedFlag =
+          messageType === "SAVEDUE_UPDATE_SAFETY_PROBE" ? reply?.safe : reply?.commit;
         if (
           reply &&
           typeof reply === "object" &&
           reply.protocolVersion === UPDATE_PROTOCOL_VERSION &&
+          reply.targetVersion === BUILD_VERSION &&
           reply.requestId === requestId &&
-          reply.safe === true &&
-          typeof reply.reservationId === "string" &&
-          reply.reservationId.length > 0
+          expectedFlag === true
         ) {
-          finish({ clientId: client.id, safe: true, reason: "safe" });
+          finish({ clientId: client.id, ok: true, reason: "ok" });
           return;
         }
         finish({
           clientId: client.id,
-          safe: false,
+          ok: false,
           reason:
             reply && typeof reply === "object" && typeof reply.reason === "string"
               ? reply.reason
@@ -272,7 +413,7 @@ function probeControlledClient(client, requestId) {
       };
       client.postMessage(
         {
-          type: "SAVEDUE_UPDATE_SAFETY_PROBE",
+          type: messageType,
           protocolVersion: UPDATE_PROTOCOL_VERSION,
           targetVersion: BUILD_VERSION,
           requestId,
@@ -280,7 +421,7 @@ function probeControlledClient(client, requestId) {
         [channel.port2],
       );
     } catch {
-      finish({ clientId: client.id, safe: false, reason: "probe_error" });
+      finish({ clientId: client.id, ok: false, reason: "probe_error" });
     }
   });
 }
@@ -324,6 +465,7 @@ async function handleControlledActivationRequest(event) {
       ok: false,
       reason: "invalid_request",
       protocolVersion: UPDATE_PROTOCOL_VERSION,
+      targetVersion: BUILD_VERSION,
       requestId: data && typeof data.requestId === "string" ? data.requestId : "",
     });
     return;
@@ -335,6 +477,7 @@ async function handleControlledActivationRequest(event) {
       ok: false,
       reason: "already_activating",
       protocolVersion: UPDATE_PROTOCOL_VERSION,
+      targetVersion: BUILD_VERSION,
       requestId,
     });
     return;
@@ -346,14 +489,26 @@ async function handleControlledActivationRequest(event) {
       ok: false,
       reason: "unsupported_clients",
       protocolVersion: UPDATE_PROTOCOL_VERSION,
+      targetVersion: BUILD_VERSION,
+      requestId,
+    });
+    return;
+  }
+
+  if (isRequestCancelled(requestId)) {
+    clearRequestCancelled(requestId);
+    reply({
+      ok: false,
+      reason: "cancelled",
+      protocolVersion: UPDATE_PROTOCOL_VERSION,
+      targetVersion: BUILD_VERSION,
       requestId,
     });
     return;
   }
 
   activationInProgress = true;
-  cancelledUpdateRequests.delete(requestId);
-  let siblingClients = [];
+  let participatingClients = [];
 
   try {
     // Inside a `waiting` service worker, existing tabs are controlled by the ACTIVE
@@ -368,48 +523,122 @@ async function handleControlledActivationRequest(event) {
         ok: false,
         reason: "no_clients",
         protocolVersion: UPDATE_PROTOCOL_VERSION,
+        targetVersion: BUILD_VERSION,
         requestId,
       });
       return;
     }
 
-    const senderPresent = initialClients.some((c) => c.id === senderId);
-    if (!senderPresent) {
+    const senderClient = initialClients.find((c) => c.id === senderId);
+    if (!senderClient) {
       reply({
         ok: false,
         reason: "unknown_sender",
         protocolVersion: UPDATE_PROTOCOL_VERSION,
+        targetVersion: BUILD_VERSION,
         requestId,
       });
       return;
     }
 
-    siblingClients = initialClients.filter((c) => c.id !== senderId);
+    participatingClients = initialClients;
+    const siblingClients = initialClients.filter((c) => c.id !== senderId);
+
+    // Phase 1: Probe every sibling window client and establish scoped reservations.
     const probeResults = await Promise.all(
-      siblingClients.map((client) => probeControlledClient(client, requestId)),
+      siblingClients.map((client) =>
+        sendClientPhaseCheck(
+          client,
+          "SAVEDUE_UPDATE_SAFETY_PROBE",
+          requestId,
+          UPDATE_PROBE_TIMEOUT_MS,
+        ),
+      ),
     );
 
-    const failed = probeResults.filter((r) => !r.safe);
-    if (failed.length > 0) {
-      releaseClientReservations(siblingClients, requestId);
-      const anyUnresponsive = failed.some(
+    const failedProbes = probeResults.filter((r) => !r.ok);
+    if (failedProbes.length > 0) {
+      releaseClientReservations(participatingClients, requestId);
+      const anyUnresponsive = failedProbes.some(
         (r) => r.reason === "timeout" || r.reason === "probe_error",
       );
       reply({
         ok: false,
         reason: anyUnresponsive ? "client_unresponsive" : "clients_blocked",
         protocolVersion: UPDATE_PROTOCOL_VERSION,
+        targetVersion: BUILD_VERSION,
         requestId,
       });
       return;
     }
 
-    if (cancelledUpdateRequests.has(requestId)) {
-      releaseClientReservations(siblingClients, requestId);
+    if (isRequestCancelled(requestId)) {
+      releaseClientReservations(participatingClients, requestId);
       reply({
         ok: false,
         reason: "cancelled",
         protocolVersion: UPDATE_PROTOCOL_VERSION,
+        targetVersion: BUILD_VERSION,
+        requestId,
+      });
+      return;
+    }
+
+    const afterProbeClients = await self.clients.matchAll({
+      type: "window",
+      includeUncontrolled: true,
+    });
+    const allowedIds = new Set([senderId, ...probeResults.map((r) => r.clientId)]);
+    if (afterProbeClients.some((c) => !allowedIds.has(c.id))) {
+      releaseClientReservations(participatingClients, requestId);
+      reply({
+        ok: false,
+        reason: "clients_changed",
+        protocolVersion: UPDATE_PROTOCOL_VERSION,
+        targetVersion: BUILD_VERSION,
+        requestId,
+      });
+      return;
+    }
+
+    // Phase 2: Explicit synchronous commit check across ALL participating clients
+    // (including sender) immediately before calling skipWaiting(). Eliminates reliance
+    // on asynchronous cancellation messages winning a race against activation.
+    participatingClients = afterProbeClients;
+    const commitResults = await Promise.all(
+      afterProbeClients.map((client) =>
+        sendClientPhaseCheck(
+          client,
+          "SAVEDUE_UPDATE_COMMIT_CHECK",
+          requestId,
+          UPDATE_COMMIT_TIMEOUT_MS,
+        ),
+      ),
+    );
+
+    const failedCommits = commitResults.filter((r) => !r.ok);
+    if (failedCommits.length > 0) {
+      releaseClientReservations(participatingClients, requestId);
+      const anyUnresponsive = failedCommits.some(
+        (r) => r.reason === "timeout" || r.reason === "probe_error",
+      );
+      reply({
+        ok: false,
+        reason: anyUnresponsive ? "client_unresponsive" : "clients_blocked",
+        protocolVersion: UPDATE_PROTOCOL_VERSION,
+        targetVersion: BUILD_VERSION,
+        requestId,
+      });
+      return;
+    }
+
+    if (isRequestCancelled(requestId)) {
+      releaseClientReservations(participatingClients, requestId);
+      reply({
+        ok: false,
+        reason: "cancelled",
+        protocolVersion: UPDATE_PROTOCOL_VERSION,
+        targetVersion: BUILD_VERSION,
         requestId,
       });
       return;
@@ -419,25 +648,25 @@ async function handleControlledActivationRequest(event) {
       type: "window",
       includeUncontrolled: true,
     });
-    const allowedIds = new Set([senderId, ...probeResults.map((r) => r.clientId)]);
-    const unexpectedClient = finalClients.some((c) => !allowedIds.has(c.id));
-    if (unexpectedClient) {
-      releaseClientReservations(siblingClients, requestId);
+    if (finalClients.some((c) => !allowedIds.has(c.id))) {
+      releaseClientReservations(participatingClients, requestId);
       reply({
         ok: false,
         reason: "clients_changed",
         protocolVersion: UPDATE_PROTOCOL_VERSION,
+        targetVersion: BUILD_VERSION,
         requestId,
       });
       return;
     }
 
-    if (cancelledUpdateRequests.has(requestId)) {
-      releaseClientReservations(siblingClients, requestId);
+    if (isRequestCancelled(requestId)) {
+      releaseClientReservations(participatingClients, requestId);
       reply({
         ok: false,
         reason: "cancelled",
         protocolVersion: UPDATE_PROTOCOL_VERSION,
+        targetVersion: BUILD_VERSION,
         requestId,
       });
       return;
@@ -446,21 +675,23 @@ async function handleControlledActivationRequest(event) {
     reply({
       ok: true,
       protocolVersion: UPDATE_PROTOCOL_VERSION,
+      targetVersion: BUILD_VERSION,
       requestId,
       version: BUILD_VERSION,
     });
     await self.skipWaiting();
   } catch {
-    releaseClientReservations(siblingClients, requestId);
+    releaseClientReservations(participatingClients, requestId);
     reply({
       ok: false,
       reason: "activation_error",
       protocolVersion: UPDATE_PROTOCOL_VERSION,
+      targetVersion: BUILD_VERSION,
       requestId,
     });
   } finally {
     activationInProgress = false;
-    cancelledUpdateRequests.delete(requestId);
+    clearRequestCancelled(requestId);
   }
 }
 
@@ -472,7 +703,13 @@ self.addEventListener("message", (event) => {
     return;
   }
   if (data.type === "SAVEDUE_CANCEL_UPDATE_RESERVATION") {
-    recordCancelledUpdateRequest(data.requestId);
+    if (data.protocolVersion === UPDATE_PROTOCOL_VERSION && data.targetVersion === BUILD_VERSION) {
+      recordCancelledUpdateRequest(data.targetVersion, data.requestId);
+    }
+    return;
+  }
+  if (data.type === "SAVEDUE_PRUNE_OBSOLETE_CACHES") {
+    event.waitUntil(pruneObsoleteCaches());
     return;
   }
   if (data.type === "SAVEDUE_ACTIVATE_UPDATE") {
@@ -545,6 +782,17 @@ async function handleCacheFirstAsset(pathname) {
   return response;
 }
 
+async function handleRetainedAssetFallback(request, pathname) {
+  const keys = await caches.keys();
+  for (const key of keys) {
+    if (!key.startsWith(CACHE_PREFIX) || key === CACHE_NAME) continue;
+    const cache = await caches.open(key);
+    const cached = await cache.match(pathname);
+    if (cached) return cached;
+  }
+  return fetch(request);
+}
+
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   if (request.method !== "GET") return;
@@ -574,13 +822,19 @@ self.addEventListener("fetch", (event) => {
   // Never cache or match static assets with query strings.
   if (url.search !== "") return;
 
-  // Strictly exact allowlisted public static paths only.
-  if (!ALLOWED_PATHS.has(url.pathname)) return;
-
-  if (NETWORK_FIRST_PATHS.has(url.pathname)) {
-    event.respondWith(handleNetworkFirstAsset(url.pathname));
+  // Exact allowlisted public static paths for the active build.
+  if (ALLOWED_PATHS.has(url.pathname)) {
+    if (NETWORK_FIRST_PATHS.has(url.pathname)) {
+      event.respondWith(handleNetworkFirstAsset(url.pathname));
+      return;
+    }
+    event.respondWith(handleCacheFirstAsset(url.pathname));
     return;
   }
 
-  event.respondWith(handleCacheFirstAsset(url.pathname));
+  // Read-only fallback for immutable hashed assets still needed by an open
+  // older-build client after deployment removed those files from the server.
+  if (HASHED_ASSET_PATTERN.test(url.pathname)) {
+    event.respondWith(handleRetainedAssetFallback(request, url.pathname));
+  }
 });

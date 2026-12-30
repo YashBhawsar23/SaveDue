@@ -33,6 +33,7 @@ import {
 } from "../lib/data-hooks.js";
 import { useDirtyGuard } from "../lib/dirty-guard-hooks.js";
 import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
+import { beginActiveOperation, useTrackActiveOperation } from "../lib/pwa-update-safety.js";
 import { invalidateRelatedResources } from "../lib/related-invalidation.js";
 import { queryKeys } from "../lib/query-keys.js";
 import { ApiRequestError, useAuthExpiryRedirect } from "../lib/query-utils.js";
@@ -105,9 +106,10 @@ export function SaveResourcePage() {
   );
 
   useEffect(() => {
-    setDirty(isDirty && !submitting);
+    setDirty(isDirty);
     return () => setDirty(false);
-  }, [isDirty, submitting, setDirty]);
+  }, [isDirty, setDirty]);
+  useTrackActiveOperation("save-resource-submit", submitting);
 
   const handleReset = () => {
     setUrl("");
@@ -216,50 +218,57 @@ export function SaveResourcePage() {
 
     const capturedGen = sessionGeneration;
     submittingRef.current = true;
+    const releaseSubmit = beginActiveOperation("save-resource-submit");
     setSubmitting(true);
-    const res = await resourcesApi.create(payload);
-    submittingRef.current = false;
+    try {
+      const res = await resourcesApi.create(payload);
 
-    if (!isCurrentSession(capturedGen)) {
-      return;
-    }
-    setSubmitting(false);
-
-    if (res.status === 401 || res.errorCode === "SESSION_CONTEXT_MISMATCH") {
-      handleAuthExpiry(new ApiRequestError(res), capturedGen);
-      return;
-    }
-    if (!res.ok || !res.data) {
-      if (res.errorCode === "RESOURCE_DUPLICATE") {
-        setDuplicateId(res.existingResourceId ?? null);
-        setError("This link is already in your library.");
+      if (!isCurrentSession(capturedGen)) {
         return;
       }
-      setError(mapApiErrorMessage(res, "Unable to save this link right now."));
-      return;
-    }
 
-    void invalidateRelatedResources(queryClient, userId);
-    queryClient.setQueryData(queryKeys.resourceDetail(userId, res.data.id), res.data);
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
-      invalidateDashboard(queryClient, userId),
-      ...(res.data.activeReminder
-        ? [queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) })]
-        : []),
-    ]);
-    if (!isCurrentSession(capturedGen)) return;
-    setDirty(false);
-    setSavedResource(res.data);
-    setUrl("");
-    setTitle("");
-    setDescription("");
-    setCategoryId("");
-    setTagIds([]);
-    setNote("");
-    setReminderDraft(createEmptyReminderDraft(accountTimezone));
-    setReminderError(null);
-    setShowReminder(false);
+      if (res.status === 401 || res.errorCode === "SESSION_CONTEXT_MISMATCH") {
+        handleAuthExpiry(new ApiRequestError(res), capturedGen);
+        return;
+      }
+      if (!res.ok || !res.data) {
+        if (res.errorCode === "RESOURCE_DUPLICATE") {
+          setDuplicateId(res.existingResourceId ?? null);
+          setError("This link is already in your library.");
+          return;
+        }
+        setError(mapApiErrorMessage(res, "Unable to save this link right now."));
+        return;
+      }
+
+      void invalidateRelatedResources(queryClient, userId);
+      queryClient.setQueryData(queryKeys.resourceDetail(userId, res.data.id), res.data);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
+        invalidateDashboard(queryClient, userId),
+        ...(res.data.activeReminder
+          ? [queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) })]
+          : []),
+      ]);
+      if (!isCurrentSession(capturedGen)) return;
+      setDirty(false);
+      setSavedResource(res.data);
+      setUrl("");
+      setTitle("");
+      setDescription("");
+      setCategoryId("");
+      setTagIds([]);
+      setNote("");
+      setReminderDraft(createEmptyReminderDraft(accountTimezone));
+      setReminderError(null);
+      setShowReminder(false);
+    } finally {
+      submittingRef.current = false;
+      if (isCurrentSession(capturedGen)) {
+        setSubmitting(false);
+      }
+      releaseSubmit();
+    }
   };
 
   const noteCodePoints = countCodePoints(note);

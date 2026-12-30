@@ -15,6 +15,7 @@ import {
   type NotificationView,
 } from "../lib/notifications-api.js";
 import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
+import { useTrackActiveOperation } from "../lib/pwa-update-safety.js";
 import { queryKeys } from "../lib/query-keys.js";
 import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../lib/query-utils.js";
 import { formatTimestamp } from "../lib/resources-api.js";
@@ -114,6 +115,11 @@ export function NotificationsPage() {
       setActionError(describeQueryError(err, "Unable to mark all notifications as read."));
     },
   });
+
+  useTrackActiveOperation(
+    "notifications-mutations",
+    markReadMutation.isPending || markAllMutation.isPending,
+  );
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">

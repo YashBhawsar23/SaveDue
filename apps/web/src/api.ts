@@ -4,6 +4,7 @@ import {
   SESSION_CONTEXT_MISMATCH_CODE,
 } from "@saved-resources/shared/constants";
 import { loadWebConfig } from "./config.js";
+import { beginActiveOperation } from "./lib/pwa-update-safety.js";
 
 export interface AccountProfile {
   id: string;
@@ -207,144 +208,153 @@ export async function requestJson<T>(
     headers.set(EXPECTED_SESSION_ID_HEADER, ctxToSend.sessionId);
   }
 
-  let response: Response;
+  const method = (init.method ?? "GET").toUpperCase();
+  const isMutating = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+  const releaseMutationLock = isMutating ? beginActiveOperation("api-mutation") : null;
+
   try {
-    response = await fetch(`${getBaseUrl()}${path}`, {
-      ...init,
-      headers,
-      credentials: "include",
-    });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") {
+    let response: Response;
+    try {
+      response = await fetch(`${getBaseUrl()}${path}`, {
+        ...init,
+        headers,
+        credentials: "include",
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return {
+          ok: false,
+          status: 0,
+          errorCode: "REQUEST_ABORTED",
+          aborted: true,
+          message: "Request was cancelled.",
+        };
+      }
       return {
         ok: false,
         status: 0,
-        errorCode: "REQUEST_ABORTED",
-        aborted: true,
-        message: "Request was cancelled.",
+        errorCode: "NETWORK_ERROR",
+        message: "Unable to reach the server. Please check your connection and try again.",
       };
     }
-    return {
-      ok: false,
-      status: 0,
-      errorCode: "NETWORK_ERROR",
-      message: "Unable to reach the server. Please check your connection and try again.",
-    };
-  }
 
-  const retryHeader = response.headers.get("retry-after") ?? response.headers.get("x-retry-after");
-  const parsedRetry = retryHeader ? Number.parseInt(retryHeader, 10) : NaN;
-  const retryAfterSeconds =
-    Number.isFinite(parsedRetry) && parsedRetry > 0 ? parsedRetry : undefined;
+    const retryHeader =
+      response.headers.get("retry-after") ?? response.headers.get("x-retry-after");
+    const parsedRetry = retryHeader ? Number.parseInt(retryHeader, 10) : NaN;
+    const retryAfterSeconds =
+      Number.isFinite(parsedRetry) && parsedRetry > 0 ? parsedRetry : undefined;
 
-  let text: string;
-  try {
-    text = await response.text();
-  } catch {
-    return {
-      ok: false,
-      status: response.status,
-      errorCode: "READ_ERROR",
-      message: "Could not read the server response. Please refresh and try again.",
-    };
-  }
-
-  let json: unknown;
-  let malformedJson = false;
-  if (text) {
+    let text: string;
     try {
-      json = JSON.parse(text);
+      text = await response.text();
     } catch {
-      json = undefined;
-      malformedJson = true;
+      return {
+        ok: false,
+        status: response.status,
+        errorCode: "READ_ERROR",
+        message: "Could not read the server response. Please refresh and try again.",
+      };
     }
-  }
 
-  if (response.ok) {
-    if (response.status === 204 || !text) {
-      if (validate) {
+    let json: unknown;
+    let malformedJson = false;
+    if (text) {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = undefined;
+        malformedJson = true;
+      }
+    }
+
+    if (response.ok) {
+      if (response.status === 204 || !text) {
+        if (validate) {
+          return {
+            ok: false,
+            status: response.status,
+            errorCode: "INVALID_RESPONSE",
+            message: "Received an incomplete response from the server. Please refresh and verify.",
+          };
+        }
+        return { ok: true, status: response.status };
+      }
+      if (malformedJson) {
         return {
           ok: false,
           status: response.status,
           errorCode: "INVALID_RESPONSE",
-          message: "Received an incomplete response from the server. Please refresh and verify.",
+          message: "Received an invalid response from the server. Please refresh and verify.",
         };
       }
-      return { ok: true, status: response.status };
-    }
-    if (malformedJson) {
+      if (validate && !validate(json)) {
+        return {
+          ok: false,
+          status: response.status,
+          errorCode: "INVALID_RESPONSE",
+          message:
+            "Received an unexpected response format from the server. Please refresh and verify.",
+        };
+      }
       return {
-        ok: false,
+        ok: true,
         status: response.status,
-        errorCode: "INVALID_RESPONSE",
-        message: "Received an invalid response from the server. Please refresh and verify.",
+        ...(json !== undefined ? { data: json as T } : {}),
       };
     }
-    if (validate && !validate(json)) {
-      return {
-        ok: false,
-        status: response.status,
-        errorCode: "INVALID_RESPONSE",
-        message:
-          "Received an unexpected response format from the server. Please refresh and verify.",
-      };
+
+    const errObj = json && typeof json === "object" ? (json as Record<string, unknown>) : {};
+    const nestedError =
+      errObj.error && typeof errObj.error === "object"
+        ? (errObj.error as Record<string, unknown>)
+        : undefined;
+    const errorCode =
+      typeof nestedError?.code === "string"
+        ? nestedError.code
+        : typeof errObj.code === "string"
+          ? errObj.code
+          : undefined;
+    const existingResourceId =
+      typeof nestedError?.existingResourceId === "string"
+        ? nestedError.existingResourceId
+        : typeof errObj.existingResourceId === "string"
+          ? errObj.existingResourceId
+          : undefined;
+    const message =
+      typeof nestedError?.message === "string"
+        ? nestedError.message
+        : typeof errObj.message === "string"
+          ? errObj.message
+          : response.status === 429
+            ? "Too many requests. Please wait a moment and try again."
+            : "Something went wrong. Please try again.";
+
+    let contextMismatchHandled = false;
+    if (
+      !suppressMismatchListener &&
+      response.status === 409 &&
+      errorCode === SESSION_CONTEXT_MISMATCH_CODE &&
+      ctxToSend &&
+      activeExpectedContext &&
+      ctxToSend.userId === activeExpectedContext.userId &&
+      ctxToSend.sessionId === activeExpectedContext.sessionId
+    ) {
+      contextMismatchHandled = Boolean(contextMismatchListener);
+      contextMismatchListener?.();
     }
+
     return {
-      ok: true,
+      ok: false,
       status: response.status,
-      ...(json !== undefined ? { data: json as T } : {}),
+      ...(errorCode ? { errorCode } : {}),
+      ...(existingResourceId ? { existingResourceId } : {}),
+      message,
+      ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+      ...(contextMismatchHandled ? { contextMismatchHandled: true } : {}),
     };
+  } finally {
+    releaseMutationLock?.();
   }
-
-  const errObj = json && typeof json === "object" ? (json as Record<string, unknown>) : {};
-  const nestedError =
-    errObj.error && typeof errObj.error === "object"
-      ? (errObj.error as Record<string, unknown>)
-      : undefined;
-  const errorCode =
-    typeof nestedError?.code === "string"
-      ? nestedError.code
-      : typeof errObj.code === "string"
-        ? errObj.code
-        : undefined;
-  const existingResourceId =
-    typeof nestedError?.existingResourceId === "string"
-      ? nestedError.existingResourceId
-      : typeof errObj.existingResourceId === "string"
-        ? errObj.existingResourceId
-        : undefined;
-  const message =
-    typeof nestedError?.message === "string"
-      ? nestedError.message
-      : typeof errObj.message === "string"
-        ? errObj.message
-        : response.status === 429
-          ? "Too many requests. Please wait a moment and try again."
-          : "Something went wrong. Please try again.";
-
-  let contextMismatchHandled = false;
-  if (
-    !suppressMismatchListener &&
-    response.status === 409 &&
-    errorCode === SESSION_CONTEXT_MISMATCH_CODE &&
-    ctxToSend &&
-    activeExpectedContext &&
-    ctxToSend.userId === activeExpectedContext.userId &&
-    ctxToSend.sessionId === activeExpectedContext.sessionId
-  ) {
-    contextMismatchHandled = Boolean(contextMismatchListener);
-    contextMismatchListener?.();
-  }
-
-  return {
-    ok: false,
-    status: response.status,
-    ...(errorCode ? { errorCode } : {}),
-    ...(existingResourceId ? { existingResourceId } : {}),
-    message,
-    ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
-    ...(contextMismatchHandled ? { contextMismatchHandled: true } : {}),
-  };
 }
 
 export const authApi = {
