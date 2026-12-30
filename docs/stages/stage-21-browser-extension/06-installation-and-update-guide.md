@@ -4,7 +4,7 @@
 - **Production app:** `https://savedue.online`
 - **Distribution package:** `dist/savedue-extension-v1.0.0.zip`
 - **Integrity file:** `dist/savedue-extension-v1.0.0.sha256`
-- **Expected SHA-256:** `6def1bdbd6958ba52f553366daf43d9d801c410ae46f93fdd19df8de89243f16`
+- **Expected SHA-256:** `be2a5c30104044ef9a930d68ca7200d3b1e8d7ff79a6f89c1a7af5df92e337bf`
 
 > Note: The package is prepared locally for future GitHub Releases distribution. No public release has been published yet.
 

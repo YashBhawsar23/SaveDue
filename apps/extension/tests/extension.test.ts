@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { validateExtensionManifest } from "../../../scripts/package-extension.mjs";
+import {
+  validateExtensionManifest,
+  verifyProductionExtensionFiles,
+} from "../../../scripts/package-extension.mjs";
 import {
   handleContextMenuClick,
   registerContextMenus,
@@ -42,7 +45,18 @@ function createPopupDom(): PopupDomRefs {
   };
 }
 
-describe("Stage 21 — SaveDue MV3 browser extension", () => {
+function makeMinimalValidBundle(jsContent: string): Map<string, Buffer> {
+  const manifest = fs.readFileSync(
+    path.resolve(process.cwd(), "apps/extension/public/manifest.json"),
+  );
+  return new Map<string, Buffer>([
+    ["manifest.json", manifest],
+    ["background.js", Buffer.from(jsContent, "utf8")],
+    ["popup.html", Buffer.from("<!doctype html><html></html>", "utf8")],
+  ]);
+}
+
+describe("Stage 21 / 21-R — SaveDue MV3 browser extension", () => {
   it("declares strictly minimal MV3 permissions and restrictive CSP in manifest.json", () => {
     const manifestPath = path.resolve(process.cwd(), "apps/extension/public/manifest.json");
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
@@ -62,6 +76,31 @@ describe("Stage 21 — SaveDue MV3 browser extension", () => {
       content_security_policy: { extension_pages: "script-src 'self'" },
     });
     expect(errors.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("enforces canonical https://savedue.online destination in production packaging", () => {
+    expect(() =>
+      verifyProductionExtensionFiles(
+        makeMinimalValidBundle('const origin = "https://savedue.online";'),
+        "1.0.0",
+      ),
+    ).not.toThrow();
+
+    const rejectedBundles = [
+      'const origin = "http://127.0.0.1:5173";',
+      'const origin = "http://localhost:5173";',
+      'const origin = "http://savedue.online";',
+      'const origin = "https://www.savedue.online";',
+      'const origin = "https://evil.example";',
+      'const origin = "https://savedue-private-beta.onrender.com";',
+      'const origin = "";',
+    ];
+    for (const js of rejectedBundles) {
+      expect(
+        () => verifyProductionExtensionFiles(makeMinimalValidBundle(js), "1.0.0"),
+        `expected bundle ${js} to be rejected`,
+      ).toThrow();
+    }
   });
 
   it("registers context menus idempotently without duplicates across updates", async () => {
@@ -135,7 +174,7 @@ describe("Stage 21 — SaveDue MV3 browser extension", () => {
     });
   });
 
-  it("renders untrusted titles as plain text, opens capture window without false saved state, and handles restricted pages", async () => {
+  it("renders untrusted titles as plain text, opens capture window without false saved state, and blocks sensitive hosts", async () => {
     const refs = createPopupDom();
     const createWindow = vi.fn().mockResolvedValue({ id: 1 });
     const createTab = vi.fn().mockResolvedValue({ id: 2 });
@@ -162,31 +201,40 @@ describe("Stage 21 — SaveDue MV3 browser extension", () => {
     expect(refs.feedbackEl.textContent).not.toMatch(/saved!/i);
     expect(createWindow.mock.calls[0]?.[0]?.url).toContain("https://savedue.online/capture#url=");
 
-    // Restricted browser page disables Save button and updates secondary CTA.
-    const restrictedRefs = createPopupDom();
-    await initPopupController(restrictedRefs, {
-      queryActiveTab: async () => ({
-        title: "Extensions",
-        url: "chrome://extensions",
-      }),
-      saveDueOrigin: "https://savedue.online",
-      launcher: { createWindow, createTab },
-      closePopup: vi.fn(),
-    });
-    expect(restrictedRefs.capturableSection.hidden).toBe(true);
-    expect(restrictedRefs.restrictedSection.hidden).toBe(false);
-    expect(restrictedRefs.saveBtn.disabled).toBe(true);
-    expect(restrictedRefs.libraryBtn.textContent).toBe("Open SaveDue");
+    // Restricted browser page and sensitive www./Render URLs disable Save button.
+    for (const blockedUrl of [
+      "chrome://extensions",
+      "https://www.savedue.online/sign-in",
+      "https://savedue-private-beta.onrender.com/settings",
+    ]) {
+      const restrictedRefs = createPopupDom();
+      await initPopupController(restrictedRefs, {
+        queryActiveTab: async () => ({ title: "Restricted", url: blockedUrl }),
+        saveDueOrigin: "https://savedue.online",
+        launcher: { createWindow, createTab },
+        closePopup: vi.fn(),
+      });
+      expect(restrictedRefs.capturableSection.hidden).toBe(true);
+      expect(restrictedRefs.restrictedSection.hidden).toBe(false);
+      expect(restrictedRefs.saveBtn.disabled).toBe(true);
+      expect(restrictedRefs.libraryBtn.textContent).toBe("Open SaveDue");
+    }
   });
 
   it("rejects captureAndOpen for sensitive SaveDue URLs without opening any window", async () => {
     const createWindow = vi.fn();
     const createTab = vi.fn();
-    const outcome = await captureAndOpen("https://savedue.online/reset-password?token=abc", {
-      saveDueOrigin: "https://savedue.online",
-      launcher: { createWindow, createTab },
-    });
-    expect(outcome.ok).toBe(false);
+    for (const badUrl of [
+      "https://savedue.online/reset-password?token=synthetic-1",
+      "https://www.savedue.online/%73ign-in",
+      "http://savedue-private-beta.onrender.com/app/owner",
+    ]) {
+      const outcome = await captureAndOpen(badUrl, {
+        saveDueOrigin: "https://savedue.online",
+        launcher: { createWindow, createTab },
+      });
+      expect(outcome.ok).toBe(false);
+    }
     expect(createWindow).not.toHaveBeenCalled();
     expect(createTab).not.toHaveBeenCalled();
   });

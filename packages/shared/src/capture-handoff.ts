@@ -9,9 +9,11 @@
  *   `validateAndNormalizeResourceUrl()`.
  * - Rejects internal browser schemes, credentials, control characters,
  *   excessively long payloads, malformed encoding, and sensitive SaveDue
- *   authentication / account-management routes.
+ *   authentication / account-management / admin / internal API routes across
+ *   official, `www.`, trailing-dot, HTTP/HTTPS, and known legacy Render hosts.
  * - Performs at most ONE `decodeURIComponent()` call when parsing fragments
  *   (no double-decoding ambiguity).
+ * - Never mutates legitimate external resource URLs.
  */
 
 import {
@@ -28,6 +30,16 @@ export const CAPTURE_INVALID_FRAGMENT = "invalid=1";
 export const CAPTURE_MAX_FRAGMENT_LENGTH = 6144;
 export const EXTENSION_DISPLAY_MAX_URL_LENGTH = 140;
 
+/**
+ * Known SaveDue production, apex/www, and legacy Render hostnames (normalised:
+ * lowercase, no trailing root dot). Checked across both HTTP and HTTPS.
+ */
+export const CANONICAL_SAVEDUE_HOSTNAMES = new Set([
+  "savedue.online",
+  "www.savedue.online",
+  "savedue-private-beta.onrender.com",
+]);
+
 const SENSITIVE_SAVEDUE_EXACT_PATHS = new Set([
   "/sign-in",
   "/register",
@@ -40,9 +52,30 @@ const SENSITIVE_SAVEDUE_EXACT_PATHS = new Set([
   "/settings",
   "/capture",
   "/app/owner",
+  "/api",
+  "/internal",
+  "/docs",
+  "/health",
+  "/ready",
+  "/openapi.json",
 ]);
 
-const SENSITIVE_SAVEDUE_PREFIXES = ["/settings/", "/api/", "/internal/", "/docs/"];
+const SENSITIVE_SAVEDUE_PREFIXES = [
+  "/sign-in/",
+  "/register/",
+  "/forgot-password/",
+  "/reset-password/",
+  "/verify-email/",
+  "/verify-email-pending/",
+  "/account-deleted/",
+  "/unsubscribe/",
+  "/settings/",
+  "/capture/",
+  "/app/owner/",
+  "/api/",
+  "/internal/",
+  "/docs/",
+];
 
 export type CaptureUrlErrorCode =
   | ResourceUrlValidationErrorCode
@@ -94,7 +127,7 @@ const RESTRICTED_SCHEME_PREFIXES = [
   "tel:",
 ];
 
-function normalizeOriginSafe(rawOrigin: string | undefined): string | null {
+function normalizeOriginSafe(rawOrigin: string | undefined): URL | null {
   if (!rawOrigin || typeof rawOrigin !== "string") return null;
   try {
     const parsed = new URL(rawOrigin.trim());
@@ -104,24 +137,88 @@ function normalizeOriginSafe(rawOrigin: string | undefined): string | null {
     if (parsed.username !== "" || parsed.password !== "") {
       return null;
     }
-    return parsed.origin;
+    return parsed;
   } catch {
     return null;
   }
 }
 
-export function isRestrictedSaveDuePath(pathname: string): boolean {
-  const collapsed = pathname.replace(/\/{2,}/g, "/").toLowerCase();
+function normalizeHostname(rawHostname: string): string {
+  return rawHostname.toLowerCase().replace(/\.+$/, "");
+}
+
+/**
+ * Returns true if `parsedUrl` targets an official SaveDue hostname (apex,
+ * `www.`, trailing-dot variants, or known legacy Render service host) over
+ * either HTTP or HTTPS, OR targets the explicitly configured `saveDueOrigin`
+ * host (including loopback ports during isolated local testing).
+ */
+export function isSaveDueUrlTarget(parsedUrl: URL, saveDueOrigin?: string): boolean {
+  const candidateHost = normalizeHostname(parsedUrl.hostname);
+  if (CANONICAL_SAVEDUE_HOSTNAMES.has(candidateHost)) {
+    return true;
+  }
+  const trusted = normalizeOriginSafe(saveDueOrigin ?? DEFAULT_SAVEDUE_ORIGIN);
+  if (!trusted) return false;
+  const trustedHost = normalizeHostname(trusted.hostname);
+  if (CANONICAL_SAVEDUE_HOSTNAMES.has(trustedHost) && candidateHost === trustedHost) {
+    return true;
+  }
+  // For non-production (e.g. loopback) origins, match exact host+port across HTTP/HTTPS
+  // so unrelated local servers on different ports remain capturable.
+  const candidatePort = parsedUrl.port || (parsedUrl.protocol === "https:" ? "443" : "80");
+  const trustedPort = trusted.port || (trusted.protocol === "https:" ? "443" : "80");
+  return candidateHost === trustedHost && candidatePort === trustedPort;
+}
+
+function matchesSensitivePath(pathname: string): boolean {
+  // Collapse repeated slashes FIRST so `//sign-in/` is never parsed as a
+  // protocol-relative URL (`https://sign-in/`) by `new URL(pathname, base)`.
+  const preCollapsed = pathname.replace(/\/{2,}/g, "/");
+  const rootedPath = preCollapsed.startsWith("/") ? preCollapsed : `/${preCollapsed}`;
+  let resolvedPath: string;
+  try {
+    const parsed = new URL(rootedPath, "https://savedue.invalid");
+    if (parsed.origin !== "https://savedue.invalid") {
+      return true;
+    }
+    resolvedPath = parsed.pathname;
+  } catch {
+    return true;
+  }
+  const collapsed = resolvedPath.replace(/\/{2,}/g, "/").toLowerCase();
   const normalized = collapsed.replace(/\/+$/, "") || "/";
-  if (
-    SENSITIVE_SAVEDUE_EXACT_PATHS.has(normalized) ||
-    normalized === "/api" ||
-    normalized === "/internal" ||
-    normalized === "/docs"
-  ) {
+  if (SENSITIVE_SAVEDUE_EXACT_PATHS.has(normalized)) {
     return true;
   }
   return SENSITIVE_SAVEDUE_PREFIXES.some((prefix) => collapsed.startsWith(prefix));
+}
+
+/**
+ * Conservatively checks whether a SaveDue pathname references a sensitive
+ * authentication, token-bearing, account, settings, admin, capture, or API route.
+ * Handles case variations, repeated/trailing slashes, dot segments, and
+ * percent-encoded / double-encoded path characters strictly for rejection.
+ */
+export function isRestrictedSaveDuePath(rawPathname: string): boolean {
+  if (matchesSensitivePath(rawPathname)) {
+    return true;
+  }
+  // Reject encoded separators, backslashes, NUL bytes, or double-encoded escapes
+  // inside SaveDue paths (never applied to unrelated external URLs).
+  if (/%2f|%5c|%00|%25[0-9a-f]{2}/i.test(rawPathname)) {
+    return true;
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawPathname);
+  } catch {
+    return true;
+  }
+  if (decoded.includes("\\") || decoded.includes("\0")) {
+    return true;
+  }
+  return matchesSensitivePath(decoded);
 }
 
 export interface ValidateCapturableUrlOptions {
@@ -130,8 +227,8 @@ export interface ValidateCapturableUrlOptions {
 }
 
 /**
- * Validates whether a raw URL captured from a browser tab or hyperlink is
- * eligible to be sent to SaveDue's `/capture` page.
+ * Validates whether a raw URL captured from a browser tab, hyperlink, fragment,
+ * or manual capture-form edit is eligible to be saved via SaveDue.
  */
 export function validateCapturableUrl(
   rawUrl: unknown,
@@ -194,8 +291,7 @@ export function validateCapturableUrl(
     };
   }
 
-  const trustedOrigin = normalizeOriginSafe(options.saveDueOrigin ?? DEFAULT_SAVEDUE_ORIGIN);
-  if (trustedOrigin && parsed.origin === trustedOrigin) {
+  if (isSaveDueUrlTarget(parsed, options.saveDueOrigin)) {
     if (isRestrictedSaveDuePath(parsed.pathname)) {
       return {
         valid: false,
@@ -227,14 +323,15 @@ export function buildCaptureHandoffUrl(
       validation: Extract<CaptureUrlValidationResult, { valid: true }>;
     }
   | { ok: false; code: CaptureUrlErrorCode; error: string } {
-  const origin = normalizeOriginSafe(saveDueOrigin);
-  if (!origin) {
+  const parsedOrigin = normalizeOriginSafe(saveDueOrigin);
+  if (!parsedOrigin) {
     return {
       ok: false,
       code: "MALFORMED_URL",
       error: "SaveDue destination origin is invalid.",
     };
   }
+  const origin = parsedOrigin.origin;
 
   const validation = validateCapturableUrl(rawUrl, { saveDueOrigin: origin });
   if (!validation.valid) {
@@ -263,7 +360,8 @@ export function buildCaptureHandoffUrl(
  * ineligible target link (never transmits the rejected raw URL).
  */
 export function buildInvalidCaptureUrl(saveDueOrigin: string): string {
-  const origin = normalizeOriginSafe(saveDueOrigin) ?? DEFAULT_SAVEDUE_ORIGIN;
+  const parsedOrigin = normalizeOriginSafe(saveDueOrigin);
+  const origin = parsedOrigin ? parsedOrigin.origin : DEFAULT_SAVEDUE_ORIGIN;
   return `${origin}${CAPTURE_ROUTE_PATH}#${CAPTURE_INVALID_FRAGMENT}`;
 }
 

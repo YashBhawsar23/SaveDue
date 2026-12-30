@@ -2,24 +2,21 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
-const DEFAULT_ORIGIN = "https://savedue.online";
+const CANONICAL_PRODUCTION_ORIGIN = "https://savedue.online";
 
-function resolveValidatedTargetOrigin(raw: string | undefined): string {
-  const candidate = (raw ?? "").trim() || DEFAULT_ORIGIN;
+function resolveValidatedTargetOrigin(): string {
+  const raw = (process.env.VITE_SAVEDUE_ORIGIN ?? "").trim();
+  const allowDevOrigin = process.env.SAVEDUE_ALLOW_DEV_ORIGIN === "1";
+
+  if (!raw) {
+    return CANONICAL_PRODUCTION_ORIGIN;
+  }
+
   let parsed: URL;
   try {
-    parsed = new URL(candidate);
+    parsed = new URL(raw);
   } catch {
-    throw new Error(`Invalid VITE_SAVEDUE_ORIGIN "${candidate}". Expected an HTTP(S) origin.`);
-  }
-  const isLoopback =
-    parsed.hostname === "127.0.0.1" ||
-    parsed.hostname === "localhost" ||
-    parsed.hostname === "[::1]";
-  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback)) {
-    throw new Error(
-      `Invalid VITE_SAVEDUE_ORIGIN "${candidate}". Only HTTPS origins (or loopback HTTP for local testing) are allowed.`,
-    );
+    throw new Error(`Invalid VITE_SAVEDUE_ORIGIN "${raw}". Expected an HTTP(S) origin.`);
   }
   if (parsed.username !== "" || parsed.password !== "") {
     throw new Error("VITE_SAVEDUE_ORIGIN must not contain credentials.");
@@ -27,11 +24,34 @@ function resolveValidatedTargetOrigin(raw: string | undefined): string {
   if (parsed.pathname !== "/" || parsed.search !== "" || parsed.hash !== "") {
     throw new Error("VITE_SAVEDUE_ORIGIN must be an origin without path, query, or fragment.");
   }
-  return parsed.origin;
+
+  // Exact canonical production origin is always allowed.
+  if (parsed.origin === CANONICAL_PRODUCTION_ORIGIN) {
+    return CANONICAL_PRODUCTION_ORIGIN;
+  }
+
+  // Non-canonical origins are strictly forbidden unless explicitly building an
+  // isolated loopback dev/test copy with SAVEDUE_ALLOW_DEV_ORIGIN=1.
+  const isLoopback =
+    parsed.hostname === "127.0.0.1" ||
+    parsed.hostname === "localhost" ||
+    parsed.hostname === "[::1]";
+  if (
+    allowDevOrigin &&
+    isLoopback &&
+    (parsed.protocol === "http:" || parsed.protocol === "https:")
+  ) {
+    return parsed.origin;
+  }
+
+  throw new Error(
+    `Non-canonical VITE_SAVEDUE_ORIGIN "${raw}" is forbidden for SaveDue extension builds. ` +
+      `Production builds must target ${CANONICAL_PRODUCTION_ORIGIN} exclusively.`,
+  );
 }
 
 const extensionRoot = path.dirname(fileURLToPath(import.meta.url));
-const targetOrigin = resolveValidatedTargetOrigin(process.env.VITE_SAVEDUE_ORIGIN);
+const targetOrigin = resolveValidatedTargetOrigin();
 
 export default defineConfig({
   root: extensionRoot,

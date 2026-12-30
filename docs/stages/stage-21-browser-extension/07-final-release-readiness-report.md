@@ -1,51 +1,54 @@
-# Stage 21 — Final Release Readiness Report
+# Stage 21-R — Final Release Readiness & Verification Report
 
 - **Date:** 2026-12-30
 - **Branch:** `feature-testing`
-- **Starting baseline:** `156dd66`
+- **Previous Stage 21 commit:** `be57c4c`
 - **Extension version:** `1.0.0` (Manifest V3)
-- **Status:** **READY FOR INDEPENDENT REVIEW** (no push, merge, extension publication, or deploy performed)
+- **Status:** **HARDENING COMPLETE — READY FOR INDEPENDENT REVIEW** (no push, merge, GitHub Release publication, or deploy performed)
 
 ---
 
-## 1. Acceptance Criteria Assessment
+## 1. Stage 21-R Findings Resolved
 
-| Criterion                                                   | Status      | Notes                                                                                                                                                                                                                        |
-| ----------------------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Manually installable without developer account              | **PASS**    | `dist/extension/` & `dist/savedue-extension-v1.0.0.zip` (`manifest.json` at root) with SHA-256 checksum.                                                                                                                     |
-| Capture active webpage from toolbar popup                   | **PASS**    | Branded `360px` popup, reads active tab on user click, validates URL, opens first-party `/capture#url=…`.                                                                                                                    |
-| Right-click current page & hyperlink capture                | **PASS**    | Idempotent `contextMenus` registration; `savedue-save-link` strictly captures `info.linkUrl`.                                                                                                                                |
-| First-party capture with notes, tags, categories, reminders | **PASS**    | Reuses existing SaveDue components, `UserQueryProvider`, and `resourcesApi.create()`.                                                                                                                                        |
-| Existing auth without exposing credentials                  | **PASS**    | Zero cookie access, zero tokens, zero `returnTo` URL leakage, zero auto-save after sign-in.                                                                                                                                  |
-| Zero unnecessary permissions or background tracking         | **PASS**    | Only `["activeTab", "contextMenus"]`, `connect-src 'none'`, zero content scripts, zero polling.                                                                                                                              |
-| Existing application & PWA lifecycle preserved              | **PASS**    | Natural SW waiting lifecycle (`1688c38`) intact; `17/17` existing E2E, `24/24` integration, `72/72` unit suites green.                                                                                                       |
-| No unauthorised cross-account saves                         | **PASS**    | `key={account.user.id}` clears account-bound drafts on switch; `expectedAuthContext` enforced; verified Alice vs Bob in E2E.                                                                                                 |
-| Package under 500 KB, zero paid infrastructure              | **PASS**    | `30,107` B uncompressed (`29.4 KB`), `18,889` B ZIP (`18.4 KB`); `0` new dependencies; `0` new servers/cost.                                                                                                                 |
-| Real-browser verification                                   | **PARTIAL** | **Chromium, Microsoft Edge, and Brave verified** (service worker + popup + `0` console errors). Google Chrome desktop executable was not installed on this host (`NOT VERIFIED`, expected identical Chromium MV3 behaviour). |
-| Installation guide & documentation                          | **PASS**    | All 7 docs under `docs/stages/stage-21-browser-extension/`, screenshots, and in-app `/extension` guide linked from Account Settings.                                                                                         |
-| Release-blocking defects                                    | **PASS**    | Zero remaining release-blocking issues.                                                                                                                                                                                      |
+| Finding                                                                                                      | Remediation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Status                                      |
+| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |
+| **1. Clean-checkout `npm ci` failure (`@saved-resources/extension@1.0.0` missing from `package-lock.json`)** | Updated `package-lock.json` via `npm install --package-lock-only` (`+11` lines only: `apps/extension` & `node_modules/@saved-resources/extension` link; zero unrelated dependency upgrades). Verified real `npm ci` in an isolated clean detached Git worktree.                                                                                                                                                                                                                                                                                                                                  | **PASS**                                    |
+| **2. Sensitive SaveDue URL validation bypasses**                                                             | Expanded `packages/shared/src/capture-handoff.ts` to cover `http:` & `https:`, `savedue.online`, `www.savedue.online`, trailing-dot hostnames, repository-confirmed legacy Render host `savedue-private-beta.onrender.com`, case-insensitive/repeated/trailing slashes (collapsing `//` before `new URL()`), dot segments, percent-encoded and double-encoded paths, and all auth/token/account/settings/admin/capture/API/ops routes. Applied `validateCapturableUrl()` at popup, context menu, fragment parser, manual edit, and final submission. External lookalike paths remain capturable. | **PASS**                                    |
+| **3. Account-bound draft isolation & router fragment sync**                                                  | Refactored `CapturePage` so the initial pre-auth URL survives only first sign-in and is moved into `AuthenticatedCaptureForm` keyed by `${user.id}:${session.id}`. Sign-out or any account/session change unmounts the form and wipes **all** fields including edited URL. Added pre-dispatch `expectedAuthContext` check, fenced async updates across cache invalidation, kept `submittingRef` locked through invalidation, and scrubbed `#url=` via `navigate(CAPTURE_ROUTE_PATH, { replace: true, bypassDirty: true })` so `RouterProvider` state stays in sync.                              | **PASS**                                    |
+| **4. Production extension destination enforcement**                                                          | Updated `apps/extension/vite.config.ts` to reject any non-canonical `VITE_SAVEDUE_ORIGIN` unless explicit `SAVEDUE_ALLOW_DEV_ORIGIN=1` + loopback origin is set. Updated `scripts/package-extension.mjs` to remove the dev-origin bypass and strictly verify both compiled `dist/` files and the reopened final ZIP contain `https://savedue.online` and zero loopback/`www.`/`http:`/alternative origins. Verified with negative Vite and packager tests.                                                                                                                                       | **PASS**                                    |
+| **5. Actual browser-extension workflow testing**                                                             | Added an HTTP fixture webpage to `stage21-extension.spec.ts` verifying real MV3 `chrome.windows.create` popup capture & `chrome.tabs.create` hyperlink-distinct handoff in full Chromium, plus real unpacked extension smoke checks in Edge and Brave (`0` console/CSP errors). Clearly marked native OS toolbar/context-menu clicks and desktop Google Chrome as `NOT VERIFIED` on this headless host.                                                                                                                                                                                          | **PASS (with disclosed manual GUI checks)** |
 
 ---
 
-## 2. Distribution Artifacts (Local Only, Not Published)
+## 2. Verification Results
+
+| Check                                                                                        | Result   | Details                                                                                                                                                                                        |
+| -------------------------------------------------------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Negative Vite build checks (4 non-canonical origins)                                         | **PASS** | Rejected `http://127.0.0.1:5173`, `https://www.savedue.online`, `http://savedue.online`, `https://evil.example`                                                                                |
+| Prettier / ESLint / Typecheck (6 workspaces)                                                 | **PASS** | `0` errors, `0` warnings                                                                                                                                                                       |
+| Production build (`npm run build`)                                                           | **PASS** | `web` (`index-Ce_SEScK.js` `337.98 kB` / `102.27 kB` gzip; `CapturePage` `19.68 kB` / `6.83 kB` gzip) + `extension` (`31,046` B uncompressed)                                                  |
+| Deterministic extension package (`npm run package:extension`)                                | **PASS** | `10` entries, `31,046` B uncompressed (`30.3 KB`), `19,182` B ZIP (`18.7 KB`), target **`https://savedue.online`**, SHA-256 `be2a5c30104044ef9a930d68ca7200d3b1e8d7ff79a6f89c1a7af5df92e337bf` |
+| Full unit & component suite (`npx vitest run --maxWorkers=2`)                                | **PASS** | **`72/72` files, `541/541` tests** (`114.51s`)                                                                                                                                                 |
+| PostgreSQL integration suite (`npm run test:integration`)                                    | **PASS** | **`24/24` files, `130/130` tests** (`286.00s`)                                                                                                                                                 |
+| Full Playwright E2E suite (`npx playwright test`)                                            | **PASS** | **`19/19` tests passed** in one uninterrupted run (`5.7m`)                                                                                                                                     |
+| Dependency audit (`npm audit --audit-level=low`)                                             | **PASS** | `found 0 vulnerabilities`                                                                                                                                                                      |
+| `git diff --check`                                                                           | **PASS** | Zero formatting/whitespace errors                                                                                                                                                              |
+| Real unpacked Edge & Brave smoke check                                                       | **PASS** | Service worker registered, popup rendered, `0` console/CSP errors                                                                                                                              |
+| Clean-checkout isolated detached worktree (`npm ci` + `npm run check` + `package:extension`) | **PASS** | Executed immediately after committing on `feature-testing` (details reported in handover message)                                                                                              |
+
+---
+
+## 3. Distribution Artifacts (Local Only, Not Published)
 
 - **Unpacked directory:** `dist/extension/`
-- **Versioned ZIP:** `dist/savedue-extension-v1.0.0.zip` (`18,889` bytes, `10` entries, `manifest.json` at root)
+- **Versioned ZIP:** `dist/savedue-extension-v1.0.0.zip` (`19,182` bytes, `10` entries, `manifest.json` at root)
 - **Checksum file:** `dist/savedue-extension-v1.0.0.sha256`
-- **SHA-256:** `6def1bdbd6958ba52f553366daf43d9d801c410ae46f93fdd19df8de89243f16` (verified deterministic across two consecutive builds)
+- **SHA-256:** `be2a5c30104044ef9a930d68ca7200d3b1e8d7ff79a6f89c1a7af5df92e337bf`
+- **Target origin:** `https://savedue.online` (exclusively)
 
 ---
 
-## 3. Known Limitations & Post-Approval Actions
+## 4. Remaining Manual Pre-Release Checks
 
-1. **Google Chrome desktop manual smoke check:** Test loading `dist/extension/` on a desktop Google Chrome installation before publishing a GitHub Release.
-2. **Manual unpacked updates:** Unpacked extensions do not auto-update from a browser store and may be restricted by managed enterprise/school policies.
-3. **Browser-local history:** Initial navigation URLs including `#url=…` may appear briefly in local browser history until cleared, even though fragments are never transmitted in HTTP requests or `Referer` headers.
-4. **No public download link yet:** `/extension` intentionally omits a ZIP download link until this stage is approved and a release asset is published.
-5. **Visual note:** Interactive **Save link** / **Open in SaveDue** popup flows are verified in unit tests and real-browser `/capture` E2E; `01-extension-popup-restricted.png` shows the real Chromium extension popup rendered outside an active webpage tab (restricted state).
-
----
-
-## 4. Independent Review Gate
-
-All work remains exclusively on local branch `feature-testing`. Do not push, merge, publish the GitHub Release ZIP, or deploy until independent review approves Stage 21.
+1. Interactive desktop GUI smoke test of native toolbar icon click and native right-click context menus (**Save current page to SaveDue** & **Save link to SaveDue**) on Google Chrome, Microsoft Edge, and Brave before publishing a GitHub Release.
+2. No push, merge, GitHub Release publication, or deployment has been performed.

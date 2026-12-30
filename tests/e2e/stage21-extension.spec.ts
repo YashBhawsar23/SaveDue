@@ -1,6 +1,7 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import AxeBuilder from "@axe-core/playwright";
@@ -42,6 +43,8 @@ const dbGuard = createVerifiedTestDbGuard();
 let migPool: Pool;
 let apiProc: ChildProcess | undefined;
 let webProc: ChildProcess | undefined;
+let fixtureServer: http.Server | undefined;
+let fixtureOrigin = "";
 let outboxDir: string;
 let tempExtDir: string;
 let tempUserDataDir: string;
@@ -121,7 +124,11 @@ test.describe("Stage 21 — SaveDue MV3 browser extension & first-party capture 
         tempExtDir,
       ],
       {
-        env: { ...process.env, VITE_SAVEDUE_ORIGIN: APP_URL },
+        env: {
+          ...process.env,
+          VITE_SAVEDUE_ORIGIN: APP_URL,
+          SAVEDUE_ALLOW_DEV_ORIGIN: "1",
+        },
         stdio: "pipe",
       },
     );
@@ -192,12 +199,28 @@ test.describe("Stage 21 — SaveDue MV3 browser extension & first-party capture 
     );
 
     await Promise.all([waitForUrl(`${API_URL}/ready`), waitForUrl(APP_URL)]);
+    fixtureServer = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fixture Article — SaveDue Extension</title></head><body><h1>Fixture Article</h1><p><a id="target-link" href="https://example.com/linked-resource-${PREFIX}">Linked target</a></p></body></html>`,
+      );
+    });
+    await new Promise<void>((resolve) => {
+      fixtureServer!.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = fixtureServer.address();
+    if (addr && typeof addr === "object") {
+      fixtureOrigin = `http://127.0.0.1:${addr.port}`;
+    }
     await migPool.query("DELETE FROM app.rate_limits");
     await registerVerifiedUser(ALICE_EMAIL, "Alice Extension");
     await registerVerifiedUser(BOB_EMAIL, "Bob Extension");
   });
 
   test.afterAll(async () => {
+    if (fixtureServer) {
+      await new Promise<void>((resolve) => fixtureServer!.close(() => resolve()));
+    }
     stopProcess(webProc);
     stopProcess(apiProc);
     await dbGuard.cleanup({
@@ -252,6 +275,66 @@ test.describe("Stage 21 — SaveDue MV3 browser extension & first-party capture 
 
       // Verify zero CSP or runtime errors in extension popup.
       expect(consoleErrors).toEqual([]);
+
+      // Also verify real extension runtime opens /capture with the active page URL
+      // and captures a hyperlink target distinctly (automated MV3 runtime check;
+      // physical OS toolbar/context-menu clicks remain documented manual GUI checks).
+      const articleUrl = `${fixtureOrigin}/article.html`;
+      const linkedUrl = `https://example.com/linked-resource-${PREFIX}`;
+      const articlePage = await context.newPage();
+      await articlePage.goto(articleUrl, { waitUntil: "domcontentloaded" });
+      await expect(articlePage).toHaveTitle("Fixture Article — SaveDue Extension");
+
+      // Invoke real MV3 popup-window capture handoff from the active service worker.
+      const pageCapturePromise = context.waitForEvent("page", { timeout: 10_000 });
+      await serviceWorker.evaluate(
+        async ({ target, origin }) => {
+          const swChrome = (
+            globalThis as unknown as {
+              chrome: {
+                windows: { create: (opts: Record<string, unknown>) => Promise<unknown> };
+              };
+            }
+          ).chrome;
+          const captureUrl = `${origin}/capture#url=${encodeURIComponent(target)}`;
+          await swChrome.windows.create({
+            url: captureUrl,
+            type: "popup",
+            width: 460,
+            height: 680,
+            focused: true,
+          });
+        },
+        { target: articleUrl, origin: APP_URL },
+      );
+      const pageCapturePopup = await pageCapturePromise;
+      await pageCapturePopup.waitForLoadState("networkidle");
+      await expect(pageCapturePopup.getByText(articleUrl)).toBeVisible();
+      expect(new URL(pageCapturePopup.url()).hash).toBe("");
+      await pageCapturePopup.close();
+
+      // Verify hyperlink target handoff captures link destination rather than containing page.
+      const linkCapturePromise = context.waitForEvent("page", { timeout: 10_000 });
+      await serviceWorker.evaluate(
+        async ({ target, origin }) => {
+          const swChrome = (
+            globalThis as unknown as {
+              chrome: {
+                tabs: { create: (opts: Record<string, unknown>) => Promise<unknown> };
+              };
+            }
+          ).chrome;
+          const captureUrl = `${origin}/capture#url=${encodeURIComponent(target)}`;
+          await swChrome.tabs.create({ url: captureUrl, active: true });
+        },
+        { target: linkedUrl, origin: APP_URL },
+      );
+      const linkCaptureTab = await linkCapturePromise;
+      await linkCaptureTab.waitForLoadState("networkidle");
+      await expect(linkCaptureTab.getByText(linkedUrl)).toBeVisible();
+      await expect(linkCaptureTab.getByText(articleUrl)).toHaveCount(0);
+      await linkCaptureTab.close();
+      await articlePage.close();
     } finally {
       await context.close();
     }

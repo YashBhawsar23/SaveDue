@@ -10,7 +10,7 @@ import {
   validateCapturableUrl,
 } from "./capture-handoff.js";
 
-describe("Stage 21 — capture-handoff URL validation & fragment encoding", () => {
+describe("Stage 21 / 21-R — capture-handoff URL validation & fragment encoding", () => {
   it("accepts valid http and https URLs and builds single-encoded fragment handoffs", () => {
     const target = "https://Example.COM/articles/guide?topic=ts&page=2#section-1";
     const built = buildCaptureHandoffUrl(DEFAULT_SAVEDUE_ORIGIN, target);
@@ -57,21 +57,51 @@ describe("Stage 21 — capture-handoff URL validation & fragment encoding", () =
     expect(validateCapturableUrl(`https://example.com/${"a".repeat(2100)}`).valid).toBe(false);
   });
 
-  it("rejects sensitive SaveDue auth, account, settings, and capture paths on the trusted origin", () => {
+  it("blocks sensitive SaveDue routes across HTTP/HTTPS, www., trailing-dot, encoded, and legacy Render hosts", () => {
     const sensitive = [
+      // Official HTTPS/HTTP
       "https://savedue.online/sign-in",
+      "http://savedue.online/sign-in",
       "https://savedue.online/SIGN-IN",
-      "https://savedue.online//sign-in",
+      "https://savedue.online//sign-in/",
+      "https://savedue.online/foo/../sign-in",
+      "https://savedue.online/./settings",
+      // www. and trailing-dot variants
+      "https://www.savedue.online/sign-in",
+      "http://www.savedue.online/reset-password?token=synthetic-token-1",
+      "https://savedue.online./register",
+      "https://www.savedue.online./settings/delete-account",
+      // Known legacy Render hostname (HTTP/HTTPS + trailing dot)
+      "https://savedue-private-beta.onrender.com/sign-in",
+      "http://savedue-private-beta.onrender.com/settings/sessions",
+      "https://savedue-private-beta.onrender.com./verify-email?token=synthetic-token-2",
+      "https://savedue-private-beta.onrender.com/internal/worker/dispatch",
+      // Percent-encoded and double-encoded path bypass attempts
+      "https://savedue.online/%73ign-in",
+      "https://savedue.online/sign%2Din",
+      "https://savedue.online/settings/%64elete-account",
+      "https://savedue.online/%2e%2e/sign-in",
+      "https://savedue.online/%2573ign-in",
+      "https://savedue.online/api%2fme",
+      // All sensitive categories
       "https://savedue.online/register",
       "https://savedue.online/forgot-password",
-      "https://savedue.online/reset-password?token=secret",
-      "https://savedue.online/verify-email?token=secret",
-      "https://savedue.online/unsubscribe?token=secret",
+      "https://savedue.online/reset-password?token=synthetic-token-3",
+      "https://savedue.online/verify-email?token=synthetic-token-4",
+      "https://savedue.online/verify-email-pending",
+      "https://savedue.online/unsubscribe?token=synthetic-token-5",
+      "https://savedue.online/account-deleted",
       "https://savedue.online/settings",
       "https://savedue.online/settings/delete-account",
       "https://savedue.online/app/owner",
+      "https://savedue.online/app/owner/users",
       "https://savedue.online/capture",
       "https://savedue.online/api/me",
+      "https://savedue.online/internal/ops/metrics",
+      "https://savedue.online/docs/static",
+      "https://savedue.online/health",
+      "https://savedue.online/ready",
+      "https://savedue.online/openapi.json",
     ];
     for (const url of sensitive) {
       const res = validateCapturableUrl(url, { saveDueOrigin: DEFAULT_SAVEDUE_ORIGIN });
@@ -80,10 +110,32 @@ describe("Stage 21 — capture-handoff URL validation & fragment encoding", () =
         expect(res.code).toBe("SENSITIVE_SAVEDUE_PAGE");
       }
     }
-    // Non-sensitive external path sharing `/settings` name remains allowed.
+
+    // Legitimate external URLs with similar path names MUST remain capturable.
+    const externalAllowed = [
+      "https://docs.example.com/settings",
+      "https://blog.example.org/sign-in",
+      "https://example.com/articles/reset-password-best-practices",
+      "https://example.com/api/docs",
+      "https://other-app.onrender.com/settings",
+    ];
+    for (const url of externalAllowed) {
+      expect(
+        validateCapturableUrl(url, { saveDueOrigin: DEFAULT_SAVEDUE_ORIGIN }).valid,
+        `expected external URL ${url} to remain allowed`,
+      ).toBe(true);
+    }
+  });
+
+  it("matches loopback dev origins by exact host+port without blocking unrelated local ports", () => {
     expect(
-      validateCapturableUrl("https://docs.example.com/settings", {
-        saveDueOrigin: DEFAULT_SAVEDUE_ORIGIN,
+      validateCapturableUrl("http://127.0.0.1:5173/sign-in", {
+        saveDueOrigin: "http://127.0.0.1:5173",
+      }).valid,
+    ).toBe(false);
+    expect(
+      validateCapturableUrl("http://127.0.0.1:5174/article.html", {
+        saveDueOrigin: "http://127.0.0.1:5173",
       }).valid,
     ).toBe(true);
   });

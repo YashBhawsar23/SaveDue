@@ -1,6 +1,7 @@
 import {
   CAPTURE_ROUTE_PATH,
   parseCaptureFragment,
+  validateCapturableUrl,
   type CaptureFragmentParseResult,
 } from "@saved-resources/shared/capture-handoff";
 import { APP_DISPLAY_NAME, SESSION_CONTEXT_MISMATCH_CODE } from "@saved-resources/shared/constants";
@@ -10,10 +11,7 @@ import {
   countCodePoints,
   validateNoteText,
 } from "@saved-resources/shared/organisation-validation";
-import {
-  utf8ByteLength,
-  validateAndNormalizeResourceUrl,
-} from "@saved-resources/shared/resource-url";
+import { utf8ByteLength } from "@saved-resources/shared/resource-url";
 import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { captureExpectedAuthContext } from "../api.js";
@@ -72,6 +70,10 @@ const TagSelector = lazy(() =>
     default: m.TagSelector,
   })),
 );
+
+function getCurrentOrigin(): string {
+  return typeof window !== "undefined" ? window.location.origin : "https://savedue.online";
+}
 
 function readInitialCaptureHandoff(): CaptureFragmentParseResult {
   if (typeof window === "undefined") {
@@ -138,20 +140,20 @@ function CaptureShell({
 
 function AuthenticatedCaptureForm({
   userId,
+  sessionId,
   accountTimezone,
   initialUrl,
   handoffNotice,
   accountSwitchedNotice,
   onClearAccountSwitchedNotice,
-  onPendingUrlChange,
 }: {
   userId: string;
+  sessionId: string;
   accountTimezone: string;
   initialUrl: string;
   handoffNotice: string | null;
   accountSwitchedNotice: boolean;
   onClearAccountSwitchedNotice: () => void;
-  onPendingUrlChange: (url: string) => void;
 }) {
   const { isCurrentSession, clearAccount, handleContextMismatch } = useAuth();
   const { navigate } = useRouter();
@@ -239,7 +241,6 @@ function AuthenticatedCaptureForm({
   const handleSaveAnother = () => {
     setSavedResource(null);
     setUrl("");
-    onPendingUrlChange("");
     setNote("");
     setNoteOpen(false);
     setCategoryId("");
@@ -268,7 +269,9 @@ function AuthenticatedCaptureForm({
     setCloseBlockedNotice(false);
     onClearAccountSwitchedNotice();
 
-    const urlCheck = validateAndNormalizeResourceUrl(url);
+    // Re-apply full capture-specific validation (including sensitive SaveDue
+    // routes across official, www., trailing-dot, encoded, and legacy Render hosts).
+    const urlCheck = validateCapturableUrl(url, { saveDueOrigin: getCurrentOrigin() });
     if (!urlCheck.valid) {
       setUrlError(urlCheck.error);
     }
@@ -304,6 +307,14 @@ function AuthenticatedCaptureForm({
       return;
     }
 
+    // Verify captured authentication context matches the rendered account before dispatch.
+    const authContext = captureExpectedAuthContext();
+    if (!authContext || authContext.userId !== userId || authContext.sessionId !== sessionId) {
+      setError("Your session changed before saving. Please verify your account and try again.");
+      return;
+    }
+    const capturedGen = authContext.generation;
+
     const payload: CreateResourceInput = {
       url: urlCheck.originalUrl,
       ...(categoryId ? { categoryId } : {}),
@@ -312,74 +323,73 @@ function AuthenticatedCaptureForm({
       ...(reminderPayload ? { reminder: reminderPayload } : {}),
     };
 
-    const authContext = captureExpectedAuthContext();
-    const capturedGen = authContext?.generation ?? 0;
-
     submittingRef.current = true;
     setSubmitting(true);
-    let res;
     try {
-      res = await resourcesApi.create(payload, authContext);
-    } catch {
-      if (isCurrentSession(capturedGen, userId)) {
-        setSubmitting(false);
-        setError(
-          "Unable to reach SaveDue right now. Your draft is still here—check your connection and try again.",
-        );
-      }
-      return;
-    } finally {
-      submittingRef.current = false;
-    }
-
-    if (res.contextMismatchHandled) {
-      onPendingUrlChange(urlCheck.originalUrl);
-      return;
-    }
-    if (!isCurrentSession(capturedGen, userId)) {
-      return;
-    }
-    setSubmitting(false);
-
-    if (res.status === 409 && res.errorCode === SESSION_CONTEXT_MISMATCH_CODE) {
-      onPendingUrlChange(urlCheck.originalUrl);
-      handleContextMismatch();
-      return;
-    }
-    if (res.status === 401) {
-      onPendingUrlChange(urlCheck.originalUrl);
-      clearAccount();
-      return;
-    }
-    if (!res.ok || !res.data) {
-      if (res.errorCode === "RESOURCE_DUPLICATE") {
-        setDuplicateId(res.existingResourceId ?? null);
-        setError("You already saved this link.");
+      let res;
+      try {
+        res = await resourcesApi.create(payload, authContext);
+      } catch {
+        if (isCurrentSession(capturedGen, userId, sessionId)) {
+          setError(
+            "Unable to reach SaveDue right now. Your draft is still here—check your connection and try again.",
+          );
+        }
         return;
       }
-      setError(
-        mapApiErrorMessage(
-          res,
-          "Unable to save this link right now. Your draft is still here—please try again.",
-        ),
-      );
-      return;
+
+      if (res.contextMismatchHandled) {
+        return;
+      }
+      if (!isCurrentSession(capturedGen, userId, sessionId)) {
+        return;
+      }
+
+      if (res.status === 409 && res.errorCode === SESSION_CONTEXT_MISMATCH_CODE) {
+        handleContextMismatch();
+        return;
+      }
+      if (res.status === 401) {
+        clearAccount();
+        return;
+      }
+      if (!res.ok || !res.data) {
+        if (res.errorCode === "RESOURCE_DUPLICATE") {
+          setDuplicateId(res.existingResourceId ?? null);
+          setError("You already saved this link.");
+          return;
+        }
+        setError(
+          mapApiErrorMessage(
+            res,
+            "Unable to save this link right now. Your draft is still here—please try again.",
+          ),
+        );
+        return;
+      }
+
+      // Keep submitting lock active across cache invalidation and success transition.
+      void invalidateRelatedResources(queryClient, userId);
+      queryClient.setQueryData(queryKeys.resourceDetail(userId, res.data.id), res.data);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
+        invalidateDashboard(queryClient, userId),
+        ...(res.data.activeReminder
+          ? [queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) })]
+          : []),
+      ]);
+
+      if (!isCurrentSession(capturedGen, userId, sessionId)) {
+        return;
+      }
+      setDirty(false);
+      setSavedResource(res.data);
+    } finally {
+      submittingRef.current = false;
+      if (isCurrentSession(capturedGen, userId, sessionId)) {
+        setSubmitting(false);
+      }
     }
-
-    void invalidateRelatedResources(queryClient, userId);
-    queryClient.setQueryData(queryKeys.resourceDetail(userId, res.data.id), res.data);
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: queryKeys.resourceList(userId) }),
-      invalidateDashboard(queryClient, userId),
-      ...(res.data.activeReminder
-        ? [queryClient.invalidateQueries({ queryKey: queryKeys.reminders(userId) })]
-        : []),
-    ]);
-
-    if (!isCurrentSession(capturedGen, userId)) return;
-    setDirty(false);
-    setSavedResource(res.data);
-    onPendingUrlChange("");
   };
 
   if (savedResource) {
@@ -418,8 +428,8 @@ function AuthenticatedCaptureForm({
       {accountSwitchedNotice ? (
         <Alert tone="warning" title="Signed-in account changed">
           <p className="text-xs leading-snug">
-            Your private note, category, tags, and reminder were cleared for safety. Review the link
-            below and click Save link to save it to this account.
+            The previous account&rsquo;s link, private note, category, tags, and reminder were
+            cleared for safety. Enter a link below and click Save link to save it to this account.
           </p>
         </Alert>
       ) : null}
@@ -478,11 +488,22 @@ function AuthenticatedCaptureForm({
             disabled={submitting}
             value={url}
             onChange={(e) => {
-              setUrl(e.target.value);
-              onPendingUrlChange(e.target.value);
-              if (urlError) setUrlError(null);
+              const nextUrl = e.target.value;
+              setUrl(nextUrl);
               if (error) setError(null);
               if (duplicateId) setDuplicateId(null);
+              if (nextUrl.trim().length > 0) {
+                const liveCheck = validateCapturableUrl(nextUrl, {
+                  saveDueOrigin: getCurrentOrigin(),
+                });
+                setUrlError(
+                  !liveCheck.valid && liveCheck.code === "SENSITIVE_SAVEDUE_PAGE"
+                    ? liveCheck.error
+                    : null,
+                );
+              } else {
+                setUrlError(null);
+              }
             }}
           />
         )}
@@ -648,51 +669,98 @@ function AuthenticatedCaptureForm({
   );
 }
 
+interface CaptureAuthState {
+  hasBoundAccount: boolean;
+  activeSessionIdentity: string | null;
+  boundSeedUrl: string;
+  preAuthUrl: string;
+  accountSwitched: boolean;
+  sessionEndedCleared: boolean;
+}
+
 /**
  * First-party compact capture route (`/capture`) launched by the SaveDue
  * browser extension.
  *
  * Security invariants:
  * - Reads `window.location.hash` once into temporary React memory and promptly
- *   scrubs the address bar via `history.replaceState` (preserving router index).
- * - Never appends captured URLs to `/sign-in?returnTo=...` or browser storage.
- * - Reuses `UserQueryProvider` + `resourcesApi.create()` strictly under the
- *   verified signed-in account and clears account-bound drafts on user switches.
+ *   scrubs BOTH browser history AND router state via `navigate(..., { replace: true })`
+ *   so dirty-navigation handling can never restore an already-scrubbed fragment.
+ * - Preserves an initially captured URL strictly during first sign-in only;
+ *   never appends captured URLs to `/sign-in?returnTo=...` or browser storage.
+ * - Once associated with an authenticated account, ALL draft fields (including
+ *   the URL) are account-bound and wiped on sign-out or any account/session change.
  */
 export function CapturePage() {
   const { status, account, sessionGeneration, refresh } = useAuth();
+  const { location, navigate } = useRouter();
   const [initialHandoff] = useState<CaptureFragmentParseResult>(() => readInitialCaptureHandoff());
-  const [pendingUrl, setPendingUrl] = useState<string>(() =>
-    initialHandoff.kind === "url" ? initialHandoff.url : "",
-  );
   const [handoffNotice] = useState<string | null>(() =>
     initialHandoff.kind === "invalid_marker" || initialHandoff.kind === "rejected"
       ? initialHandoff.error
       : null,
   );
   const [checkingSession, setCheckingSession] = useState(false);
-  const [authTracker, setAuthTracker] = useState<{
-    lastUserId: string | null;
-    switched: boolean;
-  }>({ lastUserId: null, switched: false });
 
-  // Scrub the `#url=...` fragment from the address bar immediately while
-  // keeping existing router history state (`__srIdx`, `__srScope`) intact.
+  const [captureAuth, setCaptureAuth] = useState<CaptureAuthState>(() => ({
+    hasBoundAccount: false,
+    activeSessionIdentity: null,
+    boundSeedUrl: "",
+    preAuthUrl: initialHandoff.kind === "url" ? initialHandoff.url : "",
+    accountSwitched: false,
+    sessionEndedCleared: false,
+  }));
+
+  // Scrub the `#url=...` fragment from BOTH actual browser history AND the
+  // RouterProvider's in-memory location state so dirty-navigation bounces can
+  // never restore a scrubbed capture fragment.
   useEffect(() => {
-    if (typeof window !== "undefined" && window.location.hash) {
-      window.history.replaceState(window.history.state, "", CAPTURE_ROUTE_PATH);
+    if (location.hash || (typeof window !== "undefined" && window.location.hash.length > 0)) {
+      navigate(CAPTURE_ROUTE_PATH, { replace: true, bypassDirty: true });
     }
-  }, []);
+  }, [location.hash, navigate]);
 
-  // Detect authenticated account switches while the capture window stays open.
-  const currentUserId = status === "authenticated" && account ? account.user.id : null;
-  if (currentUserId && authTracker.lastUserId !== currentUserId) {
-    setAuthTracker({
-      lastUserId: currentUserId,
-      switched: authTracker.lastUserId !== null,
+  const currentSessionIdentity =
+    status === "authenticated" && account ? `${account.user.id}:${account.session.id}` : null;
+
+  if (status === "authenticated" && currentSessionIdentity !== null) {
+    if (!captureAuth.hasBoundAccount) {
+      // First sign-in in this capture window: move the pre-auth URL once into the
+      // bound account's form and clear `preAuthUrl` permanently.
+      setCaptureAuth({
+        hasBoundAccount: true,
+        activeSessionIdentity: currentSessionIdentity,
+        boundSeedUrl: captureAuth.preAuthUrl,
+        preAuthUrl: "",
+        accountSwitched: false,
+        sessionEndedCleared: false,
+      });
+    } else if (captureAuth.activeSessionIdentity !== currentSessionIdentity) {
+      // Genuine account or session switch: wipe ALL previous draft state including URL.
+      setCaptureAuth({
+        hasBoundAccount: true,
+        activeSessionIdentity: currentSessionIdentity,
+        boundSeedUrl: "",
+        preAuthUrl: "",
+        accountSwitched: true,
+        sessionEndedCleared: false,
+      });
+    }
+  } else if (
+    status === "unauthenticated" &&
+    captureAuth.hasBoundAccount &&
+    !captureAuth.sessionEndedCleared
+  ) {
+    // Sign-out / expiry after an authenticated draft existed: clear all draft state including URL.
+    setCaptureAuth({
+      hasBoundAccount: true,
+      activeSessionIdentity: null,
+      boundSeedUrl: "",
+      preAuthUrl: "",
+      accountSwitched: false,
+      sessionEndedCleared: true,
     });
   }
-  const accountSwitchedNotice = authTracker.switched;
 
   const handleContinueAfterSignIn = async () => {
     setCheckingSession(true);
@@ -714,9 +782,19 @@ export function CapturePage() {
   }
 
   if (status !== "authenticated" || !account) {
+    const displayedPendingUrl = captureAuth.hasBoundAccount ? "" : captureAuth.preAuthUrl;
     return (
       <CaptureShell subtitle="Sign in required">
         <div className="space-y-4">
+          {captureAuth.sessionEndedCleared ? (
+            <Alert tone="warning" title="Session ended">
+              <p className="text-xs leading-snug">
+                Your previous draft details, including the link URL, were cleared for safety. Sign
+                in again to save a new link.
+              </p>
+            </Alert>
+          ) : null}
+
           {handoffNotice ? (
             <Alert tone="warning">
               <p className="text-xs leading-snug">{handoffNotice}</p>
@@ -731,12 +809,12 @@ export function CapturePage() {
             </p>
           </div>
 
-          {pendingUrl ? (
+          {displayedPendingUrl ? (
             <div className="rounded-xl border border-border bg-bg p-3">
               <p className="text-[11px] font-semibold tracking-wide text-ink-muted uppercase">
                 Pending link (kept in this window only)
               </p>
-              <p className="mt-1 break-all text-xs font-medium text-ink">{pendingUrl}</p>
+              <p className="mt-1 break-all text-xs font-medium text-ink">{displayedPendingUrl}</p>
             </div>
           ) : null}
 
@@ -772,29 +850,33 @@ export function CapturePage() {
   }
 
   const sessionKey = `${account.user.id}:${account.session.id}:${sessionGeneration}`;
+  const identityKey = `${account.user.id}:${account.session.id}`;
   const accountTimezone = account.preferences.timezone || "UTC";
 
   return (
     <CaptureShell subtitle={`Saving to ${account.user.email}`}>
       <UserQueryProvider
-        key={account.user.id}
+        key={identityKey}
         sessionKey={sessionKey}
         userId={account.user.id}
         isOwner={account.isOwner === true}
       >
-        {/* Keyed strictly by `user.id` so switching accounts immediately unmounts
-            and wipes all account-bound private notes, categories, tags, and reminders. */}
+        {/* Keyed strictly by `user.id:session.id` so ANY sign-out, account switch,
+            or session rotation immediately unmounts and wipes URL, private notes,
+            categories, tags, reminders, errors, and submission state. */}
         <AuthenticatedCaptureForm
-          key={account.user.id}
+          key={identityKey}
           userId={account.user.id}
+          sessionId={account.session.id}
           accountTimezone={accountTimezone}
-          initialUrl={pendingUrl}
+          initialUrl={captureAuth.boundSeedUrl}
           handoffNotice={handoffNotice}
-          accountSwitchedNotice={accountSwitchedNotice}
+          accountSwitchedNotice={captureAuth.accountSwitched}
           onClearAccountSwitchedNotice={() =>
-            setAuthTracker((prev) => (prev.switched ? { ...prev, switched: false } : prev))
+            setCaptureAuth((prev) =>
+              prev.accountSwitched ? { ...prev, accountSwitched: false } : prev,
+            )
           }
-          onPendingUrlChange={setPendingUrl}
         />
       </UserQueryProvider>
     </CaptureShell>
