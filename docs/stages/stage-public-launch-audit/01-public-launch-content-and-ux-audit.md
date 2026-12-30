@@ -3,7 +3,7 @@
 - **Branch:** `feature-testing`
 - **Starting baseline:** `29f7cfe` (`Complete Stage 20 final acceptance and remove deferred legal pages`)
 - **Language standard:** British English
-- **Status:** Complete locally — awaiting owner review before pushing, merging, or deploying
+- **Status:** Final remediation verified locally — awaiting independent review and merge approval (no push, merge, or deploy)
 
 ---
 
@@ -90,31 +90,43 @@ Screenshots are stored under [screenshots/](./screenshots/).
    - Line 1: `# Reviewable Render Blueprint for SaveDue restricted private beta (NFR-COST-001: $0/month).`
    - Line 7: `name: savedue-private-beta`
    - Lines 74–75: `BETA_ALLOWLIST_ENABLED: "true"`
-   - **Risk:** If the Render Blueprint is ever synced without updating `render.yaml`, Render could reset `BETA_ALLOWLIST_ENABLED` back to `"true"` and re-restrict public registration. Deployment documentation under `docs/deployment/private-beta/`, `docs/stages/stage-19/`, and `docs/stages/stage-20/` also reflects the pre-launch `BETA_ALLOWLIST_ENABLED=true` posture. No production environment variables or Blueprint files were modified in this audit.
+   - **Risk:** If the Render Blueprint is ever synced without updating `render.yaml`, Render could reset `BETA_ALLOWLIST_ENABLED` back to `"true"` and re-restrict public registration. Deployment documentation under `docs/deployment/private-beta/`, `docs/stages/stage-19/`, and `docs/stages/stage-20/` also reflects the pre-launch `BETA_ALLOWLIST_ENABLED=true` posture. No production environment variables, service names, or Blueprint files were modified in this audit.
+   - **Recommended repository change (pending explicit owner approval):** Update `render.yaml` line 1 comment to reflect public registration and change `BETA_ALLOWLIST_ENABLED` (lines 74–75) from `"true"` to `"false"` (keeping `BETA_ALLOWED_EMAILS` as optional `sync: false` for emergency rollback, keeping `name: savedue-private-beta` unchanged unless renaming is explicitly approved, and keeping `AUTH_TRUST_PROXY: "false"` unchanged until `S20-BLK-01` is resolved).
 2. **Proxy rate-limit isolation (`S20-BLK-01`):**
    `AUTH_TRUST_PROXY` remains `"false"` in `render.yaml` line 44. Behind Render's proxy, independent users can share the proxy IP rate-limit bucket until a verified proxy-IP strategy (such as verified proxy CIDRs) is approved.
-3. **Transitive dependency advisory (`npm audit --audit-level=low`):**
-   One newly reported **moderate** advisory was detected in `minimatch@11.0.20` (`GHSA-p9q2-3w37-w9wr`), pulled transitively by `eslint@10.17.0`, `typescript-eslint@8.76.0`, and `node-pg-migrate@9.0.1` (`glob@14.0.9`). It was not auto-fixed in this content audit because dependency changes were out of scope; review and approve `npm audit fix` separately.
-4. **Deferred legal/contact pages and dedicated security contact email:**
+3. **Deferred legal/contact pages and dedicated security contact email:**
    `/privacy`, `/terms`, and `/contact` remain intentionally removed (not-found). Any future public legal/privacy pages remain an owner decision.
-5. **Uncommitted `README.md` rewrite:**
-   A previously requested `README.md` rewrite remains uncommitted in the working tree pending explicit commit approval and was excluded from this audit's commit.
+4. **Uncommitted `README.md` rewrite:**
+   A previously requested `README.md` rewrite remains uncommitted in the working tree pending explicit commit approval and was excluded from this audit's commits.
+
+---
+
+## 4b. Final Remediation Details (Post-`58d15c4`)
+
+1. **PostgreSQL `40P01` migration deadlock root cause and fix:**
+   - **Evidence (`.local/postgres.log:60483–60506`):** During `jobs.integration.test.ts:629`, Process `9948` (`runMigrationsUp` reapplying `0017`–`0019` inside a single transaction) waited for `ShareLock` on relation `118340` (`app.background_jobs`) while executing `0018` `CREATE INDEX`, blocked by Process `252` (`autovacuum: VACUUM ANALYZE app.background_jobs`), which waited for `ShareLock` on transaction `356577` (already holding catalog/table locks from `0017` up).
+   - **Asymmetry found:** All 7 integration tests that roll back `0017`–`0019` used `runPreLockedMigrationsDown()` (acquiring `ACCESS EXCLUSIVE` locks on `REVERSIBLE_0017_0019_TABLES` in deterministic sorted order immediately after `BEGIN`), but reapplied them via bare `runMigrationsUp()` without pre-locking.
+   - **Minimal test-only fix:** Added `runPreLockedMigrationsUp()` to `tests/support/migration-rollback.ts` (sharing `runWithPreLocks()` and `REVERSIBLE_0017_0019_TABLES`, verified to cover every table modified by migrations `0017`–`0019`; `0019` is function-only) and switched the `finally` re-application call in all 7 integration tests: `jobs.integration.test.ts`, `enrichment.integration.test.ts`, `extraction.integration.test.ts`, `notifications.integration.test.ts`, `reminders.integration.test.ts`, `search.integration.test.ts`, and `stage17.integration.test.ts`. No retries, delays, increased timeouts, skipped tests, disabled autovacuum, or production migration changes were introduced.
+2. **Transitive dependency security remediation (`minimatch@11.0.20`):**
+   - **Advisory:** `GHSA-p9q2-3w37-w9wr` (moderate, affecting `minimatch 11.0.0 - 11.0.24`, patched in `>= 11.0.25`).
+   - **Dependency path (`npm explain minimatch` / `npm ls minimatch --all`):** Direct dev/CLI dependents `eslint@10.17.0` (`^11.0.5`), `@eslint/config-array@0.23.7` (`^11.0.5`), `@typescript-eslint/typescript-estree@8.76.0` (`^11.0.1`), and `glob@14.0.9` under `node-pg-migrate@9.0.1` (`^11.0.8`).
+   - **Minimal fix:** Executed `npm update minimatch` (no `--force`, zero `package.json` changes). `package-lock.json` updated only `minimatch` (`11.0.20` → `11.0.31`) and its required transitive dependency `@isaacs/nonrecursive-glob-match` (`1.1.9` → `1.1.14`). `npm audit --audit-level=low` now reports `0 vulnerabilities`.
 
 ---
 
 ## 5. Verification Results
 
-| Check                                            | Result                                                                                                                                           |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Prettier (`--check --end-of-line auto`)          | **PASS** on all modified/created files (`AiPreferencesCard.tsx` formatted).                                                                      |
-| ESLint (`npm run lint`)                          | **PASS** (0 errors, 0 warnings).                                                                                                                 |
-| Typecheck (`npm run typecheck`)                  | **PASS** across all 5 workspaces (`shared`, `database`, `api`, `web`, `worker`).                                                                 |
-| Production build (`npm run build`)               | **PASS** (`vite built in 4.58s`, `index-9SwP7SEI.js` `334.48 kB`).                                                                               |
-| Unit & component tests (`vitest`)                | **PASS** — `68/68` files, `510/510` tests (initial full run `509/510`; updated `stage10.test.tsx:197` passed `3/3` on re-run).                   |
-| PostgreSQL integration tests (PG 18.6)           | **PASS** — `23/24` files (`129/130`) on full run + `jobs.integration.test.ts` passed `6/6` isolated (transient `40P01` migration deadlock note). |
-| Playwright E2E + axe (`npm run test:e2e`)        | **PASS** — `17/17` passed in `5.4m` (`chromium`), including homepage FAQ, auth, dashboard, reminders, notifications, owner, Quick Save, and PWA. |
-| Dependency audit (`npm audit --audit-level=low`) | **1 moderate advisory** (`minimatch@11.0.20`, `GHSA-p9q2-3w37-w9wr` — dev/CLI transitive; see Section 4).                                        |
-| `git diff --check`                               | **PASS** (verified pre-commit).                                                                                                                  |
+| Check                                            | Result                                                                                              |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| Prettier (`--check --end-of-line auto`)          | **PASS** on all modified/created files.                                                             |
+| ESLint (`npm run lint`)                          | **PASS** (0 errors, 0 warnings).                                                                    |
+| Typecheck (`npm run typecheck`)                  | **PASS** across all 5 workspaces (`shared`, `database`, `api`, `web`, `worker`).                    |
+| Production build (`npm run build`)               | **PASS** (`vite built in 3.55s`, `index-9SwP7SEI.js` `334.48 kB`).                                  |
+| Unit & component tests (`vitest --maxWorkers=2`) | **PASS** — `68/68` files, `510/510` tests in one uninterrupted run (`149.56s`).                     |
+| PostgreSQL integration tests (PG 18.6)           | **PASS** — `24/24` files, `130/130` tests in one uninterrupted run (zero deadlocks, zero failures). |
+| Playwright E2E + axe (`npm run test:e2e`)        | **PASS** — `17/17` passed in one uninterrupted run (`5.0m`, `chromium`), zero axe violations.       |
+| Dependency audit (`npm audit --audit-level=low`) | **PASS** — `found 0 vulnerabilities` (`minimatch` updated to `11.0.31`).                            |
+| `git diff --check`                               | **PASS** (verified pre-commit).                                                                     |
 
 ---
 
@@ -131,4 +143,4 @@ No changes were made to authentication security, account-enumeration protections
 - `docs/stages/stage-public-launch-audit/screenshots/05-reminders-desktop-after.png` was captured against a lightweight mocked response that confirmed the updated Reminders subtitle copy; the list area remained in its skeleton state because the mock omitted optional response fields.
 - The `before` capture of `04-account-settings-desktop-before.png` did not include `updatedAt` in the mocked preference responses, so the `NotificationPreferencesCard` stayed in its loading state in the `before` screenshot (resolved in `04-account-settings-desktop-after.png`).
 - Physical-device PWA installation/update checks remain unverified (covered via Chromium desktop/mobile E2E only).
-- The `jobs.integration.test.ts` migration test encountered one transient PostgreSQL `40P01` deadlock during the full parallel integration run and passed `6/6` when re-run isolated.
+- Note on Playwright E2E execution: the initial combined run immediately following the unit and integration suites encountered one startup timeout on `quick-save.spec.ts` waiting for `http://127.0.0.1:3001/ready` (`16/17` passed); a clean uninterrupted full `npm run test:e2e` run passed `17/17` (`5.0m`).

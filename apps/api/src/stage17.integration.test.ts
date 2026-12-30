@@ -20,7 +20,10 @@ import path from "node:path";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createVerifiedTestDbGuard } from "../../../tests/support/verified-test-db.js";
-import { runPreLockedMigrationsDown } from "../../../tests/support/migration-rollback.js";
+import {
+  runPreLockedMigrationsDown,
+  runPreLockedMigrationsUp,
+} from "../../../tests/support/migration-rollback.js";
 import { buildApp, createAuthCleanupCoordinator } from "./app.js";
 import { loadApiConfig } from "./config.js";
 
@@ -475,7 +478,7 @@ describe("Stage 17 & 17-R — Security, Privilege, Privacy & Abuse-Prevention Re
         );
         expect(stillApplied.rows).toHaveLength(1);
       } finally {
-        await runMigrationsUp({ dbClient: migClient });
+        await runPreLockedMigrationsUp({ dbClient: migClient });
       }
     } finally {
       migClient.release();

@@ -1,4 +1,8 @@
-import { runMigrationsDown, type MigrationOptions } from "@saved-resources/database";
+import {
+  runMigrationsDown,
+  runMigrationsUp,
+  type MigrationOptions,
+} from "@saved-resources/database";
 import pg, { type ClientBase } from "pg";
 
 /**
@@ -62,6 +66,34 @@ function wrapClientWithBeginLocks(
   return { query: wrappedQuery } as ClientBase;
 }
 
+async function runWithPreLocks(
+  options: Pick<MigrationOptions, "databaseUrl" | "dbClient" | "log">,
+  lockTables: readonly string[],
+  helperName: string,
+  exec: (lockedClient: ClientBase) => Promise<string[]>,
+): Promise<string[]> {
+  assertValidLockTables(lockTables);
+
+  if (options.dbClient) {
+    return exec(wrapClientWithBeginLocks(options.dbClient, lockTables));
+  }
+
+  if (!options.databaseUrl) {
+    throw new Error(`${helperName} requires either dbClient or databaseUrl.`);
+  }
+
+  const client = new pg.Client({
+    connectionString: options.databaseUrl,
+    connectionTimeoutMillis: 5000,
+  });
+  await client.connect();
+  try {
+    return await exec(wrapClientWithBeginLocks(client, lockTables));
+  } finally {
+    await client.end();
+  }
+}
+
 /**
  * Runs `runMigrationsDown()` atomically under `singleTransaction: true` and
  * `node-pg-migrate`'s advisory lock while pre-acquiring `ACCESS EXCLUSIVE`
@@ -73,36 +105,32 @@ export async function runPreLockedMigrationsDown(
   count = 1,
   lockTables: readonly string[] = REVERSIBLE_0017_0019_TABLES,
 ): Promise<string[]> {
-  assertValidLockTables(lockTables);
-
-  if (options.dbClient) {
-    return runMigrationsDown(
+  return runWithPreLocks(options, lockTables, "runPreLockedMigrationsDown", (lockedClient) =>
+    runMigrationsDown(
       {
         ...(options.log ? { log: options.log } : {}),
-        dbClient: wrapClientWithBeginLocks(options.dbClient, lockTables),
+        dbClient: lockedClient,
       },
       count,
-    );
-  }
+    ),
+  );
+}
 
-  if (!options.databaseUrl) {
-    throw new Error("runPreLockedMigrationsDown requires either dbClient or databaseUrl.");
-  }
-
-  const client = new pg.Client({
-    connectionString: options.databaseUrl,
-    connectionTimeoutMillis: 5000,
-  });
-  await client.connect();
-  try {
-    return await runMigrationsDown(
-      {
-        ...(options.log ? { log: options.log } : {}),
-        dbClient: wrapClientWithBeginLocks(client, lockTables),
-      },
-      count,
-    );
-  } finally {
-    await client.end();
-  }
+/**
+ * Runs `runMigrationsUp()` atomically under `singleTransaction: true` and
+ * `node-pg-migrate`'s advisory lock while pre-acquiring `ACCESS EXCLUSIVE`
+ * table locks immediately after `BEGIN` in deterministic sorted order,
+ * preventing `GRANT` -> `CREATE INDEX` AB-BA deadlocks (`40P01`) against
+ * concurrent `autovacuum: VACUUM ANALYZE` workers when reapplying `0017`–`0019`.
+ */
+export async function runPreLockedMigrationsUp(
+  options: Pick<MigrationOptions, "databaseUrl" | "dbClient" | "log">,
+  lockTables: readonly string[] = REVERSIBLE_0017_0019_TABLES,
+): Promise<string[]> {
+  return runWithPreLocks(options, lockTables, "runPreLockedMigrationsUp", (lockedClient) =>
+    runMigrationsUp({
+      ...(options.log ? { log: options.log } : {}),
+      dbClient: lockedClient,
+    }),
+  );
 }
