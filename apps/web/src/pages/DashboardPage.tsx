@@ -39,7 +39,6 @@ import { notificationsApi } from "../lib/notifications-api.js";
 import { queryKeys } from "../lib/query-keys.js";
 import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../lib/query-utils.js";
 import { remindersApi } from "../lib/reminders-api.js";
-import { useTrackActiveOperation, useTrackUnsavedWork } from "../lib/pwa-update-safety.js";
 import { Link } from "../router.js";
 
 function progressBadgeMeta(status: ResourceProgressStatus): { label: string; tone: BadgeTone } {
@@ -173,7 +172,6 @@ function QuickSaveCard({ userId, onSaved }: { userId: string; onSaved: () => Pro
   const [duplicateId, setDuplicateId] = useState<string | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
   const submittingRef = useRef(false);
-  useTrackUnsavedWork("dashboard-quick-save", Boolean(urlInput.trim()));
 
   const hasQueryParams = (() => {
     const trimmed = urlInput.trim();
@@ -226,7 +224,6 @@ function QuickSaveCard({ userId, onSaved }: { userId: string; onSaved: () => Pro
       submittingRef.current = false;
     },
   });
-  useTrackActiveOperation("dashboard-quick-save-submit", saveMutation.isPending);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -601,14 +598,6 @@ export function DashboardPage() {
       authContext,
     });
   };
-
-  useTrackUnsavedWork("dashboard-archive-dialog", archiveTarget !== null);
-  useTrackActiveOperation(
-    "dashboard-mutations",
-    resourcePatchMutation.isPending ||
-      completeReminderMutation.isPending ||
-      markNotifReadMutation.isPending,
-  );
 
   const data = dashboardQuery.data;
 

@@ -5,7 +5,6 @@ import { invalidateDashboard } from "../../lib/dashboard-invalidation.js";
 import { enrichmentApi } from "../../lib/enrichment-api.js";
 import { describeQueryError } from "../../lib/data-hooks.js";
 import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../../lib/query-utils.js";
-import { useTrackActiveOperation } from "../../lib/pwa-update-safety.js";
 import { Alert } from "../ui/Alert.js";
 import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
@@ -82,7 +81,6 @@ export function AiPreferencesCard() {
   });
 
   const data = prefsQuery.data;
-  useTrackActiveOperation("ai-preferences-update", updateMutation.isPending);
 
   return (
     <section aria-labelledby="ai-prefs-heading" className={CARD_CLASS}>

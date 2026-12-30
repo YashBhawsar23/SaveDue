@@ -13,7 +13,6 @@ import { invalidateRelatedResources } from "../../lib/related-invalidation.js";
 import { queryKeys } from "../../lib/query-keys.js";
 import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../../lib/query-utils.js";
 import { remindersApi } from "../../lib/reminders-api.js";
-import { useTrackActiveOperation, useTrackUnsavedWork } from "../../lib/pwa-update-safety.js";
 import { formatTimestamp } from "../../lib/resources-api.js";
 import { Link } from "../../router.js";
 import { ReminderFormFields } from "../reminders/ReminderFormFields.js";
@@ -381,15 +380,6 @@ export function EnrichmentPanel({
       setPanelError(describeQueryError(err, "Unable to save suggestion review."));
     },
   });
-
-  useTrackUnsavedWork(
-    `enrichment-dialog-${resourceId}`,
-    confirmSnapshot !== null || editingDeadline !== null || deadlineReminderSnap !== null,
-  );
-  useTrackActiveOperation(
-    `enrichment-mutations-${resourceId}`,
-    requestMutation.isPending || reviewMutation.isPending || scheduleFromDeadlineMutation.isPending,
-  );
 
   const openConfirm = (
     title: string,

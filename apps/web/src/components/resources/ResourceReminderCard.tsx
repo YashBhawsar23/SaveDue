@@ -6,7 +6,6 @@ import { describeQueryError } from "../../lib/data-hooks.js";
 import { invalidateDashboard } from "../../lib/dashboard-invalidation.js";
 import { queryKeys } from "../../lib/query-keys.js";
 import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../../lib/query-utils.js";
-import { useTrackActiveOperation, useTrackUnsavedWork } from "../../lib/pwa-update-safety.js";
 import {
   remindersApi,
   type ReminderRecordDto,
@@ -287,8 +286,6 @@ export function ResourceReminderCard({
   };
 
   const busy = saveMutation.isPending || snoozeMutation.isPending || terminalMutation.isPending;
-  useTrackUnsavedWork(`resource-reminder-${resourceId}`, modalMode !== null);
-  useTrackActiveOperation(`resource-reminder-busy-${resourceId}`, busy);
   const tzDiffers = activeReminder !== null && activeReminder.scheduledTimezone !== accountTimezone;
 
   return (

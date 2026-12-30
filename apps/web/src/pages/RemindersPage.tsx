@@ -21,7 +21,6 @@ import { describeQueryError } from "../lib/data-hooks.js";
 import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
 import { queryKeys } from "../lib/query-keys.js";
 import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../lib/query-utils.js";
-import { useTrackActiveOperation, useTrackUnsavedWork } from "../lib/pwa-update-safety.js";
 import {
   remindersApi,
   type ReminderListItemDto,
@@ -246,11 +245,6 @@ export function RemindersPage() {
   });
 
   const items = listQuery.data?.pages.flatMap((page) => page.items) ?? [];
-  useTrackUnsavedWork("reminders-edit-modal", editing !== null);
-  useTrackActiveOperation(
-    "reminders-mutation",
-    busyId !== null || cancelMutation.isPending || rescheduleMutation.isPending,
-  );
   const effectiveTimezone = listQuery.data?.pages[0]?.accountTimezone ?? accountTimezone;
 
   const openEditModal = (item: ReminderListItemDto) => {

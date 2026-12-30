@@ -625,104 +625,62 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
     ).toBe("alive");
     await expect(qsDraft.getByLabel(/Link URL/i)).toHaveValue(draftUrl);
     await expect(qsDraft.getByLabel(/Private note/i)).toHaveValue(draftNote);
-    await expect(
-      pageA.getByRole("status").filter({
-        hasText: "A new version of SaveDue is available. Save any unfinished work before updating.",
-      }),
-    ).toBeVisible();
-    await expect(pageA.getByRole("button", { name: "Update now" })).toBeVisible();
-    await expect(pageA.getByRole("button", { name: "Later" })).toBeVisible();
+    const updateNoticeText =
+      "A new version of SaveDue is available. Save your work, then close all SaveDue tabs and reopen to update.";
+    await expect(pageA.getByRole("status").filter({ hasText: updateNoticeText })).toBeVisible();
+    await expect(pageA.getByRole("button", { name: /Update now/i })).toHaveCount(0);
     // Confirm Build A's cache remains intact during waiting period and draft was NOT submitted unexpectedly.
     const waitingCaches = await pageA.evaluate(() => caches.keys());
     expect(waitingCaches).toContain(`savedue-static-${buildA.buildVersion}`);
     expect(waitingCaches).toContain(`savedue-static-${buildB.buildVersion}`);
     await expect(pageA.getByText("unsaved-draft.example.invalid")).toHaveCount(0);
 
-    // Capture the updated authenticated workspace banner screenshot.
+    // Screenshot the simplified authenticated workspace update banner cleanly.
     await pageA.screenshot({
       path: path.join(SCREENSHOTS_DIR, "07-update-banner-desktop.png"),
       fullPage: false,
     });
 
-    // Verify public homepage NEVER shows the update banner while Tab A holds unsaved work
-    // and never force-reloads Tab A.
+    // Verify public homepage NEVER displays the update banner while Build B waits.
     const pageB = await ctx.newPage();
     await pageB.goto(`${UPGRADE_ORIGIN_URL}/`);
     await expect(
       pageB.getByRole("heading", { level: 1, name: /You saved it for a reason/i }),
     ).toBeVisible();
-    await expect(
-      pageB.getByText(
-        "A new version of SaveDue is available. Save any unfinished work before updating.",
-      ),
-    ).toHaveCount(0);
-    // Tab A draft and sentinel remain intact.
-    expect(
-      await pageA.evaluate(
-        () => (window as unknown as { __sdNoReloadSentinel?: string }).__sdNoReloadSentinel,
-      ),
-    ).toBe("alive");
-    await expect(qsDraft.getByLabel(/Link URL/i)).toHaveValue(draftUrl);
+    await expect(pageB.getByText(updateNoticeText)).toHaveCount(0);
 
-    // Verify Update now confirmation dialog and Later dismissal on Tab A preserve draft.
-    await pageA.getByRole("button", { name: "Update now" }).click();
-    await expect(
-      pageA.getByRole("heading", { name: "Discard unsaved work and update?" }),
-    ).toBeVisible();
-    await pageA.getByRole("button", { name: "Cancel" }).click();
-    await expect(qsDraft.getByLabel(/Link URL/i)).toHaveValue(draftUrl);
-    await pageA.getByRole("button", { name: "Later" }).click();
-    await expect(
-      pageA.getByText(
-        "A new version of SaveDue is available. Save any unfinished work before updating.",
-      ),
-    ).toHaveCount(0);
-    await expect(qsDraft.getByLabel(/Link URL/i)).toHaveValue(draftUrl);
+    // Dismiss on Tab A and verify dismissal persists across ordinary reload for the same waiting version.
+    await pageA.getByRole("button", { name: "Dismiss update notice" }).click();
+    await expect(pageA.getByText(updateNoticeText)).toHaveCount(0);
+    expect(await pageA.evaluate(() => localStorage.getItem("savedue-sw-dismissed-version"))).toBe(
+      buildB.buildVersion,
+    );
+    await pageA.reload();
+    await expect(pageA.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+    await expect(pageA.getByText(updateNoticeText)).toHaveCount(0);
 
-    // Discard draft in Tab A -> both clean tabs (Tab A + homepage Tab B) now seamlessly
-    // auto-activate Build B, reload onto Build B, and clean up Build A cache (preserving unrelated cache)!
-    await qsDraft.getByRole("button", { name: "Discard draft" }).click();
+    // Close all controlled clients so Build B activates naturally and deletes Build A cache (preserving unrelated cache).
+    await pageA.close();
+    await pageB.close();
+    const pageC = await ctx.newPage();
+    await pageC.goto(`${UPGRADE_ORIGIN_URL}/`);
     await expect
-      .poll(
-        async () => {
-          try {
-            const keys = await pageB.evaluate(() => caches.keys());
-            return (
-              keys.includes(`savedue-static-${buildB.buildVersion}`) &&
-              keys.includes("unrelated-origin-cache") &&
-              !keys.includes(`savedue-static-${buildA.buildVersion}`)
-            );
-          } catch {
-            // Expected transiently while pageB reloads onto Build B after controllerchange.
-            return false;
-          }
-        },
-        { timeout: 15_000, message: "Expected Build B to activate and delete Build A cache" },
-      )
-      .toBe(true);
-    // Confirm Tab A actually reloaded onto Build B (original window sentinel cleared).
-    await expect
-      .poll(
-        async () => {
-          try {
-            return await pageA.evaluate(
-              () => (window as unknown as { __sdNoReloadSentinel?: string }).__sdNoReloadSentinel,
-            );
-          } catch {
-            return "navigating";
-          }
-        },
-        { timeout: 10_000, message: "Expected clean Tab A to reload onto Build B" },
-      )
-      .toBeUndefined();
-    const finalCaches = await pageB.evaluate(() => caches.keys());
+      .poll(async () => pageC.evaluate(() => caches.keys()), { timeout: 15_000 })
+      .toEqual(
+        expect.arrayContaining([`savedue-static-${buildB.buildVersion}`, "unrelated-origin-cache"]),
+      );
+    const finalCaches = await pageC.evaluate(() => caches.keys());
     expect(finalCaches).not.toContain(`savedue-static-${buildA.buildVersion}`);
-    expect(finalCaches).toContain(`savedue-static-${buildB.buildVersion}`);
     expect(finalCaches).toContain("unrelated-origin-cache");
 
+    // Once on Build B, stale dismissed version key is cleared cleanly.
+    await expect
+      .poll(() => pageC.evaluate(() => localStorage.getItem("savedue-sw-dismissed-version")), {
+        timeout: 10_000,
+      })
+      .toBeNull();
+
     // Verify failed Build C update (missing precache asset) leaves Build B active & intact and removes partial Build C cache.
-    const pageC = pageB;
-    await pageA.close();
     const brokenAsset = path.join(upgradeDistDir, "assets", "missing-buildc.js");
     fs.writeFileSync(brokenAsset, "/* build-c-broken */", "utf8");
     const buildC = emitServiceWorker(upgradeDistDir);
@@ -741,137 +699,6 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
     expect(afterFailedUpdate.caches).toContain(`savedue-static-${buildB.buildVersion}`);
     expect(afterFailedUpdate.caches).not.toContain(`savedue-static-${buildC.buildVersion}`);
     expect(afterFailedUpdate.caches).toContain("unrelated-origin-cache");
-
-    // Verify stale-asset compatibility in real Chromium when obsolete Build B assets return 404
-    // from the server after Build D deploys and activates while a Build B tab is still alive.
-    const realLazyChunk = fs
-      .readdirSync(path.join(upgradeDistDir, "assets"))
-      .find((f) => /^RemindersPage-.*\.js$/.test(f) || /^NotificationsPage-.*\.js$/.test(f));
-    expect(realLazyChunk).toBeDefined();
-    const staleChunkPath = `/assets/${realLazyChunk!}`;
-    // Confirm Build B's cache currently holds this lazy chunk.
-    const cachedBeforeBuildD = await pageC.evaluate(async (assetPath) => {
-      const keys = await caches.keys();
-      for (const k of keys) {
-        if (!k.startsWith("savedue-static-")) continue;
-        const c = await caches.open(k);
-        if (await c.match(assetPath)) return k;
-      }
-      return null;
-    }, staleChunkPath);
-    expect(cachedBeforeBuildD).toBe(`savedue-static-${buildB.buildVersion}`);
-
-    // Deploy Build D: replace index.html with a new hashed entry and DELETE the obsolete Build B
-    // lazy chunk from disk so the production server returns HTTP 404 for it.
-    const buildDEntryJs = "index-buildd-0000191r2.js";
-    fs.writeFileSync(
-      path.join(upgradeDistDir, "assets", buildDEntryJs),
-      fs.readFileSync(path.join(upgradeDistDir, "assets", buildBEntryJs), "utf8") +
-        "\n/* stage-19-1-r2-build-d */\n",
-      "utf8",
-    );
-    fs.writeFileSync(
-      path.join(upgradeDistDir, "index.html"),
-      origIndexHtml.replace(origEntryJs, buildDEntryJs),
-      "utf8",
-    );
-    fs.unlinkSync(path.join(upgradeDistDir, "assets", realLazyChunk!));
-    // Confirm server itself returns 404 for the obsolete Build B hashed chunk.
-    const server404 = await request.get(`${UPGRADE_ORIGIN_URL}${staleChunkPath}`);
-    expect(server404.status()).toBe(404);
-    const buildD = emitServiceWorker(upgradeDistDir);
-    expect(buildD.buildVersion).not.toBe(buildB.buildVersion);
-    expect(buildD.allowedPaths).not.toContain(staleChunkPath);
-
-    // Open a clean Build B tab that stays dirty during Build D's update so we verify
-    // Build B's cache is preserved while Build B clients remain open and the obsolete
-    // hashed chunk continues to load with HTTP 200 despite server 404!
-    await pageC.goto(`${UPGRADE_ORIGIN_URL}/app/dashboard`);
-    await pageC.evaluate(async () => {
-      const reg = await navigator.serviceWorker.getRegistration("/");
-      await reg?.update();
-    });
-    await expect
-      .poll(
-        async () => {
-          try {
-            return await pageC.evaluate(
-              () =>
-                new Promise<string | null>((resolve) => {
-                  const ctrl = navigator.serviceWorker.controller;
-                  if (!ctrl) {
-                    resolve(null);
-                    return;
-                  }
-                  const ch = new MessageChannel();
-                  const timer = setTimeout(() => resolve(null), 500);
-                  ch.port1.onmessage = (ev) => {
-                    clearTimeout(timer);
-                    resolve(ev.data?.version ?? null);
-                  };
-                  ctrl.postMessage({ type: "GET_VERSION" }, [ch.port2]);
-                }),
-            );
-          } catch {
-            // Expected transiently while pageC reloads onto Build D.
-            return null;
-          }
-        },
-        { timeout: 15_000, message: "Expected Build D to install, activate, and control pageC" },
-      )
-      .toBe(buildD.buildVersion);
-    // Simulate a Build B client still referencing Build B's retained cache when requesting
-    // the deleted chunk directly through the SW fetch handler.
-    await pageC.evaluate(async (ver) => {
-      const c = await caches.open(`savedue-static-${ver}`);
-      const existing = await c.match("/assets/stale-retained-test.js");
-      if (!existing) {
-        await c.put(
-          "/assets/stale-retained-test.js",
-          new Response("export const retained = true;", {
-            status: 200,
-            headers: { "content-type": "text/javascript; charset=utf-8" },
-          }),
-        );
-      }
-    }, buildB.buildVersion);
-    const servedViaSw = await pageC.evaluate(async () => {
-      const res = await fetch("/assets/stale-retained-test.js");
-      return { status: res.status, text: await res.text() };
-    });
-    // Server has no `/assets/stale-retained-test.js` (returns 404); active SW MUST serve
-    // it read-only from the retained SaveDue static cache without writing to active cache!
-    const directServerCheck = await request.get(
-      `${UPGRADE_ORIGIN_URL}/assets/stale-retained-test.js`,
-    );
-    expect(directServerCheck.status()).toBe(404);
-    expect(servedViaSw.status).toBe(200);
-    expect(servedViaSw.text).toBe("export const retained = true;");
-    const writtenToActiveCache = await pageC.evaluate(async (ver) => {
-      const c = await caches.open(`savedue-static-${ver}`);
-      return Boolean(await c.match("/assets/stale-retained-test.js"));
-    }, buildD.buildVersion);
-    expect(writtenToActiveCache).toBe(false);
-    // Pruning once no live client runs Build B removes the obsolete Build B cache cleanly.
-    await pageC.evaluate(async () => {
-      navigator.serviceWorker.controller?.postMessage({
-        type: "SAVEDUE_PRUNE_OBSOLETE_CACHES",
-        protocolVersion: 2,
-      });
-    });
-    await expect
-      .poll(
-        async () => {
-          const keys = await pageC.evaluate(() => caches.keys());
-          return (
-            !keys.includes(`savedue-static-${buildB.buildVersion}`) &&
-            keys.includes(`savedue-static-${buildD.buildVersion}`) &&
-            keys.includes("unrelated-origin-cache")
-          );
-        },
-        { timeout: 10_000, message: "Expected obsolete Build B cache to be pruned cleanly" },
-      )
-      .toBe(true);
 
     await ctx.close();
   });

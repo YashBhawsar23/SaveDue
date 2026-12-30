@@ -67,11 +67,7 @@ describe("Stage 19.1 — Fastify production PWA static serving and CSP", () => {
       expect(swRes.headers["service-worker-allowed"]).toBe("/");
       expect(swRes.body).not.toContain("__SAVEDUE_");
       const swCodeOnly = swRes.body.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
-      expect(swCodeOnly).not.toContain("clients.claim");
-      // skipWaiting must appear exactly once, strictly inside the explicit activation protocol handler.
-      expect(swCodeOnly.match(/skipWaiting\(/g) ?? []).toHaveLength(1);
-      expect(swCodeOnly).toContain("SAVEDUE_ACTIVATE_UPDATE");
-      expect(swCodeOnly).toContain("SAVEDUE_UPDATE_SAFETY_PROBE");
+      expect(swCodeOnly).not.toContain("skipWaiting(");
 
       // Offline page + external stylesheet (zero inline script/style under strict CSP)
       const offlineHtmlRes = await app.inject({ method: "GET", url: "/offline.html" });

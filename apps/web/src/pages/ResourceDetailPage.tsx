@@ -34,7 +34,6 @@ import {
 } from "../lib/query-utils.js";
 import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
 import { invalidateRelatedResources } from "../lib/related-invalidation.js";
-import { useTrackActiveOperation, useTrackUnsavedWork } from "../lib/pwa-update-safety.js";
 import { queryKeys } from "../lib/query-keys.js";
 import {
   formatTimestamp,
@@ -292,12 +291,6 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
       setActionError(describeQueryError(error, "Unable to delete this link."));
     },
   });
-
-  useTrackUnsavedWork("resource-detail-dialog", confirmDelete || queryConsentSnapshot !== null);
-  useTrackActiveOperation(
-    "resource-detail-mutations",
-    extractMutation.isPending || updateMutation.isPending || deleteMutation.isPending,
-  );
 
   if (!validId) {
     return (

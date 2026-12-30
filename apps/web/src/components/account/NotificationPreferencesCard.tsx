@@ -5,7 +5,6 @@ import { describeQueryError } from "../../lib/data-hooks.js";
 import { notificationsApi, type NotificationPreferencesDto } from "../../lib/notifications-api.js";
 import { queryKeys } from "../../lib/query-keys.js";
 import { ApiRequestError, unwrapApiResult, useAuthExpiryRedirect } from "../../lib/query-utils.js";
-import { useTrackActiveOperation } from "../../lib/pwa-update-safety.js";
 import { Alert } from "../ui/Alert.js";
 import { Badge } from "../ui/Badge.js";
 import { useToast } from "../ui/toast-hooks.js";
@@ -62,7 +61,6 @@ export function NotificationPreferencesCard() {
   });
 
   const prefs = prefsQuery.data;
-  useTrackActiveOperation("notification-preferences-update", updateMutation.isPending);
 
   return (
     <section

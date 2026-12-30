@@ -1,109 +1,74 @@
-# SaveDue — Seamless PWA Update Protocol & Verification
+# SaveDue — Simplified PWA Update Lifecycle & Verification
 
 - **Branch:** `feature-testing`
-- **Starting baseline:** `5d4cfab` (Safety Remediation on top of `1a1fc00`)
-- **Status:** Remediated and verified locally — awaiting independent review before push, merge, or deploy
+- **Baseline:** Stage 19.1-R (`1a1fc00`) — complex cross-tab activation protocol from `5d4cfab` / `8c89f7a` removed
+- **Status:** Implemented and verified locally — awaiting independent review before push, merge, or deploy
 
 ---
 
-## 1. Objective & Behaviour Summary
+## 1. Design Decision & Behaviour Summary
 
-SaveDue applies service worker updates seamlessly across public pages, authentication flows, and clean authenticated sessions while protecting unsaved drafts, active submissions, and older-build browser clients.
+Following independent review of the cross-tab activation protocol, SaveDue intentionally uses the **natural browser service worker waiting lifecycle** for safe, maintainable production updates rather than forced activation or cross-tab coordination.
 
-| Surface                                               | Safe state (all clients clean & responsive)                   | Unsafe state (unsaved work, active submission, or blocked sibling)                                                                           |
-| ----------------------------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Public homepage (`/`)                                 | Auto-activates silently and reloads once onto the new version | Waits silently (no banner, no reload loop, no interruption)                                                                                  |
-| Authentication & unsubscribe pages (`/sign-in`, etc.) | Auto-activates silently when forms are empty and idle         | Waits silently preserving entered form values and in-flight requests                                                                         |
-| Authenticated workspace (`/app*`, `/settings*`)       | Auto-activates silently and reloads once onto the new version | Shows compact banner: `"A new version of SaveDue is available. Save any unfinished work before updating."` with **Update now** and **Later** |
-
----
-
-## 2. Two-Phase Controlled Cross-Client Activation Protocol (`PROTOCOL_VERSION = 2`)
-
-Implemented in [sw-template.js](../../../apps/web/pwa/sw-template.js), [pwa.ts](../../../apps/web/src/lib/pwa.ts), and [pwa-update-safety.ts](../../../apps/web/src/lib/pwa-update-safety.ts).
-
-### Safeguards
-
-- **No unconditional `skipWaiting()` and no `clients.claim()`.** `self.skipWaiting()` appears exactly once, strictly inside `handleControlledActivationRequest()`.
-- **Fail-closed cross-client census (`includeUncontrolled: true`):** Per the W3C Service Worker specification, existing tabs are controlled by the _active_ worker while the new worker is in `waiting`. The waiting worker enumerates every impacted window client using `self.clients.matchAll({ type: "window", includeUncontrolled: true })`.
-- **Two-phase `MessageChannel` coordination:**
-  - **Phase 1 — `SAVEDUE_UPDATE_SAFETY_PROBE` (`1500ms` timeout):** Sender dispatches `{ type: "SAVEDUE_ACTIVATE_UPDATE", protocolVersion: 2, targetVersion: BUILD_VERSION, requestId }`. Waiting SW validates protocol version, exact `targetVersion`, `requestId`, single-flight `activationInProgress` mutex, and sender presence. Every sibling replies `{ protocolVersion: 2, targetVersion, requestId, safe: true }` only when clean and idle, recording a local reservation keyed strictly by `(targetVersion, requestId)`.
-  - **Re-enumeration #1:** SW re-runs `clients.matchAll({ type: "window", includeUncontrolled: true })` and aborts (`clients_changed`) if any new tab appeared during Phase 1.
-  - **Phase 2 — `SAVEDUE_UPDATE_COMMIT_CHECK` (`1000ms` timeout):** Immediately before `self.skipWaiting()`, the waiting SW probes **every** participating client (including sender) to confirm its `(targetVersion, requestId)` reservation is still valid, unexpired, and safe. Any missing reservation, timeout, dirty/busy transition, or late cancellation aborts `skipWaiting()` and releases all matching reservations across all participating clients.
-  - **Re-enumeration #2 & final cancellation check:** Right before `self.skipWaiting()`, the waiting SW confirms no new window client appeared and no cancellation arrived for `(targetVersion, requestId)`.
-- **Scoped reservation & cancellation correlation:**
-  - Active reservations live in a bounded map (`MAX_ACTIVE_RESERVATIONS = 16`, `4000ms` reservation TTL, `1500ms` commit-hold TTL) keyed by `${targetVersion}\0${requestId}` — eliminating the previous sibling `reservationId` vs `requestId` mismatch and concurrent overwrite races.
-  - Each reservation retains the originating `event.source` `ServiceWorker` reference so a sibling can emit `SAVEDUE_CANCEL_UPDATE_RESERVATION` with the exact `(protocolVersion, targetVersion, requestId)` even if it has not yet discovered `registration.waiting` (with fallback to version-matched `waitingWorkerRef` and `getRegistration("/")`).
-  - Release messages (`SAVEDUE_RELEASE_UPDATE_RESERVATION`) remove strictly the matching `(requestId, targetVersion)` entry without affecting unrelated concurrent reservations.
-  - Conflicting discard-mode replacement of an active reservation is refused.
-- **Scoped manual discard confirmation (`DiscardConfirmationSnapshot`):**
-  - Opening **"Discard unsaved work and update?"** captures `{ dirtySources, draftRevision, targetVersion }`.
-  - Confirming authorises discarding **only** that exact local draft snapshot. If any active operation starts, any draft source changes, or a different worker version replaces the waiting worker, confirmation is rejected and user work is preserved.
-  - Sibling tabs are still probed strictly and can never be overridden by another tab's confirmation.
-- **Deferred reload, redundant waiting worker & stale notification handling:**
-  - If a tab becomes dirty/busy between Phase 2 commit and `controllerchange`, it sets `deferredReloadPending = true`, retains the update banner, and executes at most one safe reload once local work completes (or the user confirms discarding that exact snapshot).
-  - Watching `statechange` on `waitingWorkerRef` (plus focus/visibility checks) clears stale banner state immediately when a waiting worker becomes `redundant` or matches `runningBuildVersion`, while preserving the banner when `deferredReloadPending === true`.
-  - Reload occurs only if `hadControllerOnBoot === true` and at most once per document lifecycle (`hasReloadedForUpdate`), guarded by the non-sensitive 16-hex public `BUILD_VERSION` in `sessionStorage` (`savedue-sw-reloaded-version`, wrapped in `try/catch`).
-
-### Bounded Older-Build Cache Retention & Waiting-Cache Protection
-
-- On boot, each controlled client reads its initial controller's `GET_VERSION` once into in-memory `runningBuildVersion` (never overwritten as controllers change) and sends `SAVEDUE_PRUNE_OBSOLETE_CACHES`.
-- **`pruneObsoleteCaches()`** (run on `activate` and `SAVEDUE_PRUNE_OBSOLETE_CACHES`):
-  - **Immediately returns without deleting anything** whenever `self.registration?.waiting` or `self.registration?.installing` exists — preventing an active older worker from deleting a waiting newer worker's precache when another tab loads (defect caught and fixed during real-browser stale-asset E2E verification).
-  - Queries live window clients via `SAVEDUE_GET_CLIENT_BUILD` (`500ms` timeout) and retains `savedue-static-<version>` caches still referenced by open clients (up to `MAX_RETAINED_PREVIOUS_CACHES = 2`; also retains up to 2 caches conservatively when a live client cannot confirm its build version).
-  - Deletes only unreferenced obsolete `savedue-static-*` caches; never deletes `unrelated-origin-cache`.
-- **Read-only stale hashed asset fallback:**
-  - For exact same-origin `GET` requests matching `/^\/assets\/[A-Za-z0-9._-]+\.(?:js|mjs|css|woff|woff2)$/` with no query string, no `Authorization` header, and not in the active build's `ALLOWED_PATHS`, the active SW checks retained `savedue-static-*` caches read-only (zero cache writes) so deferred older-build tabs keep loading chunks even when obsolete hashed files return HTTP 404 from the server.
-  - Preserves all Stage 19.1-R static allowlist, 100-entry / 2 MiB / 10 MiB budgets, API/auth bypass, offline CSP headers, and failed-install recovery invariants.
+| Surface                                                         | Waiting update behaviour                                                                                                                                              |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Public homepage (`/`)                                           | **No notification.** Updates activate naturally once all open SaveDue tabs are closed and reopened.                                                                   |
+| Authentication & unsubscribe pages (`/sign-in`, `/register`, …) | **No notification.** Entered form values and active requests are never interrupted.                                                                                   |
+| Authenticated workspace (`/app*`, `/settings*`)                 | Displays a compact, dismissible banner: `"A new version of SaveDue is available. Save your work, then close all SaveDue tabs and reopen to update."` with **Dismiss** |
 
 ---
 
-## 3. Active-Operation & Unsaved-Work Protection
+## 2. Implementation Details
 
-All tracking lives strictly in memory (`pwa-update-safety.ts`) with ref-counted synchronous locks (`beginActiveOperation(sourceId)` returning an idempotent release function):
+### Service worker ([sw-template.js](../../../apps/web/pwa/sw-template.js))
 
-- **Central HTTP mutation protection ([api.ts](../../../apps/web/src/api.ts)):** Every non-`GET`/`HEAD`/`OPTIONS` request dispatched through `requestJson()` synchronously acquires `beginActiveOperation("api-mutation")` before `fetch()` and releases it strictly in `finally`, protecting every state-changing API request across the entire application from the exact instant it starts until its response settles.
-- **Dirty-to-submitting protection (eliminated false-safe windows):**
-  - [SaveResourcePage.tsx](../../../apps/web/src/pages/SaveResourcePage.tsx): Keeps `setDirty(isDirty)` active during submission (no longer clears via `isDirty && !submitting`), tracks `useTrackActiveOperation("save-resource-submit", submitting)`, and wraps `handleSubmit` synchronously with `beginActiveOperation("save-resource-submit")` through post-save cache invalidations.
-  - [EditResourcePage.tsx](../../../apps/web/src/pages/EditResourcePage.tsx): Keeps `setDirty(isDirty)` active during submission, tracks `submitting || loadingLatest`, and wraps both `submitPatch` and `handleLoadLatestForReview` synchronously with `beginActiveOperation(...)`.
-  - [QuickSavePanel.tsx](../../../apps/web/src/components/quick-save/QuickSavePanel.tsx): Synchronous `beginActiveOperation("floating-quick-save-submit")` around `resourcesApi.create`.
-  - [PublicPages.tsx](../../../apps/web/src/pages/PublicPages.tsx) & [auth-context.tsx](../../../apps/web/src/auth-context.tsx): Synchronous `beginActiveOperation(...)` bridges `SignInPage` (`signIn` → `refresh({ mode: "establish" })`), `auth-establish`, and `auth-signout`.
-- **Additional audited workspace & dialog tracking:**
-  - [LibraryPage.tsx](../../../apps/web/src/pages/LibraryPage.tsx): `toggleMutation`, `deleteMutation`, `bulkMutation`, plus open bulk/delete dialogs.
-  - [ResourceDetailPage.tsx](../../../apps/web/src/pages/ResourceDetailPage.tsx): `extractMutation`, `updateMutation`, `deleteMutation`, plus delete/query-consent dialogs.
-  - [NotificationsPage.tsx](../../../apps/web/src/pages/NotificationsPage.tsx): `markReadMutation`, `markAllMutation`.
-  - [DashboardPage.tsx](../../../apps/web/src/pages/DashboardPage.tsx): `QuickSaveCard`, `resourcePatchMutation`, `completeReminderMutation`, `markNotifReadMutation`, plus archive dialog.
-  - [EnrichmentPanel.tsx](../../../apps/web/src/components/resources/EnrichmentPanel.tsx): `requestMutation`, `reviewMutation`, `scheduleFromDeadlineMutation`, plus confirmation/deadline dialogs.
-  - Previously wired sources retained: `DirtyGuardProvider`, `DashboardPage` `QuickSaveCard`, `PublicPages` (all 5 auth forms), `UnsubscribePage`, `DictionaryPages`, `AccountPages`, `ResourceReminderCard`, `RemindersPage`, `AiPreferencesCard`, `NotificationPreferencesCard`.
+- Restored verbatim to the verified Stage 19.1-R static-only service worker:
+  - **Zero `skipWaiting()`**, **zero `clients.claim()`**, **zero forced reloads**, and **zero cross-tab activation messaging**.
+  - Deterministic SHA-256 `BUILD_VERSION` covering allowlisted asset contents, the service worker template, and cache policy inputs.
+  - Strict exact-path static allowlist (excludes `/`, `/index.html`, `/api/*`, `/internal/*`, `/health`, `/ready`, `/docs/*`, `/openapi.json`, query-bearing URLs, `Authorization` headers, redirects, opaque/non-200 responses, and `private`/`no-store` responses).
+  - Enforces 100-entry / 2 MiB per-asset / 10 MiB aggregate cache budgets.
+  - Safe failed-install cleanup (never deletes an existing active or waiting cache; removes only partial newly created caches).
+  - Strict offline fallback CSP headers (`offline.html` returned with HTTP 503 and `no-store` only on genuine navigation network failure).
+  - On natural activation (after all older clients close), deletes only obsolete `savedue-static-*` caches and preserves unrelated origin caches.
+
+### Update notification & dismissal ([pwa.ts](../../../apps/web/src/lib/pwa.ts), [PwaUpdateBanner.tsx](../../../apps/web/src/components/pwa/PwaUpdateBanner.tsx))
+
+- `usePwaUpdate()` observes `registration.waiting`, `registration.installing` `statechange`, `updatefound`, waiting worker `statechange` (`redundant` / `activated`), and focus/visibility checks.
+- **No flash on refresh:** Resolves the waiting worker's `GET_VERSION` before surfacing the banner so a previously dismissed waiting version never flashes during ordinary page reloads.
+- **Persistent, privacy-safe dismissal:** Stores only the validated 16-hex public `BUILD_VERSION` (`/^[0-9a-f]{16}$/`) under `localStorage["savedue-sw-dismissed-version"]` (wrapped in `try/catch`). No drafts, URLs, notes, emails, or tokens are ever stored.
+  - Dismissing hides the notice across ordinary refreshes for the same waiting version.
+  - When a genuinely newer waiting version installs, the notice reappears cleanly.
+  - Once the active controller catches up to the dismissed version, the stored key is removed automatically.
+- **Honest copy & route suppression:** Rendered strictly when `status === "authenticated"` and `isAuthenticatedWorkspaceRoute(location.pathname)` is `true`. Never displays a button that claims an update can be applied immediately while other tabs remain open.
+
+### Removed complexity
+
+- Deleted `apps/web/src/lib/pwa-update-safety.ts`.
+- Reverted all `useTrackUnsavedWork`, `useTrackActiveOperation`, `beginActiveOperation`, and `initPwaUpdateCoordinator` hooks from `main.tsx`, `api.ts`, `auth-context.tsx`, `dirty-guard.tsx`, and all workspace/auth pages and components back to `1a1fc00`.
 
 ---
 
-## 4. Verification Results
+## 3. Verification Results (Uninterrupted Final Run)
 
 - **Prettier (`--check --end-of-line auto`):** PASS
 - **ESLint (`npm run lint`):** PASS (`0` errors, `0` warnings)
 - **Typecheck (`npm run typecheck`):** PASS (all 5 workspaces)
-- **Production build (`npm run build`):** PASS (`vite built in 696ms`, `index-ZlFqzBBo.js` `347.84 kB`)
+- **Production build (`npm run build`):** PASS (`vite built in 2.59s`, `index-By0NTnRi.js` `336.43 kB`)
 - **Dependency audit (`npm audit --audit-level=low`):** PASS (`found 0 vulnerabilities`)
-- **Unit & component suite (`npx vitest run --maxWorkers=2`):** PASS — **`68/68` files, `517/517` tests** (`102.76s`), including:
-  - Two-phase SW protocol (`SAVEDUE_UPDATE_SAFETY_PROBE` + `SAVEDUE_UPDATE_COMMIT_CHECK`), `includeUncontrolled: true`, Phase 2 abort on dirty transition, late new-client abort, wrong-version cancellation ignored, timeout abort, and concurrent activation rejection.
-  - Real sibling-generated cancellation test using the actual sibling coordinator handler **without prior waiting-worker discovery**, verifying exact `(protocolVersion, targetVersion, requestId)` cancellation cancels activation.
-  - Dirty-to-submitting transition never reports false-safe.
-  - Scoped reservation release, conflicting discard replacement rejection, and `DiscardConfirmationSnapshot` rejection on active operation or newly added draft.
-  - Redundant waiting worker clears stale banner state immediately.
-  - Bounded older-build cache retention while a live client executes Build A, read-only stale hashed asset serving when server returns 404, query/auth bypass, post-reload pruning, and waiting-worker cache protection during `SAVEDUE_PRUNE_OBSOLETE_CACHES`.
-- **PostgreSQL integration suite (`npm run test:integration`):** PASS — **`24/24` files, `130/130` tests** (zero deadlocks).
-- **Playwright E2E suite:**
-  - Full uninterrupted run across all 17 tests: `16/17` passed before the new stale-asset assertion revealed the waiting-cache prune race (fixed in `sw-template.js`).
-  - Final `tests/e2e/stage19-1-pwa.spec.ts` after fix: **`2/2` passed** (`32.8s`), verifying Build A → Build B waiting lifecycle (full 44-entry precache preserved when Tab B opens while Build B is waiting), public homepage suppression, `Update now`/`Later`/discard protection, failed Build C safety, real deleted Build B lazy chunk returning HTTP 404 from server while read-only retained-cache fallback serves HTTP 200 without writing to Build D's cache, and clean post-reload pruning.
-- **`git diff --check`:** PASS (LF/CRLF warnings only, zero whitespace errors).
+- **Unit & component suite (`npx vitest run --maxWorkers=2`):** PASS — **`68/68` files, `511/511` tests**
+  - Includes clean Stage 19.1-R SW verification (`apps/api/src/stage19-1-pwa.test.ts` confirms zero `skipWaiting(` and zero `clients.claim`) and `apps/web/src/stage19-1-pwa.test.tsx` (workspace-only banner, public/auth route suppression, persistent dismissal across refresh for the same waiting version, reappearance on newer version, redundant worker clearing, and automatic cleanup of the dismissed key once active).
+- **PostgreSQL integration suite (`npm run test:integration`):** PASS — **`24/24` files, `130/130` tests** (zero deadlocks)
+- **Playwright E2E suite (`npx playwright test`):** PASS — **`17/17` tests** (`5.7m`), including `tests/e2e/stage19-1-pwa.spec.ts` (`2/2`):
+  - Build A → Build B enters `waiting` naturally with zero forced reload and intact Quick Save URL + private note draft.
+  - Authenticated workspace shows the compact dismissible banner with honest copy and no `Update now` button; public homepage `/` displays zero update notice.
+  - Dismissing stores only the 16-hex `BUILD_VERSION` and stays hidden across ordinary reload.
+  - Closing all controlled tabs allows Build B to activate naturally, clean up Build A's cache, preserve `unrelated-origin-cache`, and clear the stale dismissed key.
+  - Failed Build C update (missing precache asset) leaves Build B active and removes Build C's partial cache.
+- **`git diff --check`:** PASS
+- **Updated screenshot:** [07-update-banner-desktop.png](../stage-19-1-pwa/screenshots/07-update-banner-desktop.png)
 
 ---
 
-## 5. Known Limitations of Cross-Tab Coordination
+## 4. Deliberate Limitation
 
-1. **Background-throttled or frozen tabs:** Browsers can throttle JS execution in hidden tabs or OS-suspended windows. If a sibling tab cannot answer Phase 1 (`1500ms`) or Phase 2 (`1000ms`), activation safely defers rather than risking data loss.
-2. **Older pre-protocol clients:** Tabs running an older build without `PROTOCOL_VERSION = 2` listeners time out and conservatively block early activation until naturally closed or refreshed.
-3. **Browser-managed `sessionStorage` availability:** Where `sessionStorage` is unavailable or cleared, module-level `hasReloadedForUpdate` still prevents multiple reloads per document lifecycle.
-4. **Physical-device PWA testing:** Verified in Chromium desktop/mobile E2E only; physical iOS Safari and Android Chrome installed PWA checks remain unverified locally.
-5. **Unbounded tab churn / cache cap:** Retained older-build caches are intentionally capped at `MAX_RETAINED_PREVIOUS_CACHES = 2` to protect browser storage quotas; tabs still open on builds older than the two most recently retained versions fall back to normal network fetching.
+Older open SaveDue tabs and installed PWA windows continue running the active service worker version until **all** open SaveDue tabs/windows for the origin are closed and reopened. During that period, newly deployed service worker updates remain safely in the browser's `waiting` state rather than forcing activation or interrupting active sessions, unsaved drafts, or authentication flows.

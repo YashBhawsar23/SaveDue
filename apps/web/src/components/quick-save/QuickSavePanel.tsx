@@ -46,12 +46,7 @@ import {
   IconPlus,
 } from "../ui/Icons.js";
 import { useToast } from "../ui/toast-hooks.js";
-import { useQuickSaveBridge, hasActiveModalDialog } from "./quick-save-context.js";
-import {
-  beginActiveOperation,
-  useTrackActiveOperation,
-  useTrackUnsavedWork,
-} from "../../lib/pwa-update-safety.js";
+import { hasActiveModalDialog, useQuickSaveBridge } from "./quick-save-context.js";
 
 // Keep reminder scheduling UI lazily split until the user opens "Set a reminder".
 const ReminderFormFields = lazy(() =>
@@ -132,8 +127,6 @@ export function QuickSavePanel({
     reminderDraft.localDate.trim() || reminderDraft.localTime.trim(),
   );
   const hasDraft = Boolean(url.trim() || note.trim() || hasReminderInput);
-  useTrackUnsavedWork("floating-quick-save", hasDraft);
-  useTrackActiveOperation("floating-quick-save-submit", submitting);
   const hasQueryParams = detectQueryParams(url);
 
   // Lift shared toasts cleanly above the floating Quick Save button or expanded panel.
@@ -319,14 +312,12 @@ export function QuickSavePanel({
       panelRef.current?.contains(document.activeElement),
     );
     submittingRef.current = true;
-    const releaseSubmit = beginActiveOperation("floating-quick-save-submit");
     setSubmitting(true);
     let res;
     try {
       res = await resourcesApi.create(payload, authContext);
     } finally {
       submittingRef.current = false;
-      releaseSubmit();
     }
 
     if (res.contextMismatchHandled) {
