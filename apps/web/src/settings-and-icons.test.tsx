@@ -187,6 +187,7 @@ describe("Account Settings consolidation & Creator social media icons", () => {
       "Reminder notifications",
       "AI assistance",
       "Install SaveDue",
+      "Browser extension",
       "Delete account",
     ]);
 

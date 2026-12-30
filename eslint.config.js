@@ -26,6 +26,17 @@ export default tseslint.config(
     },
   },
   {
+    files: ["apps/extension/**/*.ts"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      globals: {
+        ...globals.browser,
+        chrome: "readonly",
+        __SAVEDUE_TARGET_ORIGIN__: "readonly",
+      },
+    },
+  },
+  {
     files: ["apps/api/**/*.ts", "apps/worker/**/*.ts", "packages/shared/**/*.ts"],
     languageOptions: {
       ecmaVersion: 2022,

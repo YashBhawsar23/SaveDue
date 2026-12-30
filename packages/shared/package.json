@@ -21,6 +21,10 @@
       "types": "./dist/resource-url.d.ts",
       "import": "./dist/resource-url.js"
     },
+    "./capture-handoff": {
+      "types": "./dist/capture-handoff.d.ts",
+      "import": "./dist/capture-handoff.js"
+    },
     "./organisation-validation": {
       "types": "./dist/organisation-validation.d.ts",
       "import": "./dist/organisation-validation.js"
