@@ -97,11 +97,21 @@ vi.mock("./lib/reminders-api.js", async () => {
 vi.mock("./lib/notifications-api.js", () => ({
   notificationsApi: {
     markRead: (...args: unknown[]) => mockNotificationMarkRead(...args),
+    getPreferences: vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: {
+        inAppRemindersEnabled: true,
+        emailRemindersEnabled: false,
+        emailVerified: true,
+        reminderEmailConfigured: true,
+      },
+    }),
   },
 }));
 
 import { isDashboardResponse } from "./lib/dashboard-api.js";
-import { ProfileSettingsPage } from "./pages/AccountPages.js";
+import { AccountSettingsPage } from "./pages/AccountPages.js";
 import { DashboardPage } from "./pages/DashboardPage.js";
 
 function renderDashboard(client?: QueryClient) {
@@ -534,10 +544,10 @@ describe("Stage 13 DashboardPage & cache invalidation", () => {
     });
     render(
       <QueryClientProvider client={qc}>
-        <ProfileSettingsPage />
+        <AccountSettingsPage />
       </QueryClientProvider>,
     );
-    fireEvent.change(screen.getByLabelText(/Timezone \(IANA\)/i), {
+    fireEvent.change(screen.getByLabelText(/^Timezone$/i), {
       target: { value: "America/New_York" },
     });
     fireEvent.click(screen.getByRole("button", { name: /Save profile|Save changes/i }));

@@ -76,9 +76,9 @@ export function FounderStorySection() {
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label={label}
-                className="inline-flex h-11 w-11 items-center justify-center rounded-full border-2 border-[#ffd641]/60 bg-[#3a2e28] text-[#ffd641] transition-colors duration-150 hover:border-[#ffd641] hover:bg-[#ffd641] hover:text-[#211915] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffd641] motion-reduce:transition-none"
+                className="sd-social-link inline-flex h-11 w-11 items-center justify-center rounded-full border-2 border-[#ffd641]/70 bg-[#3a2e28] text-[#ffd641]"
               >
-                <Icon className="h-5 w-5" />
+                <Icon className="h-5 w-5 shrink-0" />
               </a>
             ))}
           </div>

@@ -328,8 +328,8 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
       ev.userChoice = Promise.resolve({ outcome: "dismissed", platform: "web" });
       window.dispatchEvent(ev);
     });
-    await page.getByRole("link", { name: "Account", exact: true }).click();
-    const installHeading = page.getByRole("heading", { level: 2, name: "Install app" });
+    await page.getByRole("link", { name: "Account Settings", exact: true }).click();
+    const installHeading = page.getByRole("heading", { level: 2, name: "Install SaveDue" });
     await expect(installHeading).toBeVisible();
     await expect(page.getByRole("button", { name: "Install SaveDue" })).toBeVisible();
     await installHeading.scrollIntoViewIfNeeded();

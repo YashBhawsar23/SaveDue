@@ -34,6 +34,7 @@ function readLocation(): RouterLocation {
   return {
     pathname: window.location.pathname || "/",
     search: window.location.search || "",
+    hash: window.location.hash || "",
     historyScope: readHistoryScope(),
   };
 }
@@ -58,7 +59,7 @@ export function RouterProvider({ children }: { children: ReactNode }) {
   const [location, setLocation] = useState<RouterLocation>(() => readLocation());
   const { confirmNavigation, setDirty, isDirty, clearPending } = useDirtyGuard();
   const currentIdxRef = useRef<number>(readHistoryIndex() ?? 0);
-  const currentPathRef = useRef<string>(`${location.pathname}${location.search}`);
+  const currentPathRef = useRef<string>(`${location.pathname}${location.search}${location.hash}`);
   const currentScopeRef = useRef<string | null>(location.historyScope);
   const internalNavKindRef = useRef<"revert" | "commit" | null>(null);
   const pendingPopRef = useRef<PendingPopState | null>(null);
@@ -86,14 +87,14 @@ export function RouterProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    currentPathRef.current = `${location.pathname}${location.search}`;
+    currentPathRef.current = `${location.pathname}${location.search}${location.hash}`;
     currentScopeRef.current = location.historyScope;
-  }, [location.pathname, location.search, location.historyScope]);
+  }, [location.pathname, location.search, location.hash, location.historyScope]);
 
   useEffect(() => {
     const onPopState = () => {
       const targetLoc = readLocation();
-      const targetUrl = `${targetLoc.pathname}${targetLoc.search}`;
+      const targetUrl = `${targetLoc.pathname}${targetLoc.search}${targetLoc.hash}`;
       const targetIdx = readHistoryIndex();
 
       // Handle completion of an internal revert (Back/Forward bounce back to dirty page).
@@ -255,12 +256,21 @@ export function RouterProvider({ children }: { children: ReactNode }) {
   }, [confirmNavigation, isDirty, setDirty]);
 
   useEffect(() => {
+    // Allow dedicated Account Settings section hashes to manage their own scroll + focus.
+    if (
+      location.pathname === "/settings" &&
+      (location.hash === "#profile" ||
+        location.hash === "#password" ||
+        location.hash === "#sessions")
+    ) {
+      return;
+    }
     const heading = document.querySelector("main h1");
     if (heading instanceof HTMLElement) {
       heading.setAttribute("tabindex", "-1");
       heading.focus({ preventScroll: false });
     }
-  }, [location.pathname]);
+  }, [location.pathname, location.hash]);
 
   const navigate = useCallback(
     (

@@ -221,7 +221,7 @@ test("Stage 10 E2E: AI consent toggle, deterministic enrichment, XSS plain text,
 
   // 1. Account settings opt-in toggle + axe scan.
   await page.goto(`${APP_URL}/settings`);
-  await expect(page.getByRole("heading", { name: "Optional AI enrichment" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "AI assistance" })).toBeVisible();
   await expect(page.getByText("Off (opt-in)")).toBeVisible();
   await expectNoSeriousAxeViolations(page, "stage10-settings-ai-opt-in");
   await page.getByRole("button", { name: "Enable AI enrichment" }).click();

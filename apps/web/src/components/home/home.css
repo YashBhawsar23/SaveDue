@@ -570,8 +570,39 @@
   box-shadow: var(--sd-shadow-card);
 }
 
+/* Creator social media links — hover gated to genuine hover devices to prevent sticky touch hover */
+.sd-social-link {
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sd-social-link:hover {
+    border-color: #ffd641;
+    background-color: #ffd641;
+    color: #211915;
+  }
+}
+
+.sd-social-link:active {
+  border-color: #ffd641;
+  background-color: #ffd641;
+  color: #211915;
+}
+
+.sd-social-link:focus-visible {
+  outline: 2.5px solid #ffd641;
+  outline-offset: 2px;
+}
+
 /* Global reduced-motion safety inside homepage */
 @media (prefers-reduced-motion: reduce) {
+  .sd-social-link {
+    transition: none !important;
+  }
+
   .sd-marquee-track {
     animation: none !important;
     transform: none !important;

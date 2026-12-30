@@ -431,7 +431,7 @@ test("Stage 07 end-to-end search, filters, sorting, URL state, isolation, mobile
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByText("OWASP CSRF Defence Updated")).toBeVisible();
 
-  await page.getByRole("link", { name: "Account" }).click();
+  await page.getByRole("link", { name: "Account Settings", exact: true }).click();
   await page.getByRole("button", { name: "Sign out" }).first().click();
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
 

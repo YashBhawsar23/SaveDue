@@ -46,7 +46,7 @@ export function PwaInstallSettingsCard() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 id="pwa-install-heading" className="text-base font-semibold text-ink">
-            Install app
+            Install SaveDue
           </h2>
           <p className="mt-1 text-sm leading-relaxed text-ink-secondary">
             {isStandalone

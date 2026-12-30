@@ -17,15 +17,14 @@ import {
   IconBookmark,
   IconClock,
   IconClose,
-  IconDevices,
   IconFolder,
   IconLayoutGrid,
   IconLogOut,
   IconMenu,
   IconPlus,
+  IconSettings,
   IconShield,
   IconTag,
-  IconUser,
 } from "../ui/Icons.js";
 
 function navItemClass(active: boolean): string {
@@ -68,6 +67,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const isNotificationsActive = pathname === "/app/notifications";
   const isCategoriesActive = pathname === "/app/categories";
   const isTagsActive = pathname === "/app/tags";
+  const isSettingsActive = pathname === "/settings" || pathname.startsWith("/settings/");
 
   // Bounded unread badge poll (60s while tab is visible; paused while on /app/dashboard
   // because DashboardPage fetches unreadNotifications in the same snapshot and updates
@@ -288,38 +288,11 @@ export function AppShell({ children }: { children: ReactNode }) {
           <Link
             to="/settings"
             onClick={onNavigate}
-            aria-current={pathname === "/settings" ? "page" : undefined}
-            className={navItemClass(pathname === "/settings")}
+            aria-current={isSettingsActive ? "page" : undefined}
+            className={navItemClass(isSettingsActive)}
           >
-            <IconUser className="h-4 w-4 shrink-0" />
-            <span>Account</span>
-          </Link>
-          <Link
-            to="/settings/profile"
-            onClick={onNavigate}
-            aria-current={pathname === "/settings/profile" ? "page" : undefined}
-            className={navItemClass(pathname === "/settings/profile")}
-          >
-            <IconUser className="h-4 w-4 shrink-0" />
-            <span>Profile</span>
-          </Link>
-          <Link
-            to="/settings/password"
-            onClick={onNavigate}
-            aria-current={pathname === "/settings/password" ? "page" : undefined}
-            className={navItemClass(pathname === "/settings/password")}
-          >
-            <IconShield className="h-4 w-4 shrink-0" />
-            <span>Password</span>
-          </Link>
-          <Link
-            to="/settings/sessions"
-            onClick={onNavigate}
-            aria-current={pathname === "/settings/sessions" ? "page" : undefined}
-            className={navItemClass(pathname === "/settings/sessions")}
-          >
-            <IconDevices className="h-4 w-4 shrink-0" />
-            <span>Sessions</span>
+            <IconSettings className="h-4 w-4 shrink-0" />
+            <span>Account Settings</span>
           </Link>
         </div>
 
