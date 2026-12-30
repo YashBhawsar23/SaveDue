@@ -796,6 +796,27 @@ export function AccountSettingsPage() {
       <PwaInstallSettingsCard />
 
       <section
+        id="browser-extension"
+        aria-labelledby="browser-extension-heading"
+        className={CARD_CLASS}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h2 id="browser-extension-heading" className="text-base font-semibold text-ink">
+              Browser extension
+            </h2>
+            <p className="mt-1 text-sm leading-relaxed text-ink-secondary">
+              Save webpages and links from Chrome, Edge, or Brave using SaveDue&rsquo;s lightweight
+              Manifest V3 extension.
+            </p>
+          </div>
+          <Link to="/extension" className={buttonClassName({ variant: "secondary", size: "sm" })}>
+            Setup guide
+          </Link>
+        </div>
+      </section>
+
+      <section
         id="delete-account"
         aria-labelledby="delete-account-section-heading"
         className="rounded-2xl border-2 border-danger-border bg-surface p-5 shadow-[3px_3px_0_0_rgba(166,27,27,0.08)] sm:p-6"

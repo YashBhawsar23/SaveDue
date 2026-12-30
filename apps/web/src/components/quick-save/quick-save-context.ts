@@ -49,6 +49,7 @@ const SUPPRESSED_EXACT_ROUTES = new Set([
   "/unsubscribe",
   "/settings/delete-account",
   "/app/resources/new",
+  "/capture",
 ]);
 
 const EDIT_RESOURCE_ROUTE_RE = /^\/app\/resources\/[^/]+\/edit$/;

@@ -62,6 +62,12 @@ const AccountDeletedPage = lazy(() =>
 const UnsubscribePage = lazy(() =>
   import("./pages/UnsubscribePage.js").then((m) => ({ default: m.UnsubscribePage })),
 );
+const CapturePage = lazy(() =>
+  import("./pages/CapturePage.js").then((m) => ({ default: m.CapturePage })),
+);
+const ExtensionGuidePage = lazy(() =>
+  import("./pages/ExtensionGuidePage.js").then((m) => ({ default: m.ExtensionGuidePage })),
+);
 
 const loadProtectedShell = () => import("./components/layout/ProtectedShell.js");
 const ProtectedShell = lazy(loadProtectedShell);
@@ -246,6 +252,8 @@ function getPageTitle(pathname: string): string {
   if (pathname === "/app/reminders") return `Reminders · ${APP_DISPLAY_NAME}`;
   if (pathname === "/app/notifications") return `Notifications · ${APP_DISPLAY_NAME}`;
   if (pathname === "/unsubscribe") return `Unsubscribe · ${APP_DISPLAY_NAME}`;
+  if (pathname === "/capture") return `Quick capture · ${APP_DISPLAY_NAME}`;
+  if (pathname === "/extension") return `Browser extension · ${APP_DISPLAY_NAME}`;
   if (pathname === "/app/resources/new") return `Save link · ${APP_DISPLAY_NAME}`;
   if (/^\/app\/resources\/[^/]+\/edit$/.test(pathname)) return `Edit link · ${APP_DISPLAY_NAME}`;
   if (/^\/app\/resources\/[^/]+$/.test(pathname)) return `Saved link · ${APP_DISPLAY_NAME}`;
@@ -347,6 +355,20 @@ function AppRoutes() {
       return (
         <LazyPublicRoute pathname={pathname}>
           <UnsubscribePage />
+        </LazyPublicRoute>
+      );
+    case "/capture":
+      return (
+        <RouteBoundary resetKey={pathname}>
+          <Suspense fallback={<RouteLoadingFallback label="Opening quick capture..." />}>
+            <CapturePage />
+          </Suspense>
+        </RouteBoundary>
+      );
+    case "/extension":
+      return (
+        <LazyPublicRoute pathname={pathname}>
+          <ExtensionGuidePage />
         </LazyPublicRoute>
       );
     case "/app/notifications":
