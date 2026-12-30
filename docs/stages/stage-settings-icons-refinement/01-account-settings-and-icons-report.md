@@ -67,3 +67,30 @@
 - **Dependency audit (`npm audit --audit-level=low`):** PASS (`found 0 vulnerabilities`)
 - **`git diff --check`:** PASS
 - **Before & after screenshots:** Captured under `docs/stages/stage-settings-icons-refinement/screenshots/{before,after}/` (unrelated regenerated historical screenshots restored).
+
+---
+
+## 3. Final Account Settings Remediation (Active Sessions Freshness & Coordination)
+
+Following independent review of `5db98f8`, a targeted follow-up remediation was applied to active-session loading and request coordination inside `SecuritySettingsSection` ([AccountPages.tsx](../../../apps/web/src/pages/AccountPages.tsx)) and [api.ts](../../../apps/web/src/api.ts):
+
+- **Backward-compatible cancellation:** Added optional `signal?: AbortSignal` parameter to `authApi.listSessions(signal?)`.
+- **Lazy load & reopen refresh:** Removed the stale `sessionsLoaded` flag so zero `GET /api/sessions` requests occur before first expansion, and reopening the section always fetches fresh active sessions from the server.
+- **Monotonic request fencing & abort coordination:** Added `sessionsRequestSeqRef`, `sessionsAbortRef` (`AbortController`), and `invalidateSessionsRequests()` (invoked on unmount, collapse, new fetch, password change success, and session revocation start/success). Responses are ignored if the request sequence changed, the signal aborted, `res.aborted` is true, or `isCurrentSession(capturedGen)` is false.
+- **Retry on failure:** Added a **`Retry`** button inside the sessions error alert and suppressed the misleading `"No active sessions found."` fallback while an error is displayed with an empty list.
+- **Password change & revocation synchronisation:** Added synchronous `sessionActionInFlightRef` guarding `handlePasswordSubmit`, `handleRevoke`, and `handleRevokeOthers`, invalidated obsolete session-list requests before and after mutations, updated visible session rows immediately on success, and refreshed active sessions only when `sessionsExpandedRef.current` is `true` (avoiding background requests when collapsed). Disabled conflicting action buttons (`Update password`, `Revoke`, `Sign out`, `Sign out other sessions`, and `Retry`) while incompatible operations are in flight.
+- **No continuous polling** and no changes to the approved PWA update lifecycle (`1688c38`), visual design, navigation, social media icons, migrations, dependencies, or backend APIs.
+- **Regression tests** ([settings-and-icons.test.tsx](../../../apps/web/src/settings-and-icons.test.tsx)): Added comprehensive coverage proving (1) no session fetch before expansion, (2) reopening retrieves newly created sessions, (3) failed retrieval retries successfully, (4) password change refreshes active sessions, (5) delayed stale responses cannot overwrite state after password change **or** revocation, (6) current-session sign-out, individual revocation, and bulk revocation continue working, and (7) profile edits and entered password values are preserved across disclosure toggles.
+
+### Final Verification Results (Remediation Run)
+
+- **Prettier (`--end-of-line auto`):** PASS
+- **ESLint (`npm run lint`):** PASS (`0` errors, `0` warnings)
+- **Typecheck (`npm run typecheck`):** PASS (all 5 workspaces)
+- **Production build (`npm run build`):** PASS (`vite built in 2.83s`, `index-BlWhK3Dq.js` `337.28 kB`)
+- **Unit & component suite (`npx vitest run --maxWorkers=2`):** PASS — **`69/69` files, `517/517` tests** (`128.55s`)
+- **PostgreSQL integration suite (`npm run test:integration`):** PASS — **`24/24` files, `130/130` tests** (`279.52s`)
+- **Playwright E2E suite (`npx playwright test`):** PASS — **`17/17` tests** in one uninterrupted run (`5.2m`), including `auth.spec.ts` (`42.6s`), `stage13-1.spec.ts` (`16.3s`), and `stage19-1-pwa.spec.ts` (`2/2`)
+- **Dependency audit (`npm audit --audit-level=low`):** PASS (`found 0 vulnerabilities`)
+- **`git diff --check`:** PASS
+- **Unrelated historical screenshots:** Restored before commit.

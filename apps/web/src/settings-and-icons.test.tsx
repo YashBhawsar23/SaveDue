@@ -291,4 +291,233 @@ describe("Account Settings consolidation & Creator social media icons", () => {
       expect(svg).toHaveAttribute("aria-hidden", "true");
     }
   });
+
+  it("refreshes active sessions on reopen, retries failures, refreshes after password change, fences delayed responses, supports revocations/current sign-out, and preserves edits across disclosures", async () => {
+    const currentSession = {
+      id: "sess-current",
+      createdAt: "2026-12-20T10:00:00.000Z",
+      updatedAt: "2026-12-20T10:00:00.000Z",
+      expiresAt: "2027-01-20T10:00:00.000Z",
+      userAgent:
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+      isCurrent: true,
+    };
+    const laptopSession = {
+      id: "sess-laptop",
+      createdAt: "2026-12-21T10:00:00.000Z",
+      updatedAt: "2026-12-21T10:00:00.000Z",
+      expiresAt: "2027-01-21T10:00:00.000Z",
+      userAgent: "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+      isCurrent: false,
+    };
+    const phoneSession = {
+      id: "sess-phone",
+      createdAt: "2026-12-22T10:00:00.000Z",
+      updatedAt: "2026-12-22T10:00:00.000Z",
+      expiresAt: "2027-01-22T10:00:00.000Z",
+      userAgent:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1",
+      isCurrent: false,
+    };
+
+    let sessionsCallCount = 0;
+    let resolveDelayedStale: ((res: Response) => void) | null = null;
+    let resolveDelayedRevokeStale: ((res: Response) => void) | null = null;
+    let sessionsMode:
+      | "initial"
+      | "reopen_with_new"
+      | "fail_once"
+      | "delayed_stale"
+      | "delayed_revoke_stale"
+      | "after_password_change"
+      | "multi_before_revoke"
+      | "after_revoke"
+      | "only_current" = "initial";
+
+    const clearAccountMock = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.includes("/api/notifications/preferences")) {
+        return makeJsonResponse({
+          inAppRemindersEnabled: true,
+          emailRemindersEnabled: false,
+          emailVerified: true,
+          reminderEmailConfigured: true,
+        });
+      }
+      if (url.includes("/api/ai/preferences")) {
+        return makeJsonResponse({ aiEnrichmentEnabled: false, serverAiAvailable: true });
+      }
+      if (url.endsWith("/api/sessions") && method === "GET") {
+        sessionsCallCount += 1;
+        if (sessionsMode === "initial") {
+          return makeJsonResponse({ sessions: [currentSession] });
+        }
+        if (sessionsMode === "reopen_with_new") {
+          return makeJsonResponse({ sessions: [currentSession, laptopSession] });
+        }
+        if (sessionsMode === "fail_once") {
+          sessionsMode = "reopen_with_new";
+          return makeJsonResponse({ message: "Temporary session outage." }, 503);
+        }
+        if (sessionsMode === "delayed_stale") {
+          sessionsMode = "after_password_change";
+          return new Promise<Response>((resolve) => {
+            resolveDelayedStale = resolve;
+          });
+        }
+        if (sessionsMode === "delayed_revoke_stale") {
+          sessionsMode = "after_revoke";
+          return new Promise<Response>((resolve) => {
+            resolveDelayedRevokeStale = resolve;
+          });
+        }
+        if (sessionsMode === "after_password_change" || sessionsMode === "only_current") {
+          return makeJsonResponse({ sessions: [currentSession] });
+        }
+        if (sessionsMode === "multi_before_revoke") {
+          return makeJsonResponse({ sessions: [currentSession, laptopSession, phoneSession] });
+        }
+        if (sessionsMode === "after_revoke") {
+          return makeJsonResponse({ sessions: [currentSession, phoneSession] });
+        }
+      }
+      if (url.endsWith("/api/account/password") && method === "POST") {
+        return makeJsonResponse({ status: "ok" });
+      }
+      if (url.endsWith("/api/sessions/sess-laptop") && method === "DELETE") {
+        sessionsMode = "after_revoke";
+        return makeJsonResponse({ status: "ok" });
+      }
+      if (url.endsWith("/api/sessions/revoke-others") && method === "POST") {
+        sessionsMode = "only_current";
+        return makeJsonResponse({ status: "ok", revokedCount: 1 });
+      }
+      if (url.endsWith("/api/sessions/sess-current") && method === "DELETE") {
+        return makeJsonResponse({ status: "ok" });
+      }
+      return makeJsonResponse({});
+    });
+
+    window.history.replaceState(null, "", "/settings");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <DirtyGuardProvider>
+          <RouterProvider>
+            <ToastProvider>
+              <AuthContext.Provider value={makeAuthValue({ clearAccount: clearAccountMock })}>
+                <AccountSettingsPage />
+              </AuthContext.Provider>
+            </ToastProvider>
+          </RouterProvider>
+        </DirtyGuardProvider>
+      </QueryClientProvider>,
+    );
+
+    // 1. Zero session requests before first expansion.
+    expect(sessionsCallCount).toBe(0);
+
+    // Preserve profile edits & password values across disclosure toggles.
+    fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "Yash Draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Change password" }));
+    fireEvent.change(screen.getByLabelText("Current password"), {
+      target: { value: "CurrentPass123" },
+    });
+    fireEvent.change(screen.getByLabelText("New password"), {
+      target: { value: "UniqueNewPass_98765" },
+    });
+
+    // First expand loads initial current session.
+    fireEvent.click(screen.getByRole("button", { name: "Manage sessions" }));
+    expect(await screen.findByText("Chrome on Windows")).toBeVisible();
+    expect(sessionsCallCount).toBe(1);
+
+    // 2. Collapse & reopen fetches newly created session (Firefox on Linux).
+    fireEvent.click(screen.getByRole("button", { name: "Hide sessions" }));
+    sessionsMode = "reopen_with_new";
+    fireEvent.click(screen.getByRole("button", { name: "Manage sessions" }));
+    expect(await screen.findByText("Firefox on Linux")).toBeVisible();
+    expect(sessionsCallCount).toBe(2);
+
+    // 3. Failure displays Retry button and retry succeeds cleanly.
+    fireEvent.click(screen.getByRole("button", { name: "Hide sessions" }));
+    sessionsMode = "fail_once";
+    fireEvent.click(screen.getByRole("button", { name: "Manage sessions" }));
+    expect(await screen.findByText("Temporary session outage.")).toBeVisible();
+    expect(screen.queryByText("No active sessions found.")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Firefox on Linux")).toBeVisible();
+
+    // 4 & 5. Delayed stale session fetch cannot restore revoked sessions after password change.
+    fireEvent.click(screen.getByRole("button", { name: "Hide sessions" }));
+    sessionsMode = "delayed_stale";
+    fireEvent.click(screen.getByRole("button", { name: "Manage sessions" }));
+    expect(await screen.findByText("Loading active sessions...")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Update password" }));
+    expect(
+      await screen.findByText(
+        "Password changed successfully. All other active sessions have been signed out.",
+      ),
+    ).toBeVisible();
+    expect(await screen.findByText("Chrome on Windows")).toBeVisible();
+    expect(screen.queryByText("Firefox on Linux")).not.toBeInTheDocument();
+
+    // Now resolve the delayed pre-change response containing Firefox on Linux — MUST be ignored!
+    resolveDelayedStale?.(makeJsonResponse({ sessions: [currentSession, laptopSession] }));
+    await new Promise((r) => setTimeout(r, 25));
+    expect(screen.queryByText("Firefox on Linux")).not.toBeInTheDocument();
+
+    // Profile draft remained untouched throughout disclosure toggles & password change.
+    expect(screen.getByLabelText("Display name")).toHaveValue("Yash Draft");
+
+    // 6. Individual revoke, bulk revoke-others, and current-session sign-out all work cleanly.
+    fireEvent.click(screen.getByRole("button", { name: "Hide sessions" }));
+    sessionsMode = "multi_before_revoke";
+    fireEvent.click(screen.getByRole("button", { name: "Manage sessions" }));
+    expect(await screen.findByText("Firefox on Linux")).toBeVisible();
+    expect(screen.getByText("Safari on iPhone")).toBeVisible();
+
+    // Individual revoke removes Firefox on Linux and fences a delayed stale list response.
+    fireEvent.click(screen.getAllByRole("button", { name: "Revoke" })[0]!);
+    expect(await screen.findByText("Session revoked.")).toBeVisible();
+    expect(screen.queryByText("Firefox on Linux")).not.toBeInTheDocument();
+    expect(screen.getByText("Safari on iPhone")).toBeVisible();
+
+    // Also verify a delayed response started before another revocation cannot restore it.
+    fireEvent.click(screen.getByRole("button", { name: "Hide sessions" }));
+    sessionsMode = "delayed_revoke_stale";
+    fireEvent.click(screen.getByRole("button", { name: "Manage sessions" }));
+    expect(await screen.findByText("Loading active sessions...")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Hide sessions" }));
+    sessionsMode = "only_current";
+    fireEvent.click(screen.getByRole("button", { name: "Manage sessions" }));
+    expect(await screen.findByText("Chrome on Windows")).toBeVisible();
+    resolveDelayedRevokeStale?.(
+      makeJsonResponse({ sessions: [currentSession, laptopSession, phoneSession] }),
+    );
+    await new Promise((r) => setTimeout(r, 25));
+    expect(screen.queryByText("Firefox on Linux")).not.toBeInTheDocument();
+    expect(screen.queryByText("Safari on iPhone")).not.toBeInTheDocument();
+
+    // Reopen multi list to verify bulk revoke-others and current-session sign-out.
+    fireEvent.click(screen.getByRole("button", { name: "Hide sessions" }));
+    sessionsMode = "multi_before_revoke";
+    fireEvent.click(screen.getByRole("button", { name: "Manage sessions" }));
+    expect(await screen.findByText("Safari on iPhone")).toBeVisible();
+
+    // Bulk revoke-others removes Safari on iPhone and refreshes cleanly.
+    fireEvent.click(screen.getByRole("button", { name: "Sign out other sessions" }));
+    expect(await screen.findByText("Signed out 1 other session(s).")).toBeVisible();
+    expect(screen.queryByText("Safari on iPhone")).not.toBeInTheDocument();
+
+    // Current-session sign-out invokes clearAccount with session-revoked broadcast.
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => {
+      expect(clearAccountMock).toHaveBeenCalledWith({ broadcast: "session-revoked" });
+    });
+  });
 });

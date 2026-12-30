@@ -239,29 +239,67 @@ function SecuritySettingsSection({
   const [pwError, setPwError] = useState<string | null>(null);
   const pwSubmittingRef = useRef(false);
 
-  // Active sessions state loads lazily only once the user expands the panel.
+  // Active sessions load lazily on first expand and refresh on every reopen.
+  // Monotonic request IDs + AbortController prevent older async responses from
+  // overwriting newer results after reopen, password change, or revocation.
   const [sessions, setSessions] = useState<SessionListItem[]>([]);
-  const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [sessionsNotice, setSessionsNotice] = useState<string | null>(null);
 
+  const sessionsRequestSeqRef = useRef(0);
+  const sessionsAbortRef = useRef<AbortController | null>(null);
+  const sessionActionInFlightRef = useRef(false);
+  const sessionsExpandedRef = useRef(sessionsExpanded);
+
+  useEffect(() => {
+    sessionsExpandedRef.current = sessionsExpanded;
+  }, [sessionsExpanded]);
+
+  const invalidateSessionsRequests = useCallback(() => {
+    sessionsRequestSeqRef.current += 1;
+    sessionsAbortRef.current?.abort();
+    sessionsAbortRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      invalidateSessionsRequests();
+    };
+  }, [invalidateSessionsRequests]);
+
   const expireSession = useCallback(() => {
+    invalidateSessionsRequests();
     void queryClient.cancelQueries();
     queryClient.clear();
     clearAccount({ broadcast: "session-revoked" });
     navigate("/sign-in", { replace: true, bypassDirty: true });
-  }, [clearAccount, navigate, queryClient]);
+  }, [clearAccount, invalidateSessionsRequests, navigate, queryClient]);
 
   const loadSessions = useCallback(async () => {
+    invalidateSessionsRequests();
+    const requestSeq = sessionsRequestSeqRef.current;
     const capturedGen = sessionGeneration;
+    const controller = new AbortController();
+    sessionsAbortRef.current = controller;
+
     setSessionsLoading(true);
     setSessionsError(null);
-    const res = await authApi.listSessions();
-    if (!isCurrentSession(capturedGen)) return;
+
+    const res = await authApi.listSessions(controller.signal);
+    if (
+      requestSeq !== sessionsRequestSeqRef.current ||
+      controller.signal.aborted ||
+      res.aborted ||
+      !isCurrentSession(capturedGen)
+    ) {
+      return;
+    }
+    if (sessionsAbortRef.current === controller) {
+      sessionsAbortRef.current = null;
+    }
     setSessionsLoading(false);
-    setSessionsLoaded(true);
     if (res.status === 401) {
       expireSession();
       return;
@@ -271,19 +309,37 @@ function SecuritySettingsSection({
       return;
     }
     setSessions(res.data.sessions);
-  }, [expireSession, isCurrentSession, sessionGeneration]);
+  }, [expireSession, invalidateSessionsRequests, isCurrentSession, sessionGeneration]);
 
   useEffect(() => {
-    if (!sessionsExpanded || sessionsLoaded) return;
+    if (!sessionsExpanded) {
+      invalidateSessionsRequests();
+      return;
+    }
     let active = true;
+    invalidateSessionsRequests();
+    const requestSeq = sessionsRequestSeqRef.current;
     const capturedGen = sessionGeneration;
+    const controller = new AbortController();
+    sessionsAbortRef.current = controller;
+
     void (async () => {
       setSessionsLoading(true);
       setSessionsError(null);
-      const res = await authApi.listSessions();
-      if (!active || !isCurrentSession(capturedGen)) return;
+      const res = await authApi.listSessions(controller.signal);
+      if (
+        !active ||
+        requestSeq !== sessionsRequestSeqRef.current ||
+        controller.signal.aborted ||
+        res.aborted ||
+        !isCurrentSession(capturedGen)
+      ) {
+        return;
+      }
+      if (sessionsAbortRef.current === controller) {
+        sessionsAbortRef.current = null;
+      }
       setSessionsLoading(false);
-      setSessionsLoaded(true);
       if (res.status === 401) {
         expireSession();
         return;
@@ -296,12 +352,19 @@ function SecuritySettingsSection({
     })();
     return () => {
       active = false;
+      invalidateSessionsRequests();
     };
-  }, [expireSession, isCurrentSession, sessionGeneration, sessionsExpanded, sessionsLoaded]);
+  }, [
+    expireSession,
+    invalidateSessionsRequests,
+    isCurrentSession,
+    sessionGeneration,
+    sessionsExpanded,
+  ]);
 
   const handlePasswordSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (pwSubmittingRef.current) return;
+    if (pwSubmittingRef.current || sessionActionInFlightRef.current) return;
     setPwNotice(null);
     setPwError(null);
 
@@ -318,16 +381,17 @@ function SecuritySettingsSection({
     const capturedGen = sessionGeneration;
     pwSubmittingRef.current = true;
     setPwSubmitting(true);
-    const res = await authApi.changePassword({ currentPassword, newPassword });
-    pwSubmittingRef.current = false;
+    let res;
+    try {
+      res = await authApi.changePassword({ currentPassword, newPassword });
+    } finally {
+      pwSubmittingRef.current = false;
+    }
     if (!isCurrentSession(capturedGen)) return;
     setPwSubmitting(false);
 
     if (res.status === 401) {
-      void queryClient.cancelQueries();
-      queryClient.clear();
-      clearAccount();
-      navigate("/sign-in", { replace: true, bypassDirty: true });
+      expireSession();
       return;
     }
     if (!res.ok) {
@@ -335,62 +399,125 @@ function SecuritySettingsSection({
       return;
     }
 
+    // Invalidate any pre-change session list request immediately so it cannot
+    // restore revoked sessions after the password change commits.
+    invalidateSessionsRequests();
+    setSessionsLoading(false);
+    setSessionsError(null);
+    setSessionsNotice(null);
+    setSessions([]);
     setCurrentPassword("");
     setNewPassword("");
     setPwNotice("Password changed successfully. All other active sessions have been signed out.");
-    if (sessionsLoaded) {
+    if (sessionsExpandedRef.current) {
       await loadSessions();
     }
   };
 
   const handleRevoke = async (session: SessionListItem) => {
-    if (busyId !== null) return;
+    if (sessionActionInFlightRef.current || pwSubmittingRef.current || busyId !== null) return;
     const capturedGen = sessionGeneration;
+    invalidateSessionsRequests();
+    setSessionsLoading(false);
+    sessionActionInFlightRef.current = true;
     setBusyId(session.id);
     setSessionsError(null);
     setSessionsNotice(null);
-    const res = await authApi.revokeSession(session.id);
-    if (!isCurrentSession(capturedGen)) return;
-    setBusyId(null);
+
+    let res;
+    try {
+      res = await authApi.revokeSession(session.id);
+    } catch {
+      if (isCurrentSession(capturedGen)) {
+        setBusyId(null);
+        setSessionsError("Unable to revoke session.");
+      }
+      sessionActionInFlightRef.current = false;
+      return;
+    }
+    if (!isCurrentSession(capturedGen)) {
+      sessionActionInFlightRef.current = false;
+      return;
+    }
 
     if (res.status === 401) {
+      sessionActionInFlightRef.current = false;
+      setBusyId(null);
       expireSession();
       return;
     }
     if (!res.ok) {
+      sessionActionInFlightRef.current = false;
+      setBusyId(null);
       setSessionsError(res.message ?? "Unable to revoke session.");
       return;
     }
     if (session.isCurrent) {
+      sessionActionInFlightRef.current = false;
+      setBusyId(null);
       expireSession();
       return;
     }
+
+    invalidateSessionsRequests();
+    setSessions((prev) => prev.filter((item) => item.id !== session.id));
     setSessionsNotice("Session revoked.");
-    await loadSessions();
+    const refreshPromise = sessionsExpandedRef.current ? loadSessions() : Promise.resolve();
+    sessionActionInFlightRef.current = false;
+    setBusyId(null);
+    await refreshPromise;
   };
 
   const handleRevokeOthers = async () => {
-    if (busyId !== null) return;
+    if (sessionActionInFlightRef.current || pwSubmittingRef.current || busyId !== null) return;
     const capturedGen = sessionGeneration;
+    invalidateSessionsRequests();
+    setSessionsLoading(false);
+    sessionActionInFlightRef.current = true;
     setBusyId("others");
     setSessionsError(null);
     setSessionsNotice(null);
-    const res = await authApi.revokeOtherSessions();
-    if (!isCurrentSession(capturedGen)) return;
-    setBusyId(null);
+
+    let res;
+    try {
+      res = await authApi.revokeOtherSessions();
+    } catch {
+      if (isCurrentSession(capturedGen)) {
+        setBusyId(null);
+        setSessionsError("Unable to revoke other sessions.");
+      }
+      sessionActionInFlightRef.current = false;
+      return;
+    }
+    if (!isCurrentSession(capturedGen)) {
+      sessionActionInFlightRef.current = false;
+      return;
+    }
+
     if (res.status === 401) {
+      sessionActionInFlightRef.current = false;
+      setBusyId(null);
       expireSession();
       return;
     }
     if (!res.ok || !res.data) {
+      sessionActionInFlightRef.current = false;
+      setBusyId(null);
       setSessionsError(res.message ?? "Unable to revoke other sessions.");
       return;
     }
+
+    invalidateSessionsRequests();
+    setSessions((prev) => prev.filter((item) => item.isCurrent));
     setSessionsNotice(`Signed out ${res.data.revokedCount} other session(s).`);
-    await loadSessions();
+    const refreshPromise = sessionsExpandedRef.current ? loadSessions() : Promise.resolve();
+    sessionActionInFlightRef.current = false;
+    setBusyId(null);
+    await refreshPromise;
   };
 
   const otherCount = sessions.filter((s) => !s.isCurrent).length;
+  const isSessionsLoading = sessionsExpanded && sessionsLoading;
 
   return (
     <section id="security" aria-labelledby="security-heading" className={`${CARD_CLASS} space-y-5`}>
@@ -466,7 +593,12 @@ function SecuritySettingsSection({
             />
 
             <div className="pt-1">
-              <Button type="submit" variant="primary" loading={pwSubmitting}>
+              <Button
+                type="submit"
+                variant="primary"
+                loading={pwSubmitting}
+                disabled={busyId !== null}
+              >
                 {pwSubmitting ? "Updating..." : "Update password"}
               </Button>
             </div>
@@ -508,7 +640,7 @@ function SecuritySettingsSection({
                 variant="secondary"
                 size="sm"
                 loading={busyId === "others"}
-                disabled={busyId !== null}
+                disabled={busyId !== null || pwSubmitting || isSessionsLoading}
                 onClick={() => void handleRevokeOthers()}
               >
                 {busyId === "others" ? "Revoking..." : "Sign out other sessions"}
@@ -518,7 +650,18 @@ function SecuritySettingsSection({
 
           {sessionsError ? (
             <Alert tone="error">
-              <p>{sessionsError}</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p>{sessionsError}</p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={isSessionsLoading || busyId !== null}
+                  onClick={() => void loadSessions()}
+                >
+                  Retry
+                </Button>
+              </div>
             </Alert>
           ) : null}
           {sessionsNotice ? (
@@ -527,9 +670,9 @@ function SecuritySettingsSection({
             </Alert>
           ) : null}
 
-          {sessionsLoading ? (
+          {isSessionsLoading ? (
             <p className="text-sm text-ink-muted">Loading active sessions...</p>
-          ) : sessions.length === 0 ? (
+          ) : sessionsError && sessions.length === 0 ? null : sessions.length === 0 ? (
             <p className="text-sm text-ink-muted">No active sessions found.</p>
           ) : (
             <ul className="divide-y divide-border rounded-xl border border-border bg-surface-subtle/40 px-4">
@@ -555,7 +698,7 @@ function SecuritySettingsSection({
                     variant="secondary"
                     size="sm"
                     loading={busyId === session.id}
-                    disabled={busyId !== null}
+                    disabled={busyId !== null || pwSubmitting || isSessionsLoading}
                     onClick={() => void handleRevoke(session)}
                   >
                     {busyId === session.id
