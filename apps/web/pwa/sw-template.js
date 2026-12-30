@@ -9,7 +9,9 @@
  *   responses carrying `private` / `no-store` Cache-Control directives.
  * - Enforces entry, per-asset, and aggregate byte budgets across all write paths.
  * - Never deletes an already-existing cache on failed install.
- * - Never calls `skipWaiting()` or `clients.claim()` automatically; waits safely until clients reopen.
+ * - Never calls `skipWaiting()` unconditionally or `clients.claim()` automatically;
+ *   early activation is strictly gated behind the explicit, protocol-versioned
+ *   cross-client safety probe (`SAVEDUE_ACTIVATE_UPDATE`).
  * - Only deletes obsolete `savedue-static-*` caches owned by SaveDue on activate.
  */
 
@@ -18,6 +20,9 @@ const CACHE_PREFIX = __SAVEDUE_CACHE_PREFIX__;
 const CACHE_NAME = CACHE_PREFIX + BUILD_VERSION;
 const OFFLINE_URL = "/offline.html";
 const OFFLINE_CSP = __SAVEDUE_OFFLINE_CSP__;
+const UPDATE_PROTOCOL_VERSION = 1;
+const UPDATE_PROBE_TIMEOUT_MS = 1500;
+const MAX_CANCELLED_REQUESTS = 64;
 
 const ALLOWED_PATHS = new Set(__SAVEDUE_ALLOWED_PATHS__);
 const NETWORK_FIRST_PATHS = new Set(__SAVEDUE_NETWORK_FIRST_PATHS__);
@@ -205,11 +210,273 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+let activationInProgress = false;
+const cancelledUpdateRequests = new Set();
+
+function recordCancelledUpdateRequest(requestId) {
+  if (typeof requestId !== "string" || requestId.length === 0) return;
+  cancelledUpdateRequests.add(requestId);
+  if (cancelledUpdateRequests.size > MAX_CANCELLED_REQUESTS) {
+    const oldest = cancelledUpdateRequests.values().next().value;
+    if (oldest !== undefined) cancelledUpdateRequests.delete(oldest);
+  }
+}
+
+function probeControlledClient(client, requestId) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let channel = null;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      if (channel && channel.port1) {
+        try {
+          channel.port1.onmessage = null;
+          channel.port1.close();
+        } catch {
+          // Ignore close errors on restricted environments.
+        }
+      }
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      finish({ clientId: client.id, safe: false, reason: "timeout" });
+    }, UPDATE_PROBE_TIMEOUT_MS);
+
+    try {
+      channel = new MessageChannel();
+      channel.port1.onmessage = (probeEvent) => {
+        const reply = probeEvent.data;
+        if (
+          reply &&
+          typeof reply === "object" &&
+          reply.protocolVersion === UPDATE_PROTOCOL_VERSION &&
+          reply.requestId === requestId &&
+          reply.safe === true &&
+          typeof reply.reservationId === "string" &&
+          reply.reservationId.length > 0
+        ) {
+          finish({ clientId: client.id, safe: true, reason: "safe" });
+          return;
+        }
+        finish({
+          clientId: client.id,
+          safe: false,
+          reason:
+            reply && typeof reply === "object" && typeof reply.reason === "string"
+              ? reply.reason
+              : "unsafe",
+        });
+      };
+      client.postMessage(
+        {
+          type: "SAVEDUE_UPDATE_SAFETY_PROBE",
+          protocolVersion: UPDATE_PROTOCOL_VERSION,
+          targetVersion: BUILD_VERSION,
+          requestId,
+        },
+        [channel.port2],
+      );
+    } catch {
+      finish({ clientId: client.id, safe: false, reason: "probe_error" });
+    }
+  });
+}
+
+function releaseClientReservations(clientsList, requestId) {
+  for (const client of clientsList) {
+    try {
+      client.postMessage({
+        type: "SAVEDUE_RELEASE_UPDATE_RESERVATION",
+        protocolVersion: UPDATE_PROTOCOL_VERSION,
+        targetVersion: BUILD_VERSION,
+        requestId,
+      });
+    } catch {
+      // Best-effort release notification.
+    }
+  }
+}
+
+async function handleControlledActivationRequest(event) {
+  const data = event.data;
+  const replyPort = event.ports && event.ports[0];
+  const reply = (payload) => {
+    if (!replyPort) return;
+    try {
+      replyPort.postMessage(payload);
+    } catch {
+      // Ignore closed reply port.
+    }
+  };
+
+  if (
+    !data ||
+    data.protocolVersion !== UPDATE_PROTOCOL_VERSION ||
+    data.targetVersion !== BUILD_VERSION ||
+    typeof data.requestId !== "string" ||
+    data.requestId.length === 0 ||
+    !replyPort
+  ) {
+    reply({
+      ok: false,
+      reason: "invalid_request",
+      protocolVersion: UPDATE_PROTOCOL_VERSION,
+      requestId: data && typeof data.requestId === "string" ? data.requestId : "",
+    });
+    return;
+  }
+
+  const requestId = data.requestId;
+  if (activationInProgress) {
+    reply({
+      ok: false,
+      reason: "already_activating",
+      protocolVersion: UPDATE_PROTOCOL_VERSION,
+      requestId,
+    });
+    return;
+  }
+
+  const senderId = event.source && typeof event.source.id === "string" ? event.source.id : null;
+  if (!senderId || !self.clients || typeof self.clients.matchAll !== "function") {
+    reply({
+      ok: false,
+      reason: "unsupported_clients",
+      protocolVersion: UPDATE_PROTOCOL_VERSION,
+      requestId,
+    });
+    return;
+  }
+
+  activationInProgress = true;
+  cancelledUpdateRequests.delete(requestId);
+  let siblingClients = [];
+
+  try {
+    // Inside a `waiting` service worker, existing tabs are controlled by the ACTIVE
+    // worker (not yet by this waiting worker), so `includeUncontrolled: true` is
+    // required by the W3C Service Worker spec to enumerate and probe every window tab.
+    const initialClients = await self.clients.matchAll({
+      type: "window",
+      includeUncontrolled: true,
+    });
+    if (!Array.isArray(initialClients) || initialClients.length === 0) {
+      reply({
+        ok: false,
+        reason: "no_clients",
+        protocolVersion: UPDATE_PROTOCOL_VERSION,
+        requestId,
+      });
+      return;
+    }
+
+    const senderPresent = initialClients.some((c) => c.id === senderId);
+    if (!senderPresent) {
+      reply({
+        ok: false,
+        reason: "unknown_sender",
+        protocolVersion: UPDATE_PROTOCOL_VERSION,
+        requestId,
+      });
+      return;
+    }
+
+    siblingClients = initialClients.filter((c) => c.id !== senderId);
+    const probeResults = await Promise.all(
+      siblingClients.map((client) => probeControlledClient(client, requestId)),
+    );
+
+    const failed = probeResults.filter((r) => !r.safe);
+    if (failed.length > 0) {
+      releaseClientReservations(siblingClients, requestId);
+      const anyUnresponsive = failed.some(
+        (r) => r.reason === "timeout" || r.reason === "probe_error",
+      );
+      reply({
+        ok: false,
+        reason: anyUnresponsive ? "client_unresponsive" : "clients_blocked",
+        protocolVersion: UPDATE_PROTOCOL_VERSION,
+        requestId,
+      });
+      return;
+    }
+
+    if (cancelledUpdateRequests.has(requestId)) {
+      releaseClientReservations(siblingClients, requestId);
+      reply({
+        ok: false,
+        reason: "cancelled",
+        protocolVersion: UPDATE_PROTOCOL_VERSION,
+        requestId,
+      });
+      return;
+    }
+
+    const finalClients = await self.clients.matchAll({
+      type: "window",
+      includeUncontrolled: true,
+    });
+    const allowedIds = new Set([senderId, ...probeResults.map((r) => r.clientId)]);
+    const unexpectedClient = finalClients.some((c) => !allowedIds.has(c.id));
+    if (unexpectedClient) {
+      releaseClientReservations(siblingClients, requestId);
+      reply({
+        ok: false,
+        reason: "clients_changed",
+        protocolVersion: UPDATE_PROTOCOL_VERSION,
+        requestId,
+      });
+      return;
+    }
+
+    if (cancelledUpdateRequests.has(requestId)) {
+      releaseClientReservations(siblingClients, requestId);
+      reply({
+        ok: false,
+        reason: "cancelled",
+        protocolVersion: UPDATE_PROTOCOL_VERSION,
+        requestId,
+      });
+      return;
+    }
+
+    reply({
+      ok: true,
+      protocolVersion: UPDATE_PROTOCOL_VERSION,
+      requestId,
+      version: BUILD_VERSION,
+    });
+    await self.skipWaiting();
+  } catch {
+    releaseClientReservations(siblingClients, requestId);
+    reply({
+      ok: false,
+      reason: "activation_error",
+      protocolVersion: UPDATE_PROTOCOL_VERSION,
+      requestId,
+    });
+  } finally {
+    activationInProgress = false;
+    cancelledUpdateRequests.delete(requestId);
+  }
+}
+
 self.addEventListener("message", (event) => {
   const data = event.data;
   if (!data || typeof data !== "object") return;
   if (data.type === "GET_VERSION" && event.ports && event.ports[0]) {
     event.ports[0].postMessage({ version: BUILD_VERSION, cacheName: CACHE_NAME });
+    return;
+  }
+  if (data.type === "SAVEDUE_CANCEL_UPDATE_RESERVATION") {
+    recordCancelledUpdateRequest(data.requestId);
+    return;
+  }
+  if (data.type === "SAVEDUE_ACTIVATE_UPDATE") {
+    event.waitUntil(handleControlledActivationRequest(event));
   }
 });
 

@@ -24,6 +24,7 @@ import { buttonClassName } from "../components/ui/button-styles.js";
 import { FormField, TextInput } from "../components/ui/Field.js";
 import { Link } from "../router.js";
 import { useRouter } from "../router-hooks.js";
+import { useTrackActiveOperation, useTrackUnsavedWork } from "../lib/pwa-update-safety.js";
 
 const CARD_CLASS = "sd-auth-card mx-auto w-full max-w-md p-6 sm:p-8";
 const LINK_CLASS =
@@ -127,6 +128,8 @@ export function RegisterPage() {
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  useTrackUnsavedWork("auth-register", Boolean(name || email || password));
+  useTrackActiveOperation("auth-register-submit", submitting);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -256,6 +259,8 @@ export function SignInPage() {
   const [retryingSignOut, setRetryingSignOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [needsVerification, setNeedsVerification] = useState(false);
+  useTrackUnsavedWork("auth-signin", Boolean(email || password));
+  useTrackActiveOperation("auth-signin-submit", submitting || retryingSignOut);
 
   const handleRetrySignOut = async () => {
     setRetryingSignOut(true);
@@ -411,6 +416,8 @@ export function VerifyEmailPendingPage() {
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  useTrackUnsavedWork("auth-verify-pending", Boolean(email));
+  useTrackActiveOperation("auth-verify-pending-submit", submitting);
 
   const handleResend = async (e: FormEvent) => {
     e.preventDefault();
@@ -548,6 +555,8 @@ export function ForgotPasswordPage() {
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  useTrackUnsavedWork("auth-forgot-password", Boolean(email));
+  useTrackActiveOperation("auth-forgot-password-submit", submitting);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -634,6 +643,8 @@ export function ResetPasswordPage() {
   const [error, setError] = useState<string | null>(() =>
     initialParams.get("error") ? "This reset link is invalid or has expired." : null,
   );
+  useTrackUnsavedWork("auth-reset-password", Boolean(newPassword));
+  useTrackActiveOperation("auth-reset-password-submit", submitting);
   const activeTokenRef = useRef<string>(token);
   const navGenRef = useRef(0);
   const opSeqRef = useRef(0);

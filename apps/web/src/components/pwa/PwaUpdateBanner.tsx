@@ -1,34 +1,92 @@
-import { usePwaUpdate } from "../../lib/pwa.js";
-import { IconClose } from "../ui/Icons.js";
+import { useState } from "react";
+import { useAuth } from "../../auth-hooks.js";
+import { isAuthenticatedWorkspaceRoute, usePwaUpdate } from "../../lib/pwa.js";
+import { useRouter } from "../../router-hooks.js";
+import { Button } from "../ui/Button.js";
+import { ConfirmDialog } from "../ui/Modal.js";
 
 /**
- * Calm, non-blocking update notification placed in normal document flow so it
+ * Compact, non-blocking update notification placed in normal document flow so it
  * never overlaps the floating Quick Save panel, mobile drawers, or active forms.
+ *
+ * Visibility policy:
+ * - Never displayed on the public homepage (`/`) or unauthenticated auth pages.
+ * - Displayed inside authenticated workspace routes (`/app*`, `/settings*`) only
+ *   when a waiting update cannot safely activate automatically.
  */
 export function PwaUpdateBanner() {
-  const { updateAvailable, dismiss } = usePwaUpdate();
+  const { status } = useAuth();
+  const { location } = useRouter();
+  const { updateAvailable, updating, updateMessage, updateNow, dismiss } = usePwaUpdate();
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
-  if (!updateAvailable) return null;
+  const inWorkspace =
+    status === "authenticated" && isAuthenticatedWorkspaceRoute(location.pathname);
+
+  if (!updateAvailable || !inWorkspace) return null;
+
+  const handleUpdateNow = async () => {
+    const result = await updateNow();
+    if (result.outcome === "confirm_discard") {
+      setConfirmDiscardOpen(true);
+    }
+  };
+
+  const handleConfirmDiscard = async () => {
+    setConfirmDiscardOpen(false);
+    await updateNow({ allowDiscardLocal: true });
+  };
 
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="border-b-2 border-ink bg-brand-yellow-soft px-4 py-2.5 text-ink"
-    >
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
-        <p className="text-sm font-medium text-ink">
-          A new version of SaveDue is ready. Save your work and reopen SaveDue to update.
-        </p>
-        <button
-          type="button"
-          onClick={dismiss}
-          aria-label="Dismiss update notice"
-          className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-ink/25 bg-surface text-ink hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-        >
-          <IconClose className="h-4 w-4" />
-        </button>
+    <>
+      <div
+        role="status"
+        aria-live="polite"
+        className="border-b-2 border-ink bg-brand-yellow-soft px-4 py-2.5 text-ink"
+      >
+        <div className="mx-auto flex max-w-7xl flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-ink">
+              A new version of SaveDue is available. Save any unfinished work before updating.
+            </p>
+            {updateMessage ? (
+              <p className="mt-1 text-xs font-medium text-ink-secondary">{updateMessage}</p>
+            ) : null}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={updating}
+              onClick={() => void handleUpdateNow()}
+            >
+              Update now
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={updating}
+              onClick={dismiss}
+            >
+              Later
+            </Button>
+          </div>
+        </div>
       </div>
-    </div>
+
+      <ConfirmDialog
+        open={confirmDiscardOpen}
+        title="Discard unsaved work and update?"
+        description="You have unsaved changes in this tab. Updating now will discard them and reload SaveDue."
+        confirmLabel="Discard and update"
+        cancelLabel="Cancel"
+        destructive
+        busy={updating}
+        onCancel={() => setConfirmDiscardOpen(false)}
+        onConfirm={() => void handleConfirmDiscard()}
+      />
+    </>
   );
 }

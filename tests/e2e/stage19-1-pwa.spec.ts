@@ -622,43 +622,102 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
     await expect(qsDraft.getByLabel(/Private note/i)).toHaveValue(draftNote);
     await expect(
       pageA.getByRole("status").filter({
-        hasText: "A new version of SaveDue is ready. Save your work and reopen SaveDue to update.",
+        hasText: "A new version of SaveDue is available. Save any unfinished work before updating.",
       }),
     ).toBeVisible();
+    await expect(pageA.getByRole("button", { name: "Update now" })).toBeVisible();
+    await expect(pageA.getByRole("button", { name: "Later" })).toBeVisible();
     // Confirm Build A's cache remains intact during waiting period and draft was NOT submitted unexpectedly.
     const waitingCaches = await pageA.evaluate(() => caches.keys());
     expect(waitingCaches).toContain(`savedue-static-${buildA.buildVersion}`);
     expect(waitingCaches).toContain(`savedue-static-${buildB.buildVersion}`);
     await expect(pageA.getByText("unsaved-draft.example.invalid")).toHaveCount(0);
 
-    // Screenshot update banner cleanly on public page without altering Tab A draft.
-    const pageB = await ctx.newPage();
-    await pageB.goto(`${UPGRADE_ORIGIN_URL}/`);
-    await expect(
-      pageB.getByRole("status").filter({
-        hasText: "A new version of SaveDue is ready. Save your work and reopen SaveDue to update.",
-      }),
-    ).toBeVisible();
-    await pageB.screenshot({
+    // Capture the updated authenticated workspace banner screenshot.
+    await pageA.screenshot({
       path: path.join(SCREENSHOTS_DIR, "07-update-banner-desktop.png"),
       fullPage: false,
     });
 
-    // Close all controlled clients so Build B activates and deletes Build A cache (preserving unrelated cache).
-    await pageA.close();
-    await pageB.close();
-    const pageC = await ctx.newPage();
-    await pageC.goto(`${UPGRADE_ORIGIN_URL}/`);
+    // Verify public homepage NEVER shows the update banner while Tab A holds unsaved work
+    // and never force-reloads Tab A.
+    const pageB = await ctx.newPage();
+    await pageB.goto(`${UPGRADE_ORIGIN_URL}/`);
+    await expect(
+      pageB.getByRole("heading", { level: 1, name: /You saved it for a reason/i }),
+    ).toBeVisible();
+    await expect(
+      pageB.getByText(
+        "A new version of SaveDue is available. Save any unfinished work before updating.",
+      ),
+    ).toHaveCount(0);
+    // Tab A draft and sentinel remain intact.
+    expect(
+      await pageA.evaluate(
+        () => (window as unknown as { __sdNoReloadSentinel?: string }).__sdNoReloadSentinel,
+      ),
+    ).toBe("alive");
+    await expect(qsDraft.getByLabel(/Link URL/i)).toHaveValue(draftUrl);
+
+    // Verify Update now confirmation dialog and Later dismissal on Tab A preserve draft.
+    await pageA.getByRole("button", { name: "Update now" }).click();
+    await expect(
+      pageA.getByRole("heading", { name: "Discard unsaved work and update?" }),
+    ).toBeVisible();
+    await pageA.getByRole("button", { name: "Cancel" }).click();
+    await expect(qsDraft.getByLabel(/Link URL/i)).toHaveValue(draftUrl);
+    await pageA.getByRole("button", { name: "Later" }).click();
+    await expect(
+      pageA.getByText(
+        "A new version of SaveDue is available. Save any unfinished work before updating.",
+      ),
+    ).toHaveCount(0);
+    await expect(qsDraft.getByLabel(/Link URL/i)).toHaveValue(draftUrl);
+
+    // Discard draft in Tab A -> both clean tabs (Tab A + homepage Tab B) now seamlessly
+    // auto-activate Build B, reload onto Build B, and clean up Build A cache (preserving unrelated cache)!
+    await qsDraft.getByRole("button", { name: "Discard draft" }).click();
     await expect
-      .poll(async () => pageC.evaluate(() => caches.keys()), { timeout: 15_000 })
-      .toEqual(
-        expect.arrayContaining([`savedue-static-${buildB.buildVersion}`, "unrelated-origin-cache"]),
-      );
-    const finalCaches = await pageC.evaluate(() => caches.keys());
+      .poll(
+        async () => {
+          try {
+            const keys = await pageB.evaluate(() => caches.keys());
+            return (
+              keys.includes(`savedue-static-${buildB.buildVersion}`) &&
+              keys.includes("unrelated-origin-cache") &&
+              !keys.includes(`savedue-static-${buildA.buildVersion}`)
+            );
+          } catch {
+            // Expected transiently while pageB reloads onto Build B after controllerchange.
+            return false;
+          }
+        },
+        { timeout: 15_000, message: "Expected Build B to activate and delete Build A cache" },
+      )
+      .toBe(true);
+    // Confirm Tab A actually reloaded onto Build B (original window sentinel cleared).
+    await expect
+      .poll(
+        async () => {
+          try {
+            return await pageA.evaluate(
+              () => (window as unknown as { __sdNoReloadSentinel?: string }).__sdNoReloadSentinel,
+            );
+          } catch {
+            return "navigating";
+          }
+        },
+        { timeout: 10_000, message: "Expected clean Tab A to reload onto Build B" },
+      )
+      .toBeUndefined();
+    const finalCaches = await pageB.evaluate(() => caches.keys());
     expect(finalCaches).not.toContain(`savedue-static-${buildA.buildVersion}`);
+    expect(finalCaches).toContain(`savedue-static-${buildB.buildVersion}`);
     expect(finalCaches).toContain("unrelated-origin-cache");
 
     // Verify failed Build C update (missing precache asset) leaves Build B active & intact and removes partial Build C cache.
+    const pageC = pageB;
+    await pageA.close();
     const brokenAsset = path.join(upgradeDistDir, "assets", "missing-buildc.js");
     fs.writeFileSync(brokenAsset, "/* build-c-broken */", "utf8");
     const buildC = emitServiceWorker(upgradeDistDir);

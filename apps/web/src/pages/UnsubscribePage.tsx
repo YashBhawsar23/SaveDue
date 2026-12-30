@@ -5,6 +5,7 @@ import { buttonClassName } from "../components/ui/button-styles.js";
 import { notificationsApi } from "../lib/notifications-api.js";
 import { Link } from "../router.js";
 import { useRouter } from "../router-hooks.js";
+import { useTrackActiveOperation } from "../lib/pwa-update-safety.js";
 
 type LookupResult =
   | { gen: number; token: string; kind: "valid" }
@@ -36,6 +37,7 @@ export function UnsubscribePage() {
   const opSeqRef = useRef<number>(0);
   const [lookupResult, setLookupResult] = useState<LookupResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  useTrackActiveOperation("unsubscribe-submit", submitting);
   const [confirmedFor, setConfirmedFor] = useState<{ gen: number; token: string } | null>(null);
   const [submitErrorFor, setSubmitErrorFor] = useState<{
     gen: number;

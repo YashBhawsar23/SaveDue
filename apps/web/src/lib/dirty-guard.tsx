@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ConfirmDialog } from "../components/ui/Modal.js";
 import { DirtyGuardContext, type ConfirmNavigationCallbacks } from "./dirty-guard-hooks.js";
+import { useTrackUnsavedWork } from "./pwa-update-safety.js";
 
 interface PendingNavigation {
   onProceed: () => void;
@@ -11,6 +12,7 @@ interface PendingNavigation {
 export function DirtyGuardProvider({ children }: { children: ReactNode }) {
   const dirtyRef = useRef(false);
   const [dirtyActive, setDirtyActive] = useState(false);
+  useTrackUnsavedWork("dirty-guard", dirtyActive);
   const [pendingNav, setPendingNav] = useState<PendingNavigation | null>(null);
   const pendingNavRef = useRef<PendingNavigation | null>(null);
 

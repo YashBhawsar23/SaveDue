@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
+import {
+  getLocalUpdateSafety,
+  releaseLocalUpdateReservation,
+  reserveLocalUpdateActivation,
+  setUpdateReservationCancelHandler,
+  subscribeUpdateSafety,
+} from "./pwa-update-safety.js";
 
 export interface BeforeInstallPromptEvent extends Event {
   readonly platforms?: string[];
@@ -18,9 +25,46 @@ export interface PwaInstallState {
   triggerInstall: () => Promise<void>;
 }
 
+export type PwaUpdateBlockedReason =
+  | "local_dirty"
+  | "local_busy"
+  | "clients_blocked"
+  | "client_unresponsive"
+  | "clients_changed"
+  | "already_activating"
+  | "cancelled"
+  | "unsupported"
+  | null;
+
+export type PwaUpdateNowResult =
+  | { outcome: "activating" }
+  | { outcome: "confirm_discard" }
+  | { outcome: "busy" }
+  | { outcome: "blocked_other_tabs"; reason: PwaUpdateBlockedReason }
+  | { outcome: "unavailable" };
+
 export interface PwaUpdateState {
   updateAvailable: boolean;
+  blockedReason: PwaUpdateBlockedReason;
+  updating: boolean;
+  updateMessage: string | null;
+  updateNow: (options?: { allowDiscardLocal?: boolean }) => Promise<PwaUpdateNowResult>;
   dismiss: () => void;
+}
+
+export const UPDATE_PROTOCOL_VERSION = 1;
+const RELOADED_VERSION_STORAGE_KEY = "savedue-sw-reloaded-version";
+const GET_VERSION_TIMEOUT_MS = 1_000;
+const ACTIVATE_REQUEST_TIMEOUT_MS = 3_500;
+const AUTO_RETRY_DEBOUNCE_MS = 500;
+
+export function isAuthenticatedWorkspaceRoute(pathname: string): boolean {
+  return (
+    pathname === "/app" ||
+    pathname.startsWith("/app/") ||
+    pathname === "/settings" ||
+    pathname.startsWith("/settings/")
+  );
 }
 
 // Keep the latest native deferred install prompt strictly in memory (never persisted)
@@ -34,10 +78,479 @@ let promptInFlight = false;
 let listenersInitialized = false;
 const promptSubscribers = new Set<() => void>();
 
-function notifyPromptSubscribers() {
-  for (const cb of promptSubscribers) {
+// Update coordinator state (strictly in memory except the non-sensitive 16-hex
+// public build version written to sessionStorage solely to prevent reload loops).
+let updateCoordinatorInitialized = false;
+let hadControllerOnBoot = false;
+let hasReloadedForUpdate = false;
+let forceConfirmedReload = false;
+let reloadTargetVersion: string | null = null;
+let waitingWorkerRef: ServiceWorker | null = null;
+let waitingVersionRef: string | null = null;
+let waitingAvailable = false;
+let dismissedVersion: string | null = null;
+let blockedReasonState: PwaUpdateBlockedReason = null;
+let activationRequestInFlight = false;
+let autoRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let updateRequestCounter = 0;
+let lastAutoAttemptAt = 0;
+const updateCleanups: Array<() => void> = [];
+const updateSubscribers = new Set<() => void>();
+let reloadExecutor: () => void = () => {
+  if (typeof window !== "undefined") {
+    window.location.reload();
+  }
+};
+
+function notifyUpdateSubscribers() {
+  for (const cb of updateSubscribers) {
     cb();
   }
+}
+
+function nextRequestId(): string {
+  updateRequestCounter += 1;
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${crypto.randomUUID()}-${updateRequestCounter}`;
+  }
+  return `req-${Date.now()}-${updateRequestCounter}`;
+}
+
+function readReloadedVersionGuard(): string | null {
+  try {
+    return window.sessionStorage.getItem(RELOADED_VERSION_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeReloadedVersionGuard(version: string): void {
+  try {
+    window.sessionStorage.setItem(RELOADED_VERSION_STORAGE_KEY, version);
+  } catch {
+    // Ignore storage access restrictions (e.g. private browsing modes).
+  }
+}
+
+function mapSwBlockedReason(reason: unknown): PwaUpdateBlockedReason {
+  switch (reason) {
+    case "clients_blocked":
+      return "clients_blocked";
+    case "client_unresponsive":
+      return "client_unresponsive";
+    case "clients_changed":
+      return "clients_changed";
+    case "already_activating":
+      return "already_activating";
+    case "cancelled":
+      return "cancelled";
+    default:
+      return "unsupported";
+  }
+}
+
+function queryWorkerVersion(worker: ServiceWorker): Promise<string | null> {
+  if (typeof worker.postMessage !== "function" || typeof MessageChannel === "undefined") {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let channel: MessageChannel | null = null;
+    const finish = (version: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (channel) {
+        try {
+          channel.port1.onmessage = null;
+          channel.port1.close();
+        } catch {
+          // Ignore close errors.
+        }
+      }
+      resolve(version);
+    };
+    const timer = setTimeout(() => finish(null), GET_VERSION_TIMEOUT_MS);
+    try {
+      channel = new MessageChannel();
+      channel.port1.onmessage = (ev) => {
+        const version =
+          ev.data && typeof ev.data === "object" && typeof ev.data.version === "string"
+            ? ev.data.version
+            : null;
+        finish(version && version.length > 0 ? version : null);
+      };
+      worker.postMessage({ type: "GET_VERSION" }, [channel.port2]);
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+function sendCancelReservationToWorker(requestId: string): void {
+  const target = waitingWorkerRef;
+  if (!target || typeof target.postMessage !== "function") return;
+  try {
+    target.postMessage({
+      type: "SAVEDUE_CANCEL_UPDATE_RESERVATION",
+      protocolVersion: UPDATE_PROTOCOL_VERSION,
+      requestId,
+    });
+  } catch {
+    // Best-effort cancellation.
+  }
+}
+
+function sendActivationRequest(
+  worker: ServiceWorker,
+  targetVersion: string,
+  requestId: string,
+): Promise<{ ok: true } | { ok: false; reason: PwaUpdateBlockedReason }> {
+  if (typeof worker.postMessage !== "function" || typeof MessageChannel === "undefined") {
+    return Promise.resolve({ ok: false, reason: "unsupported" });
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let channel: MessageChannel | null = null;
+    const finish = (res: { ok: true } | { ok: false; reason: PwaUpdateBlockedReason }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (channel) {
+        try {
+          channel.port1.onmessage = null;
+          channel.port1.close();
+        } catch {
+          // Ignore close errors.
+        }
+      }
+      resolve(res);
+    };
+    const timer = setTimeout(
+      () => finish({ ok: false, reason: "client_unresponsive" }),
+      ACTIVATE_REQUEST_TIMEOUT_MS,
+    );
+    try {
+      channel = new MessageChannel();
+      channel.port1.onmessage = (ev) => {
+        const reply = ev.data;
+        if (
+          reply &&
+          typeof reply === "object" &&
+          reply.protocolVersion === UPDATE_PROTOCOL_VERSION &&
+          reply.requestId === requestId &&
+          reply.ok === true
+        ) {
+          finish({ ok: true });
+          return;
+        }
+        finish({
+          ok: false,
+          reason:
+            reply && typeof reply === "object" ? mapSwBlockedReason(reply.reason) : "unsupported",
+        });
+      };
+      worker.postMessage(
+        {
+          type: "SAVEDUE_ACTIVATE_UPDATE",
+          protocolVersion: UPDATE_PROTOCOL_VERSION,
+          targetVersion,
+          requestId,
+        },
+        [channel.port2],
+      );
+    } catch {
+      finish({ ok: false, reason: "unsupported" });
+    }
+  });
+}
+
+async function attemptActivation(options: {
+  mode: "auto" | "manual";
+  allowDiscardLocal?: boolean;
+}): Promise<PwaUpdateNowResult> {
+  const worker = waitingWorkerRef;
+  if (!worker || !waitingAvailable) {
+    return { outcome: "unavailable" };
+  }
+  if (activationRequestInFlight) {
+    return { outcome: "activating" };
+  }
+
+  const safety = getLocalUpdateSafety();
+  if (safety.busy) {
+    blockedReasonState = "local_busy";
+    notifyUpdateSubscribers();
+    return { outcome: "busy" };
+  }
+
+  const allowDiscard = Boolean(options.allowDiscardLocal);
+  if (safety.dirty && !allowDiscard) {
+    blockedReasonState = "local_dirty";
+    notifyUpdateSubscribers();
+    return options.mode === "manual"
+      ? { outcome: "confirm_discard" }
+      : { outcome: "blocked_other_tabs", reason: "local_dirty" };
+  }
+
+  let version = waitingVersionRef;
+  if (!version) {
+    version = await queryWorkerVersion(worker);
+    if (worker === waitingWorkerRef) {
+      waitingVersionRef = version;
+    }
+  }
+  if (!version) {
+    blockedReasonState = "unsupported";
+    notifyUpdateSubscribers();
+    return { outcome: "blocked_other_tabs", reason: "unsupported" };
+  }
+
+  // Re-check local safety after awaiting version query.
+  const safetyAfter = getLocalUpdateSafety();
+  if (safetyAfter.busy) {
+    blockedReasonState = "local_busy";
+    notifyUpdateSubscribers();
+    return { outcome: "busy" };
+  }
+  if (safetyAfter.dirty && !allowDiscard) {
+    blockedReasonState = "local_dirty";
+    notifyUpdateSubscribers();
+    return options.mode === "manual"
+      ? { outcome: "confirm_discard" }
+      : { outcome: "blocked_other_tabs", reason: "local_dirty" };
+  }
+
+  const requestId = nextRequestId();
+  reloadTargetVersion = version;
+  if (allowDiscard) {
+    forceConfirmedReload = true;
+  } else {
+    reserveLocalUpdateActivation(requestId, version);
+  }
+
+  activationRequestInFlight = true;
+  notifyUpdateSubscribers();
+  let result: { ok: true } | { ok: false; reason: PwaUpdateBlockedReason };
+  try {
+    result = await sendActivationRequest(worker, version, requestId);
+  } finally {
+    activationRequestInFlight = false;
+  }
+
+  if (!result.ok) {
+    if (allowDiscard) forceConfirmedReload = false;
+    releaseLocalUpdateReservation(requestId);
+    blockedReasonState = result.reason;
+    notifyUpdateSubscribers();
+    return { outcome: "blocked_other_tabs", reason: result.reason };
+  }
+
+  blockedReasonState = null;
+  notifyUpdateSubscribers();
+  return { outcome: "activating" };
+}
+
+function scheduleAutoActivationAttempt(immediate = false) {
+  if (!waitingAvailable || !waitingWorkerRef || activationRequestInFlight) return;
+  if (autoRetryTimer !== null) {
+    clearTimeout(autoRetryTimer);
+    autoRetryTimer = null;
+  }
+  const now = Date.now();
+  const minInterval = immediate ? 0 : AUTO_RETRY_DEBOUNCE_MS;
+  if (!immediate && now - lastAutoAttemptAt < minInterval) {
+    autoRetryTimer = setTimeout(() => {
+      autoRetryTimer = null;
+      lastAutoAttemptAt = Date.now();
+      void attemptActivation({ mode: "auto" });
+    }, AUTO_RETRY_DEBOUNCE_MS);
+    return;
+  }
+  lastAutoAttemptAt = now;
+  void attemptActivation({ mode: "auto" });
+}
+
+async function handleWaitingWorkerDetected(worker: ServiceWorker | null) {
+  if (!worker) return;
+  if (typeof navigator === "undefined" || !navigator.serviceWorker?.controller) {
+    return;
+  }
+  const isNewWorker = waitingWorkerRef !== worker;
+  waitingWorkerRef = worker;
+  waitingAvailable = true;
+
+  if (isNewWorker) {
+    waitingVersionRef = await queryWorkerVersion(worker);
+    // Reset prior dismissal only when a genuinely newer version arrives.
+    if (waitingVersionRef && dismissedVersion && dismissedVersion !== waitingVersionRef) {
+      dismissedVersion = null;
+    }
+  }
+
+  notifyUpdateSubscribers();
+  scheduleAutoActivationAttempt(true);
+}
+
+function handleSwMessage(event: MessageEvent) {
+  const data = event.data;
+  if (!data || typeof data !== "object") return;
+
+  if (data.type === "SAVEDUE_UPDATE_SAFETY_PROBE") {
+    const replyPort = event.ports?.[0];
+    if (!replyPort) return;
+    if (
+      data.protocolVersion !== UPDATE_PROTOCOL_VERSION ||
+      typeof data.requestId !== "string" ||
+      data.requestId.length === 0 ||
+      typeof data.targetVersion !== "string" ||
+      data.targetVersion.length === 0
+    ) {
+      replyPort.postMessage({
+        protocolVersion: UPDATE_PROTOCOL_VERSION,
+        requestId: typeof data.requestId === "string" ? data.requestId : "",
+        safe: false,
+        reason: "invalid_probe",
+      });
+      return;
+    }
+
+    const safety = getLocalUpdateSafety();
+    if (!safety.safe) {
+      replyPort.postMessage({
+        protocolVersion: UPDATE_PROTOCOL_VERSION,
+        requestId: data.requestId,
+        safe: false,
+        reason: safety.busy ? "busy" : "dirty",
+      });
+      return;
+    }
+
+    const reservationId = nextRequestId();
+    reserveLocalUpdateActivation(reservationId, data.targetVersion);
+    reloadTargetVersion = data.targetVersion;
+    replyPort.postMessage({
+      protocolVersion: UPDATE_PROTOCOL_VERSION,
+      requestId: data.requestId,
+      safe: true,
+      reservationId,
+    });
+    return;
+  }
+
+  if (data.type === "SAVEDUE_RELEASE_UPDATE_RESERVATION") {
+    releaseLocalUpdateReservation();
+  }
+}
+
+function handleControllerChange() {
+  if (!hadControllerOnBoot || hasReloadedForUpdate) return;
+  const safety = getLocalUpdateSafety();
+  if (!forceConfirmedReload && !safety.safe) {
+    // Stay safe: never discard unsaved user work or interrupt an active request.
+    blockedReasonState = safety.busy ? "local_busy" : "local_dirty";
+    waitingAvailable = true;
+    notifyUpdateSubscribers();
+    return;
+  }
+
+  const versionKey = reloadTargetVersion ?? waitingVersionRef ?? "unknown";
+  if (versionKey !== "unknown" && readReloadedVersionGuard() === versionKey) {
+    return;
+  }
+
+  hasReloadedForUpdate = true;
+  if (versionKey !== "unknown") {
+    writeReloadedVersionGuard(versionKey);
+  }
+  reloadExecutor();
+}
+
+/**
+ * Idempotently initializes the cross-tab safe PWA update coordinator once per
+ * document lifecycle. Safe under React StrictMode and multiple mounts.
+ */
+export function initPwaUpdateCoordinator(): void {
+  if (
+    updateCoordinatorInitialized ||
+    typeof window === "undefined" ||
+    typeof navigator === "undefined" ||
+    !("serviceWorker" in navigator)
+  ) {
+    return;
+  }
+  updateCoordinatorInitialized = true;
+  hadControllerOnBoot = Boolean(navigator.serviceWorker.controller);
+
+  setUpdateReservationCancelHandler(sendCancelReservationToWorker);
+
+  const sw = navigator.serviceWorker;
+  const onMessage = (event: MessageEvent) => handleSwMessage(event);
+  sw.addEventListener?.("message", onMessage);
+  updateCleanups.push(() => sw.removeEventListener?.("message", onMessage));
+
+  const onCtrlChange = () => handleControllerChange();
+  sw.addEventListener?.("controllerchange", onCtrlChange);
+  updateCleanups.push(() => sw.removeEventListener?.("controllerchange", onCtrlChange));
+
+  // Re-evaluate safe silent auto-activation when local drafts clear or submissions complete.
+  let prevSafe = getLocalUpdateSafety().safe;
+  const unsubscribeSafety = subscribeUpdateSafety((snap) => {
+    const transitionedToSafe = !prevSafe && snap.safe;
+    prevSafe = snap.safe;
+    if (waitingAvailable && transitionedToSafe) {
+      scheduleAutoActivationAttempt(false);
+    } else if (waitingAvailable) {
+      blockedReasonState = snap.busy ? "local_busy" : snap.dirty ? "local_dirty" : null;
+      notifyUpdateSubscribers();
+    }
+  });
+  updateCleanups.push(unsubscribeSafety);
+
+  const onVisibilityOrFocus = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    if (waitingAvailable && getLocalUpdateSafety().safe) {
+      scheduleAutoActivationAttempt(false);
+    }
+  };
+  window.addEventListener("focus", onVisibilityOrFocus);
+  document.addEventListener("visibilitychange", onVisibilityOrFocus);
+  updateCleanups.push(() => {
+    window.removeEventListener("focus", onVisibilityOrFocus);
+    document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+  });
+
+  const watchInstallingWorker = (worker: ServiceWorker | null) => {
+    if (!worker) return;
+    const onStateChange = () => {
+      if (worker.state === "installed" && navigator.serviceWorker.controller) {
+        void handleWaitingWorkerDetected(worker);
+      }
+    };
+    worker.addEventListener?.("statechange", onStateChange);
+    updateCleanups.push(() => worker.removeEventListener?.("statechange", onStateChange));
+    onStateChange();
+  };
+
+  const attachRegistration = (registration: ServiceWorkerRegistration | undefined) => {
+    if (!registration) return;
+    if (registration.waiting && navigator.serviceWorker.controller) {
+      void handleWaitingWorkerDetected(registration.waiting);
+    }
+    if (registration.installing) {
+      watchInstallingWorker(registration.installing);
+    }
+    const onUpdateFound = () => {
+      watchInstallingWorker(registration.installing);
+    };
+    registration.addEventListener?.("updatefound", onUpdateFound);
+    updateCleanups.push(() => registration.removeEventListener?.("updatefound", onUpdateFound));
+  };
+
+  navigator.serviceWorker
+    .getRegistration("/")
+    .then((reg) => attachRegistration(reg))
+    .catch(() => {});
 }
 
 function handleBeforeInstallPrompt(event: Event) {
@@ -58,6 +571,12 @@ function handleAppInstalled() {
   installOutcome = "accepted";
   installErrorMessage = null;
   notifyPromptSubscribers();
+}
+
+function notifyPromptSubscribers() {
+  for (const cb of promptSubscribers) {
+    cb();
+  }
 }
 
 /**
@@ -84,6 +603,40 @@ export function __resetPwaPromptStateForTests(): void {
   installErrorMessage = null;
   promptInFlight = false;
   promptSubscribers.clear();
+
+  for (const fn of updateCleanups.splice(0, updateCleanups.length)) {
+    fn();
+  }
+  if (autoRetryTimer !== null) {
+    clearTimeout(autoRetryTimer);
+    autoRetryTimer = null;
+  }
+  setUpdateReservationCancelHandler(null);
+  releaseLocalUpdateReservation();
+  updateCoordinatorInitialized = false;
+  hadControllerOnBoot = false;
+  hasReloadedForUpdate = false;
+  forceConfirmedReload = false;
+  reloadTargetVersion = null;
+  waitingWorkerRef = null;
+  waitingVersionRef = null;
+  waitingAvailable = false;
+  dismissedVersion = null;
+  blockedReasonState = null;
+  activationRequestInFlight = false;
+  updateRequestCounter = 0;
+  lastAutoAttemptAt = 0;
+  updateSubscribers.clear();
+  reloadExecutor = () => {
+    if (typeof window !== "undefined") {
+      window.location.reload();
+    }
+  };
+}
+
+/** Reload hook strictly for unit test isolation. */
+export function __setPwaReloadExecutorForTests(fn: () => void): void {
+  reloadExecutor = fn;
 }
 
 export function detectStandaloneMode(
@@ -147,6 +700,8 @@ export function registerServiceWorker(): Promise<ServiceWorkerRegistration | nul
   if (!canRegisterServiceWorker()) {
     return Promise.resolve(null);
   }
+
+  initPwaUpdateCoordinator();
 
   const doRegister = () =>
     navigator.serviceWorker
@@ -256,77 +811,72 @@ export function usePwaInstall(): PwaInstallState {
 }
 
 /**
- * Observes waiting service worker updates safely without auto-activating or
- * reloading active clients (protecting unsaved forms, notes, and Quick Save drafts).
+ * Coordinates safe service worker updates with the waiting worker.
+ * Only surfaces `updateAvailable` when a waiting update exists AND could not
+ * be activated silently without risking unsaved work or active requests.
  */
 export function usePwaUpdate(): PwaUpdateState {
-  const [updateAvailable, setUpdateAvailable] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
+  const [available, setAvailable] = useState(
+    () =>
+      waitingAvailable &&
+      blockedReasonState !== null &&
+      (waitingVersionRef === null || dismissedVersion !== waitingVersionRef),
+  );
+  const [blockedReason, setBlockedReason] = useState<PwaUpdateBlockedReason>(
+    () => blockedReasonState,
+  );
+  const [updating, setUpdating] = useState(() => activationRequestInFlight);
+  const [updateMessage, setUpdateMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (
-      typeof window === "undefined" ||
-      typeof navigator === "undefined" ||
-      !("serviceWorker" in navigator)
-    ) {
-      return;
-    }
+    initPwaUpdateCoordinator();
 
-    let cancelled = false;
-    const cleanups: Array<() => void> = [];
-
-    const markUpdateReady = () => {
-      if (!cancelled) {
-        setUpdateAvailable(true);
-      }
+    const sync = () => {
+      const isDismissed =
+        dismissedVersion !== null &&
+        (waitingVersionRef === null
+          ? dismissedVersion === "__unknown__"
+          : dismissedVersion === waitingVersionRef);
+      setAvailable(waitingAvailable && blockedReasonState !== null && !isDismissed);
+      setBlockedReason(blockedReasonState);
+      setUpdating(activationRequestInFlight);
     };
 
-    const watchInstallingWorker = (worker: ServiceWorker | null) => {
-      if (!worker) return;
-      const onStateChange = () => {
-        if (worker.state === "installed" && navigator.serviceWorker.controller) {
-          markUpdateReady();
-        }
-      };
-      worker.addEventListener("statechange", onStateChange);
-      cleanups.push(() => worker.removeEventListener("statechange", onStateChange));
-      onStateChange();
-    };
-
-    const attachRegistration = (registration: ServiceWorkerRegistration | undefined) => {
-      if (!registration || cancelled) return;
-      if (registration.waiting && navigator.serviceWorker.controller) {
-        markUpdateReady();
-      }
-      if (registration.installing) {
-        watchInstallingWorker(registration.installing);
-      }
-      const onUpdateFound = () => {
-        watchInstallingWorker(registration.installing);
-      };
-      registration.addEventListener("updatefound", onUpdateFound);
-      cleanups.push(() => registration.removeEventListener("updatefound", onUpdateFound));
-    };
-
-    navigator.serviceWorker
-      .getRegistration("/")
-      .then((reg) => attachRegistration(reg))
-      .catch(() => {});
-
+    updateSubscribers.add(sync);
+    sync();
     return () => {
-      cancelled = true;
-      for (const cleanup of cleanups) {
-        cleanup();
-      }
+      updateSubscribers.delete(sync);
     };
+  }, []);
+
+  const updateNow = useCallback(async (options?: { allowDiscardLocal?: boolean }) => {
+    setUpdateMessage(null);
+    const result = await attemptActivation({
+      mode: "manual",
+      allowDiscardLocal: Boolean(options?.allowDiscardLocal),
+    });
+    if (result.outcome === "busy") {
+      setUpdateMessage("Please wait for the current action to finish before updating.");
+    } else if (result.outcome === "blocked_other_tabs") {
+      setUpdateMessage(
+        "Another SaveDue tab has unsaved work or is not ready yet. Save or close other tabs, then reopen SaveDue to update.",
+      );
+    }
+    return result;
   }, []);
 
   const dismiss = useCallback(() => {
-    setDismissed(true);
+    dismissedVersion = waitingVersionRef ?? "__unknown__";
+    setUpdateMessage(null);
+    notifyUpdateSubscribers();
   }, []);
 
   return {
-    updateAvailable: updateAvailable && !dismissed,
+    updateAvailable: available,
+    blockedReason,
+    updating,
+    updateMessage,
+    updateNow,
     dismiss,
   };
 }

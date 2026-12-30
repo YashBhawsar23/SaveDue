@@ -23,6 +23,7 @@ import { PwaInstallSettingsCard } from "../components/pwa/PwaInstallCard.js";
 import { invalidateDashboard } from "../lib/dashboard-invalidation.js";
 import { queryKeys } from "../lib/query-keys.js";
 import { useRouter } from "../router-hooks.js";
+import { useTrackActiveOperation, useTrackUnsavedWork } from "../lib/pwa-update-safety.js";
 
 const CARD_CLASS =
   "rounded-2xl border border-ink/20 bg-surface p-5 shadow-[3px_3px_0_0_rgba(33,25,21,0.07)] sm:p-6";
@@ -148,6 +149,11 @@ export function ProfileSettingsPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const savingRef = useRef(false);
+  useTrackUnsavedWork(
+    "settings-profile",
+    Boolean(account && (name !== account.user.name || timezone !== account.preferences.timezone)),
+  );
+  useTrackActiveOperation("settings-profile-save", saving);
 
   if (!account) return null;
 
@@ -315,6 +321,8 @@ export function ChangePasswordPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const submittingRef = useRef(false);
+  useTrackUnsavedWork("settings-password", Boolean(currentPassword || newPassword));
+  useTrackActiveOperation("settings-password-submit", submitting);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -425,6 +433,7 @@ export function SessionsPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  useTrackActiveOperation("settings-sessions", busyId !== null);
 
   const expireSession = useCallback(() => {
     void queryClient.cancelQueries();
@@ -610,6 +619,11 @@ export function DeleteAccountPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submittingRef = useRef(false);
+  useTrackUnsavedWork(
+    "settings-delete-account",
+    Boolean(currentPassword || confirmation || acknowledged),
+  );
+  useTrackActiveOperation("settings-delete-account-submit", submitting);
 
   const canSubmit =
     acknowledged &&

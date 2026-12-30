@@ -37,6 +37,7 @@ import {
   unwrapVoidResult,
   useAuthExpiryRedirect,
 } from "../lib/query-utils.js";
+import { useTrackActiveOperation, useTrackUnsavedWork } from "../lib/pwa-update-safety.js";
 
 type DictionaryQuery = UseInfiniteQueryResult<
   InfiniteData<DictionaryListPage, string | null>,
@@ -69,6 +70,7 @@ function DictionaryManager({ kind, listQuery }: { kind: Dictionary; listQuery: D
   const [editName, setEditName] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DictionaryItem | null>(null);
+  useTrackUnsavedWork(`dictionary-${kind}`, Boolean(newName.trim() || editing !== null));
   const createInFlightRef = useRef(false);
   const renameInFlightRef = useRef(false);
 
@@ -222,6 +224,10 @@ function DictionaryManager({ kind, listQuery }: { kind: Dictionary; listQuery: D
       setFormError(describeQueryError(error, `Unable to delete ${singular}.`));
     },
   });
+  useTrackActiveOperation(
+    `dictionary-busy-${kind}`,
+    createMutation.isPending || renameMutation.isPending || deleteMutation.isPending,
+  );
 
   const handleCreate = (e: FormEvent) => {
     e.preventDefault();
