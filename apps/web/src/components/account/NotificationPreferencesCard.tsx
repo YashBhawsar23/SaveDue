@@ -148,8 +148,8 @@ export function NotificationPreferencesCard() {
               ) : null}
               {!prefs.reminderEmailConfigured ? (
                 <span className="mt-1 block text-xs text-ink-muted">
-                  Reminder email transport is currently disabled on this server; in-app
-                  notifications remain unaffected.
+                  Reminder emails are currently unavailable. In-app reminder notifications still
+                  work as normal.
                 </span>
               ) : null}
             </span>

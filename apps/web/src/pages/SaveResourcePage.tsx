@@ -328,7 +328,7 @@ export function SaveResourcePage() {
           label="Link URL"
           required
           {...(fieldErrors.url ? { error: fieldErrors.url } : {})}
-          hint="Only public http:// and https:// URLs are accepted. SaveDue never fetches the page automatically."
+          hint="Only public http:// and https:// URLs are accepted. Your link is saved immediately, and SaveDue tries to fetch the page title and details in the background for standard links without query parameters."
         >
           {(ariaProps) => (
             <TextInput

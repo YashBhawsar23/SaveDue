@@ -648,7 +648,7 @@ export function SearchFilterBar({
         open={mobileModalOpen}
         onClose={() => setMobileModalOpen(false)}
         title="Filter links"
-        description="Combine filters with AND semantics across your full library."
+        description="Combine filters to narrow down your library — results match all selected filters."
         footer={
           <div className="flex flex-wrap justify-between gap-2">
             <Button variant="ghost" size="sm" onClick={handleClearAll} disabled={!anyActive}>

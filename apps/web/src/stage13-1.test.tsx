@@ -265,6 +265,28 @@ describe("Homepage visual refinement and content simplification", () => {
     ).toBeVisible();
     fireEvent.click(privacyBtn);
     expect(privacyBtn).toHaveAttribute("aria-expanded", "false");
+
+    // Verify public-launch FAQ wording omits private-testing, dev-stage, and internal jargon.
+    expect(
+      within(faq).getByText("Quick, honest answers about how SaveDue works and what to expect."),
+    ).toBeInTheDocument();
+    for (const q of [
+      "Can I add personal notes?",
+      "How do revisit reminders work?",
+      "What happens if a webpage cannot be analysed?",
+      "Can I import my existing bookmarks?",
+      "Is SaveDue free to use?",
+    ]) {
+      fireEvent.click(within(faq).getByRole("button", { name: q }));
+    }
+    const faqText = faq.textContent ?? "";
+    expect(faqText).toContain(
+      "Not currently. Browser bookmark import and data export (such as CSV or JSON) are not available in SaveDue at this time.",
+    );
+    expect(faqText).toContain("SaveDue is currently free to use with no paid plan.");
+    expect(faqText).not.toMatch(
+      /private testing|deferred to a future release|later release stage|dashboard preview payloads|email transport availability|heavily client-rendered|what is planned next/i,
+    );
   });
 
   it("computes dynamic relative dates cleanly for organised hero cards", () => {

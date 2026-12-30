@@ -441,8 +441,11 @@ export function VerifyEmailPendingPage() {
         Check your inbox
       </h1>
       <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
-        If your email address is eligible, a verification link has been sent. Open that link to
-        activate your account before signing in.
+        Check your inbox for a verification link to activate your account before signing in.
+      </p>
+      <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
+        Can&apos;t find the email? Check your spam or junk folder, or request a new verification
+        link below.
       </p>
 
       <form

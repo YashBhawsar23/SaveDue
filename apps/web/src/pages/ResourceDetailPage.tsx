@@ -669,7 +669,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
           {isExtractionActive ? (
             <p className="text-sm text-ink-secondary">
               {pollTimedOut
-                ? "Still waiting for the background worker to finish. You can check status again or edit details manually."
+                ? "Still fetching details for this link. You can check again shortly or edit the details manually."
                 : "Your link is saved safely. Webpage details are being fetched in the background."}
             </p>
           ) : null}

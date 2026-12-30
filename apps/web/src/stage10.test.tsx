@@ -194,7 +194,7 @@ describe("Stage 10 — EnrichmentPanel & AiPreferencesCard", () => {
     });
 
     fireEvent.click(await screen.findByRole("button", { name: "Disable AI enrichment" }));
-    expect(await screen.findByText(/1 queued job\(s\) cancelled/i)).toBeTruthy();
+    expect(await screen.findByText(/1 queued request\(s\) cancelled/i)).toBeTruthy();
   });
 
   it("invalidates open suggestion confirmation dialog if enrichmentId, version, or session changes", async () => {

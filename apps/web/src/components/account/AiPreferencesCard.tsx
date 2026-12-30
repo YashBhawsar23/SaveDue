@@ -68,7 +68,7 @@ export function AiPreferencesCard() {
         const cancelled = updated.cancelledJobs ?? 0;
         setNotice(
           cancelled > 0
-            ? `Optional AI enrichment disabled and ${cancelled} queued job(s) cancelled.`
+            ? `Optional AI enrichment disabled and ${cancelled} queued request(s) cancelled.`
             : "Optional AI enrichment disabled. Pending work is stopped; already-sent requests cannot be recalled.",
         );
       }
@@ -95,7 +95,7 @@ export function AiPreferencesCard() {
             }
           >
             {!data.serverAiAvailable
-              ? "Server AI disabled"
+              ? "Currently unavailable"
               : data.aiEnrichmentEnabled
                 ? "Enabled"
                 : "Off (opt-in)"}
@@ -112,10 +112,10 @@ export function AiPreferencesCard() {
         backfill links that were already saved earlier.
       </p>
       <p className="mt-2 text-xs leading-relaxed text-ink-muted">
-        Never sent: private notes, passwords, cookies, session tokens, email addresses, internal
-        user IDs, raw query-bearing URLs, private category/tag lists, or full raw HTML. Automated
-        screening cannot detect every sensitive value inside webpage text. Disabling stops future
-        and queued requests, though a request already transmitted cannot be retroactively recalled.
+        Never sent: private notes, passwords, cookies, session tokens, email addresses, user IDs,
+        raw query-bearing URLs, private category/tag lists, or full raw HTML. Automated screening
+        cannot detect every sensitive value inside webpage text. Disabling stops future and queued
+        requests, though a request already transmitted cannot be retroactively recalled.
       </p>
 
       {notice ? (
@@ -158,7 +158,7 @@ export function AiPreferencesCard() {
         </Button>
         {data && !data.serverAiAvailable ? (
           <span className="text-xs text-ink-muted">
-            AI provider is not configured on this server; SaveDue continues working manually.
+            AI suggestions are currently unavailable. SaveDue continues working manually.
           </span>
         ) : null}
       </div>
