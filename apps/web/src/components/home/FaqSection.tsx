@@ -25,7 +25,7 @@ export function FaqSection() {
               </span>
             </h2>
             <p className="mt-4 text-sm leading-relaxed text-[#3a2e28] sm:text-base">
-              Quick, honest answers about how SaveDue works today and what is planned next.
+              Quick, honest answers about how SaveDue works and what to expect.
             </p>
           </div>
 

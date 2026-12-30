@@ -382,7 +382,7 @@ describe("Stage 13 DashboardPage & cache invalidation", () => {
     const upcomingHeading = screen.getByRole("heading", { name: "Upcoming reminders" });
     const upcomingSection = upcomingHeading.closest("section")!;
     expect(within(upcomingSection).getByText("Scheduled")).toBeInTheDocument();
-    expect(screen.getByText(/Server AI enrichment is currently unavailable/i)).toBeInTheDocument();
+    expect(screen.getByText(/AI suggestions are currently unavailable/i)).toBeInTheDocument();
     expect(mockNotificationMarkRead).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
@@ -454,8 +454,8 @@ describe("Stage 13 DashboardPage & cache invalidation", () => {
       }),
     });
     renderDashboard();
-    expect(await screen.findByText("Awaiting AI queue")).toBeInTheDocument();
-    expect(screen.getByText("Awaiting AI reconciliation")).toBeInTheDocument();
+    expect(await screen.findByText("Waiting for AI")).toBeInTheDocument();
+    expect(screen.getByText("Preparing for AI")).toBeInTheDocument();
     expect(screen.queryByText("AI queued")).not.toBeInTheDocument();
   });
 

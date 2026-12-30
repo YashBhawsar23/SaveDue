@@ -221,13 +221,13 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
     id: "personal-notes",
     question: "Can I add personal notes?",
     answer:
-      "Yes. Every saved resource supports a private note where you can record why you saved the link or what to do next. Notes are searchable in your own library and are excluded from AI enrichment requests and dashboard preview payloads.",
+      "Yes. Every saved resource supports a private note where you can record why you saved the link or what to do next. Notes are searchable in your own library and are excluded from AI suggestions and never shown in dashboard previews.",
   },
   {
     id: "reminders",
     question: "How do revisit reminders work?",
     answer:
-      "You can attach a one-time, timezone-aware revisit reminder to any active link. Due reminders appear in your Dashboard and in-app Notifications centre. Optional reminder email delivery is opt-in and depends on configured email transport availability.",
+      "You can attach a one-time, timezone-aware revisit reminder to any active link. Due reminders appear in your Dashboard and in-app Notifications centre. Optional reminder emails are opt-in and depend on email delivery being available.",
   },
   {
     id: "privacy",
@@ -239,19 +239,19 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
     id: "extraction-failure",
     question: "What happens if a webpage cannot be analysed?",
     answer:
-      "Some pages are login-walled, unsupported, blocked, or heavily client-rendered, so automatic extraction cannot read every URL. Your link is still saved immediately, and you can edit titles, descriptions, categories, tags, notes, and reminders manually at any time.",
+      "Some pages require signing in, block automated access, or rely on scripts that cannot be read automatically, so not every link can be analysed. Your link is still saved immediately, and you can edit titles, descriptions, categories, tags, notes, and reminders manually at any time.",
   },
   {
     id: "imports",
     question: "Can I import my existing bookmarks?",
     answer:
-      "Not yet. Browser bookmark import is deferred to a future release so we can focus on core reliability and security first. CSV/JSON export and full account-data export remain planned for a later release stage.",
+      "Not currently. Browser bookmark import and data export (such as CSV or JSON) are not available in SaveDue at this time. You can save links individually using the Quick Save panel or the Save a link form.",
   },
   {
     id: "pricing",
     question: "Is SaveDue free to use?",
     answer:
-      "SaveDue is built on open-source software and zero-cost infrastructure principles, with no paid plan offered today. Availability during private testing may restrict new registrations and optional AI or email quotas.",
+      "SaveDue is currently free to use with no paid plan. Optional features such as AI-assisted suggestions and reminder emails are subject to daily usage limits and availability, and availability may change over time.",
   },
 ] as const;
 

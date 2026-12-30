@@ -3,7 +3,10 @@ import { loadScopedEnvFile, readScopedEnvFile } from "@saved-resources/shared/en
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createVerifiedTestDbGuard } from "../../../tests/support/verified-test-db.js";
-import { runPreLockedMigrationsDown } from "../../../tests/support/migration-rollback.js";
+import {
+  runPreLockedMigrationsDown,
+  runPreLockedMigrationsUp,
+} from "../../../tests/support/migration-rollback.js";
 import {
   assertSameTestDatabaseTarget,
   cancelQueuedJob,
@@ -626,7 +629,7 @@ describe("Stage 08 / 08-R — durable PostgreSQL job queue, fencing & idempotenc
         /forward-only/i,
       );
     } finally {
-      await runMigrationsUp({ databaseUrl: testMigrationUrl });
+      await runPreLockedMigrationsUp({ databaseUrl: testMigrationUrl });
     }
     expect(await checkDatabaseReadiness(appPool, { requiredStageVersion: "stage-08" })).toEqual({
       ready: false,

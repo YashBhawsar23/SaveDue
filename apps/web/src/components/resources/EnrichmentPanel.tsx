@@ -504,7 +504,7 @@ export function EnrichmentPanel({
       {isActive ? (
         <p className="text-sm text-ink-secondary">
           {pollTimedOut
-            ? "Still waiting for the background AI worker. You can check status again or continue editing manually."
+            ? "Still generating AI suggestions. You can check again shortly or continue editing manually."
             : "Generating unverified AI suggestions from extracted public webpage text."}
         </p>
       ) : null}

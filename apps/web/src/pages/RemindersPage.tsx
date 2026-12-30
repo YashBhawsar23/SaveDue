@@ -316,8 +316,8 @@ export function RemindersPage() {
       </div>
 
       <p className="text-xs text-ink-muted">
-        Reminders deliver in-app notifications when due. Optional email reminders can be enabled
-        under Account settings when email delivery is configured on the server.
+        Reminders deliver in-app notifications when due. Optional reminder emails can be turned on
+        in Account settings when email delivery is available.
       </p>
 
       {actionError ? (

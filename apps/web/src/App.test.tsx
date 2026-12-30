@@ -122,6 +122,27 @@ describe("App foundation and SaveDue branding", () => {
       cleanup();
     }
   });
+
+  it("displays public-launch email verification guidance without eligibility wording", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+    window.history.replaceState(null, "", "/verify-email-pending");
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Check your inbox" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Check your inbox for a verification link to activate your account before signing in.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Can't find the email? Check your spam or junk folder, or request a new verification link below.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/eligible/i)).not.toBeInTheDocument();
+  });
 });
 
 describe("parseApiBaseUrl", () => {

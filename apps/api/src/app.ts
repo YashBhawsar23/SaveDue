@@ -165,7 +165,7 @@ const DB_UNAVAILABLE_CODES = new Set([
 const GENERIC_REGISTRATION_RESPONSE = {
   status: true,
   message:
-    "If this email address is eligible, check your inbox for a verification link to activate your account.",
+    "Check your inbox for a verification link to activate your account. If an account already exists for this email address, try signing in or resetting your password.",
 };
 
 const GENERIC_BETA_REGISTRATION_RESPONSE = {

@@ -10,7 +10,10 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createVerifiedTestDbGuard } from "../../../tests/support/verified-test-db.js";
-import { runPreLockedMigrationsDown } from "../../../tests/support/migration-rollback.js";
+import {
+  runPreLockedMigrationsDown,
+  runPreLockedMigrationsUp,
+} from "../../../tests/support/migration-rollback.js";
 import {
   assertSameTestDatabaseTarget,
   checkDatabaseReadiness,
@@ -2064,7 +2067,7 @@ describe("Stage 12 — Notifications, email delivery, concurrency, quotas & unsu
         /forward-only/i,
       );
     } finally {
-      await runMigrationsUp({ databaseUrl: testMigrationUrl });
+      await runPreLockedMigrationsUp({ databaseUrl: testMigrationUrl });
     }
     expect(await checkDatabaseReadiness(pool, { requiredStageVersion: "stage-12" })).toEqual({
       ready: true,

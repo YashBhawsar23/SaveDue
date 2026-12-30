@@ -255,7 +255,7 @@ function QuickSaveCard({ userId, onSaved }: { userId: string; onSaved: () => Pro
             Quick save
           </h2>
           <p className="mt-0.5 text-sm text-ink-secondary">
-            Save any HTTP(S) link immediately — no external fetching or AI required.
+            Save any web link immediately — no page fetching or AI required.
           </p>
         </div>
         <Link
@@ -1143,7 +1143,7 @@ export function DashboardPage() {
                 </div>
                 {data.processing.pendingAutoEnrichment > 0 ? (
                   <div className="rounded-lg bg-surface-subtle p-2.5">
-                    <dt className="text-ink-secondary">Awaiting AI queue</dt>
+                    <dt className="text-ink-secondary">Waiting for AI</dt>
                     <dd className="mt-0.5 text-base font-semibold text-ink tabular-nums">
                       {data.processing.pendingAutoEnrichment}
                     </dd>
@@ -1152,8 +1152,8 @@ export function DashboardPage() {
               </dl>
               {!data.processing.serverAiAvailable ? (
                 <p className="mt-3 text-xs text-ink-secondary">
-                  Server AI enrichment is currently unavailable; manual saving and organisation
-                  remain fully active.
+                  AI suggestions are currently unavailable. Manual saving and organisation continue
+                  to work normally.
                 </p>
               ) : !data.processing.userAiEnabled ? (
                 <p className="mt-3 text-xs text-ink-secondary">
@@ -1188,7 +1188,7 @@ export function DashboardPage() {
                           {ext ? <Badge tone={ext.tone}>{ext.label}</Badge> : null}
                           {enr ? <Badge tone={enr.tone}>{enr.label}</Badge> : null}
                           {item.autoEnrichmentPending ? (
-                            <Badge tone="neutral">Awaiting AI reconciliation</Badge>
+                            <Badge tone="neutral">Preparing for AI</Badge>
                           ) : null}
                         </div>
                       </li>

@@ -209,7 +209,7 @@ describe("Stage 03 authentication lifecycle & security (real PostgreSQL 18.6)", 
     expect(dup.json()).toEqual({
       status: true,
       message:
-        "If this email address is eligible, check your inbox for a verification link to activate your account.",
+        "Check your inbox for a verification link to activate your account. If an account already exists for this email address, try signing in or resetting your password.",
     });
 
     // Only one normalized row exists in app.users.
