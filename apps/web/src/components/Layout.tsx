@@ -6,9 +6,21 @@ import { useRouter } from "../router-hooks.js";
 import "./home/home.css";
 import { HomeBrandMark } from "./home/HomeIcons.js";
 
+const AUTH_HEADER_LOGO_ONLY_PATHS = new Set([
+  "/sign-in",
+  "/register",
+  "/forgot-password",
+  "/reset-password",
+  "/verify-email",
+  "/verify-email-pending",
+  "/account-deleted",
+]);
+
 export function Layout({ children }: { children: ReactNode }) {
   const { status, account } = useAuth();
   const { location } = useRouter();
+  const showLogoOnlyHeader =
+    status !== "authenticated" && AUTH_HEADER_LOGO_ONLY_PATHS.has(location.pathname);
 
   const navLinkClass = (path: string, emphasis = false) => {
     const active = location.pathname === path;
@@ -45,27 +57,29 @@ export function Layout({ children }: { children: ReactNode }) {
             </span>
           </Link>
 
-          <nav aria-label="Primary" className="flex flex-wrap items-center gap-2.5">
-            {status === "authenticated" && account ? (
-              <>
-                <Link to="/app" className={navLinkClass("/app", true)}>
-                  Open Library
-                </Link>
-                <Link to="/settings" className={navLinkClass("/settings")}>
-                  Account Settings
-                </Link>
-              </>
-            ) : (
-              <>
-                <Link to="/sign-in" className={navLinkClass("/sign-in")}>
-                  Sign in
-                </Link>
-                <Link to="/register" className={navLinkClass("/register", true)}>
-                  Create account
-                </Link>
-              </>
-            )}
-          </nav>
+          {showLogoOnlyHeader ? null : (
+            <nav aria-label="Primary" className="flex flex-wrap items-center gap-2.5">
+              {status === "authenticated" && account ? (
+                <>
+                  <Link to="/app" className={navLinkClass("/app", true)}>
+                    Open Library
+                  </Link>
+                  <Link to="/settings" className={navLinkClass("/settings")}>
+                    Account Settings
+                  </Link>
+                </>
+              ) : (
+                <>
+                  <Link to="/sign-in" className={navLinkClass("/sign-in")}>
+                    Sign in
+                  </Link>
+                  <Link to="/register" className={navLinkClass("/register", true)}>
+                    Create account
+                  </Link>
+                </>
+              )}
+            </nav>
+          )}
         </div>
       </header>
 

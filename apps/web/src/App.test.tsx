@@ -89,16 +89,33 @@ describe("App foundation and SaveDue branding", () => {
     expect(signInPw).not.toHaveAttribute("minlength");
   });
 
-  it("disables colour transitions on primary navigation links to prevent low-contrast intermediate states", async () => {
+  it("shows only the SaveDue logo in the header on auth pages and keeps instant-contrast nav on other Layout pages", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
-    window.history.replaceState(null, "", "/register");
+
+    for (const authPath of [
+      "/sign-in",
+      "/register",
+      "/forgot-password",
+      "/reset-password",
+      "/verify-email-pending",
+      "/verify-email",
+      "/account-deleted",
+    ]) {
+      window.history.replaceState(null, "", authPath);
+      render(<App />);
+      await screen.findByRole("heading", { level: 1 });
+      expect(screen.queryByRole("navigation", { name: "Primary" })).not.toBeInTheDocument();
+      cleanup();
+    }
+
+    window.history.replaceState(null, "", "/extension");
     render(<App />);
 
     const nav = await screen.findByRole("navigation", { name: "Primary" });
     const createAccount = nav.querySelector('a[href="/register"]')!;
     const signIn = nav.querySelector('a[href="/sign-in"]')!;
 
-    expect(createAccount).toHaveClass("transition-none", "bg-accent", "text-accent-ink");
+    expect(createAccount).toHaveClass("transition-none", "text-ink");
     expect(createAccount).not.toHaveClass("transition-colors");
     expect(signIn).toHaveClass("transition-none", "text-ink-secondary");
     expect(signIn).not.toHaveClass("transition-colors");

@@ -303,22 +303,29 @@ test("Stage 03 full browser authentication lifecycle, isolation, responsiveness,
     .getByRole("link", { name: "Get started" })
     .click();
   await expect(page.getByRole("heading", { level: 1, name: "Create your account" })).toBeVisible();
-  await expectNavLinksInstantContrast();
+  await expect(page.locator('header nav[aria-label="Primary"]')).toHaveCount(0);
   await expectNoHorizontalOverflow(page, 390);
   await expectNoSeriousAxeViolations(page, "register");
-  // Immediate public nav toggle regression check (Sign in -> Create account).
-  await page.locator('header nav[aria-label="Primary"] a[href="/sign-in"]').click();
+  // Verify auth pages show a logo-only header and switch cleanly via in-card links.
+  await page.locator('main a[href="/sign-in"]').click();
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
-  await expectNavLinksInstantContrast();
+  await expect(page.locator('header nav[aria-label="Primary"]')).toHaveCount(0);
   await expectNoSeriousAxeViolations(page, "sign-in-nav-switch");
-  await page.locator('header nav[aria-label="Primary"] a[href="/register"]').click();
+  await page.locator('main a[href="/register"]').click();
   await expect(page.getByRole("heading", { level: 1, name: "Create your account" })).toBeVisible();
-  await expectNavLinksInstantContrast();
+  await expect(page.locator('header nav[aria-label="Primary"]')).toHaveCount(0);
   await expectNoSeriousAxeViolations(page, "register-nav-switch");
   await page.screenshot({
     path: path.join(SCREENSHOTS_DIR, "02-register-mobile.png"),
     fullPage: true,
   });
+
+  // Confirm shared Layout nav links on non-auth public pages still have instant contrast.
+  await page.goto("/extension");
+  await expect(page.getByRole("heading", { level: 1, name: /Browser Extension/i })).toBeVisible();
+  await expectNavLinksInstantContrast();
+  await page.goto("/register");
+  await expect(page.getByRole("heading", { level: 1, name: "Create your account" })).toBeVisible();
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByLabel("Display name").fill("Alice Reader");
