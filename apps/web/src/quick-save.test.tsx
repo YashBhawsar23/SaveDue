@@ -18,7 +18,7 @@ const ALICE_ME = {
   },
   session: {
     id: "sess-alice-1",
-    expiresAt: "2099-01-01T00:00:00.000Z",
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
   },
   preferences: {
     timezone: "UTC",
@@ -38,7 +38,7 @@ const BOB_ME = {
   },
   session: {
     id: "sess-bob-1",
-    expiresAt: "2099-01-01T00:00:00.000Z",
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
   },
   preferences: {
     timezone: "UTC",

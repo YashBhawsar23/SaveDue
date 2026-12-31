@@ -64,7 +64,7 @@ function makeAuthValue(accountTimezone: string, sessionGeneration: number): Auth
         id: `sess-${sessionGeneration}`,
         createdAt: "2026-12-25T00:00:00.000Z",
         updatedAt: "2026-12-25T00:00:00.000Z",
-        expiresAt: "2027-01-25T00:00:00.000Z",
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       },
     },
     error: null,
