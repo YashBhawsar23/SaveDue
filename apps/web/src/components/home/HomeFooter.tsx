@@ -64,7 +64,9 @@ export function HomeFooter() {
           <PwaInstallFooterButton />
         </nav>
 
-        <p className="text-xs font-medium text-[#524640]">© 2026 {APP_DISPLAY_NAME}.</p>
+        <p className="text-xs font-medium text-[#524640]">
+          © {new Date().getFullYear()} {APP_DISPLAY_NAME}.
+        </p>
       </div>
     </footer>
   );

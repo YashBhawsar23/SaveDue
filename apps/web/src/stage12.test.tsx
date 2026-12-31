@@ -33,7 +33,7 @@ function makeAuth(): AuthContextValue {
         id: "sess-1",
         createdAt: "2026-12-26T00:00:00.000Z",
         updatedAt: "2026-12-26T00:00:00.000Z",
-        expiresAt: "2027-01-26T00:00:00.000Z",
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       },
     },
     error: null,

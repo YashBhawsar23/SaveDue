@@ -27,7 +27,7 @@ function makeAuthValue(overrides: Partial<AuthContextValue> = {}): AuthContextVa
         id: "sess-s17",
         createdAt: "2026-12-26T00:00:00.000Z",
         updatedAt: "2026-12-26T00:00:00.000Z",
-        expiresAt: "2027-01-02T00:00:00.000Z",
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       },
     },
     sessionGeneration: 1,

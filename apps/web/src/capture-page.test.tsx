@@ -12,7 +12,7 @@ import { useRouter } from "./router-hooks.js";
 function makeAccount(id: string, email: string, sessionId = `sess-${id}`): MePayload {
   return {
     user: { id, email, name: email.split("@")[0] ?? "User", emailVerified: true },
-    session: { id: sessionId, expiresAt: "2030-01-01T00:00:00.000Z" },
+    session: { id: sessionId, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() },
     preferences: { timezone: "Asia/Kolkata" },
     isOwner: false,
   };

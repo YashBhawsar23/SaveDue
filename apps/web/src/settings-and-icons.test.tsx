@@ -31,7 +31,7 @@ function makeAuthValue(overrides?: Partial<AuthContextValue>): AuthContextValue 
         id: "sess-12345678",
         createdAt: "2026-12-20T10:00:00.000Z",
         updatedAt: "2026-12-20T10:00:00.000Z",
-        expiresAt: "2027-01-20T10:00:00.000Z",
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       },
       isOwner: false,
     },
@@ -133,7 +133,7 @@ describe("Account Settings consolidation & Creator social media icons", () => {
               id: "sess-12345678",
               createdAt: "2026-12-20T10:00:00.000Z",
               updatedAt: "2026-12-20T10:00:00.000Z",
-              expiresAt: "2027-01-20T10:00:00.000Z",
+              expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
               userAgent:
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
               isCurrent: true,
@@ -236,7 +236,7 @@ describe("Account Settings consolidation & Creator social media icons", () => {
             id: "sess-12345678",
             createdAt: "2026-12-20T10:00:00.000Z",
             updatedAt: "2026-12-20T10:00:00.000Z",
-            expiresAt: "2027-01-20T10:00:00.000Z",
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
           },
         });
       }
@@ -298,7 +298,7 @@ describe("Account Settings consolidation & Creator social media icons", () => {
       id: "sess-current",
       createdAt: "2026-12-20T10:00:00.000Z",
       updatedAt: "2026-12-20T10:00:00.000Z",
-      expiresAt: "2027-01-20T10:00:00.000Z",
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       userAgent:
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
       isCurrent: true,
@@ -307,7 +307,7 @@ describe("Account Settings consolidation & Creator social media icons", () => {
       id: "sess-laptop",
       createdAt: "2026-12-21T10:00:00.000Z",
       updatedAt: "2026-12-21T10:00:00.000Z",
-      expiresAt: "2027-01-21T10:00:00.000Z",
+      expiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(),
       userAgent: "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
       isCurrent: false,
     };
@@ -315,7 +315,7 @@ describe("Account Settings consolidation & Creator social media icons", () => {
       id: "sess-phone",
       createdAt: "2026-12-22T10:00:00.000Z",
       updatedAt: "2026-12-22T10:00:00.000Z",
-      expiresAt: "2027-01-22T10:00:00.000Z",
+      expiresAt: new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(),
       userAgent:
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1",
       isCurrent: false,

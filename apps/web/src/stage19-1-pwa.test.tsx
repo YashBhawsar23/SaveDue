@@ -654,7 +654,10 @@ describe("Stage 19.1 — PWA registration, install prompt, iOS guidance, and upd
             createdAt: "2026-12-01T00:00:00.000Z",
             updatedAt: "2026-12-01T00:00:00.000Z",
           },
-          session: { id: "s1", expiresAt: "2027-01-01T00:00:00.000Z" },
+          session: {
+            id: "s1",
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+          },
           preferences: { timezone: "UTC" },
           isOwner: false,
         }),
