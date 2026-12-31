@@ -565,7 +565,9 @@ describe("Stage 09-R — remediation & production-handler integration (real Post
     });
 
     const cfg = makeWorkerCfg("w-s9r-full", {
-      WORKER_BATCH_SIZE: "5",
+      // Cap the initial batch to the 3 seeded jobs so a fast transient retry
+      // backoff cannot be re-claimed during batch1.
+      WORKER_BATCH_SIZE: "3",
       WORKER_HANDLER_TIMEOUT_MS: "15000",
       WORKER_LEASE_DURATION_MS: "20000",
       WORKER_HEARTBEAT_INTERVAL_MS: "5000",
@@ -576,8 +578,35 @@ describe("Stage 09-R — remediation & production-handler integration (real Post
     expect(batch1.retried).toBe(1);
     expect(batch1.deadLettered).toBe(1);
 
-    // Wait briefly past 100 ms Retry-After and run second batch to complete transient retry.
-    await new Promise((r) => setTimeout(r, 200));
+    // Verify the transiently failed job is queued with 1 attempt and the expected error code.
+    const retryJobCheck = await workerPool.query<{
+      status: string;
+      attempt_count: number;
+      last_error_code: string | null;
+    }>(
+      `SELECT status, attempt_count, last_error_code
+         FROM app.background_jobs
+        WHERE resource_id = $1`,
+      [retryId],
+    );
+    expect(retryJobCheck.rows).toHaveLength(1);
+    expect(retryJobCheck.rows[0]).toMatchObject({
+      status: "queued",
+      attempt_count: 1,
+      last_error_code: "HTTP_RATE_LIMITED",
+    });
+
+    // Deterministically make the specific retry job eligible without relying on wall-clock sleeps.
+    const madeEligible = await workerPool.query(
+      `UPDATE app.background_jobs
+          SET run_at = date_trunc('milliseconds', clock_timestamp()) - interval '1 second',
+              updated_at = date_trunc('milliseconds', clock_timestamp())
+        WHERE resource_id = $1
+          AND status = 'queued'`,
+      [retryId],
+    );
+    expect(madeEligible.rowCount).toBe(1);
+
     const batch2 = await runWorkerBatch({ pool: workerPool, config: cfg, registry, logger });
     expect(batch2.succeeded).toBe(1);
 
