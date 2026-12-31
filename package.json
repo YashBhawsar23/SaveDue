@@ -67,6 +67,7 @@
     "vitest": "^5.1.2"
   },
   "overrides": {
-    "htmlparser2": "^12.0.0"
+    "htmlparser2": "^12.0.0",
+    "glob": "^15.0.20"
   }
 }
