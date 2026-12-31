@@ -114,7 +114,7 @@ describe("Stage 18 & 18-R — RouteBoundary, stale chunk recovery & StrictMode-s
           },
           session: {
             id: "s1",
-            expiresAt: "2026-12-31T00:00:00.000Z",
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
             createdAt: "2026-01-01T00:00:00.000Z",
             ipAddress: null,
             userAgent: null,

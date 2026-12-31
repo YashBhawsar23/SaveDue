@@ -160,6 +160,32 @@ describe("App foundation and SaveDue branding", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(/eligible/i)).not.toBeInTheDocument();
   });
+
+  it("renders copyright year dynamically at runtime across 2026 and 2027", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (const { iso, year } of [
+        { iso: "2026-12-31T12:00:00.000Z", year: "2026" },
+        { iso: "2027-01-01T12:00:00.000Z", year: "2027" },
+      ]) {
+        vi.setSystemTime(new Date(iso));
+
+        window.history.replaceState(null, "", "/");
+        render(<App />);
+        expect(screen.getByText(`© ${year} SaveDue.`)).toBeInTheDocument();
+        cleanup();
+
+        window.history.replaceState(null, "", "/sign-in");
+        render(<App />);
+        await screen.findByRole("heading", { level: 1, name: "Sign in" });
+        expect(screen.getByText(new RegExp(`© ${year} SaveDue\\.`))).toBeInTheDocument();
+        cleanup();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("parseApiBaseUrl", () => {

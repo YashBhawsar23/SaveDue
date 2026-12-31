@@ -100,7 +100,8 @@ export function Layout({ children }: { children: ReactNode }) {
             </span>
           </div>
           <p className="text-xs font-medium text-[#524640]">
-            Save links now. Revisit them with context later. · © 2026 {APP_DISPLAY_NAME}.
+            Save links now. Revisit them with context later. · © {new Date().getFullYear()}{" "}
+            {APP_DISPLAY_NAME}.
           </p>
         </div>
       </footer>

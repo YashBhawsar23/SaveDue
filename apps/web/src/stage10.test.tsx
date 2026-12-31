@@ -22,7 +22,7 @@ const mockUser = {
     id: "sess-s10-1",
     createdAt: "2026-12-01T00:00:00.000Z",
     updatedAt: "2026-12-01T00:00:00.000Z",
-    expiresAt: "2026-12-31T00:00:00.000Z",
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
   },
 };
 
