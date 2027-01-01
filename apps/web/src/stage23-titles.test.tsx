@@ -125,4 +125,48 @@ describe("Stage 23 — Web resource title resolution & email fallback", () => {
       expect(email.html, url).toContain("app.example.com");
     }
   });
+
+  it("FIX-S23R3: Medium author-handle article displays descriptive title in-app while outbound reminder emails stay hostname-only", () => {
+    const mediumUrl =
+      "https://medium.com/@bharatkalra244/complete-computer-networking-guide-for-software-engineers-everything-to-crack-your-next-interview-a3879cce4cd9";
+    const expectedTitle =
+      "Complete Computer Networking Guide for Software Engineers Everything to Crack Your Next Interview";
+
+    // Library / Dashboard / Detail shared display resolver:
+    expect(
+      getResourceDisplayTitle({
+        title: null,
+        originalUrl: mediumUrl,
+        normalisedUrl: mediumUrl,
+        extraction: { title: null, siteName: null },
+      }),
+    ).toBe(expectedTitle);
+    expect(
+      resolveResourceTitleMeta({
+        title: null,
+        originalUrl: mediumUrl,
+        normalisedUrl: mediumUrl,
+        extraction: { title: null, siteName: null },
+      }),
+    ).toEqual({ title: expectedTitle, source: "url_slug", isUserAuthored: false });
+
+    // Outbound reminder email MUST exclude unverified URL-derived titles:
+    const email = buildReminderEmailTemplate({
+      appPublicOrigin: "https://savedue.online",
+      resourceId: "123e4567-e89b-12d3-a456-426614174000",
+      userTitle: null,
+      extractedTitle: null,
+      normalisedUrl: mediumUrl,
+      sourceHost: "medium.com",
+      userDescription: null,
+      extractedDescription: null,
+      dueAtIso: "2027-01-02T10:00:00.000Z",
+      scheduledTimezone: "UTC",
+      unsubscribeUrl: "https://savedue.online/unsubscribe?token=synthetic-token-12345",
+    });
+    expect(email.text).toContain("Title: medium.com");
+    expect(email.text).not.toMatch(/bharatkalra|Computer Networking|a3879cce4cd9/i);
+    expect(email.html).toContain("medium.com");
+    expect(email.html).not.toMatch(/bharatkalra|Computer Networking|a3879cce4cd9/i);
+  });
 });

@@ -1083,24 +1083,62 @@ function scorePathSegment(rawSegment: string): { cleaned: string; score: number 
   return { cleaned: quality.sanitized, score };
 }
 
+const MEDIUM_HOSTNAMES = new Set(["medium.com", "www.medium.com"]);
+const MEDIUM_AUTHOR_HANDLE_RE = /^@[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
+
+/**
+ * Narrowly strips a recognised public author-handle segment strictly for exact
+ * supported Medium hostnames when it sits in the expected first path position
+ * (e.g. `https://medium.com/@username/<article-slug>`). Never grants a blanket
+ * `@` exemption and never modifies the saved resource URL.
+ */
+function stripSupportedAuthorHandlePrefix(
+  hostname: string,
+  rawSegments: readonly string[],
+): readonly string[] {
+  if (!MEDIUM_HOSTNAMES.has(hostname.toLowerCase())) {
+    return rawSegments;
+  }
+  const first = rawSegments[0];
+  if (!first || rawSegments.length < 2) {
+    return rawSegments;
+  }
+  if (
+    hasAmbiguousOrMalformedPercentEncoding(first) ||
+    first.includes("%") ||
+    first.includes("..") ||
+    first.endsWith(".") ||
+    !MEDIUM_AUTHOR_HANDLE_RE.test(first)
+  ) {
+    return rawSegments;
+  }
+  return rawSegments.slice(1);
+}
+
 /**
  * Generates a conservative, readable fallback title strictly from the URL's
  * pathname. NEVER inspects query parameters, fragments, credentials, or tokens.
  * Returns `null` when no descriptive segment exists (caller uses hostname).
  */
 export function deriveTitleFromUrlSlug(rawUrl: string): string | null {
+  let hostname: string;
   let pathname: string;
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
     if (parsed.username || parsed.password) return null;
+    hostname = parsed.hostname;
     pathname = parsed.pathname;
   } catch {
     return null;
   }
 
-  const segments = pathname.split("/").filter(Boolean);
-  if (segments.length === 0) return null;
+  const rawSegments = pathname.split("/").filter(Boolean);
+  if (rawSegments.length === 0) return null;
+
+  // Exclude recognised public author-handle prefixes (e.g. Medium `/@username/...`)
+  // strictly before running all sensitive-path and slug-scoring checks on remaining segments.
+  const segments = stripSupportedAuthorHandlePrefix(hostname, rawSegments);
 
   // Fail closed to hostname whenever the pathname appears to contain sensitive routes,
   // opaque tokens, credentials, UUIDs, emails, or malformed/ambiguous percent encoding.
