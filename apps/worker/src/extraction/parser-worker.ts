@@ -125,13 +125,44 @@ function extractSchemaTypes(rawType: unknown): string[] {
   return [];
 }
 
+function normalizeJsonLdUrlForMatch(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    const cleanPath = parsed.pathname.replace(/\/+$/, "") || "/";
+    return `${parsed.origin.toLowerCase()}${cleanPath}`;
+  } catch {
+    return null;
+  }
+}
+
+function objectMatchesSourceUrl(obj: Record<string, unknown>, targetUrl: string | null): boolean {
+  if (!targetUrl) return false;
+  for (const field of ["url", "@id", "mainEntityOfPage"]) {
+    const value = obj[field];
+    if (typeof value === "string") {
+      if (normalizeJsonLdUrlForMatch(value) === targetUrl) return true;
+    } else if (typeof value === "object" && value !== null) {
+      const id = (value as Record<string, unknown>)["@id"];
+      const nestedUrl = (value as Record<string, unknown>)["url"];
+      if (typeof id === "string" && normalizeJsonLdUrlForMatch(id) === targetUrl) return true;
+      if (typeof nestedUrl === "string" && normalizeJsonLdUrlForMatch(nestedUrl) === targetUrl) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Safely parses bounded `<script type="application/ld+json">` blocks using
  * pure `JSON.parse()` (never executes JS, never fetches remote `@context`).
+ * Avoids secondary/recommendation containers and boosts entities matching `sourceUrl`.
  */
-function extractJsonLdTitleCandidates(document: Document): TitleCandidate[] {
+function extractJsonLdTitleCandidates(document: Document, sourceUrl: string): TitleCandidate[] {
   const candidates: TitleCandidate[] = [];
   const scripts = document.querySelectorAll('script[type="application/ld+json"]');
+  const normalizedSourceUrl = normalizeJsonLdUrlForMatch(sourceUrl);
   let visitedNodes = 0;
 
   for (let i = 0; i < scripts.length && i < MAX_JSON_LD_SCRIPTS; i += 1) {
@@ -144,7 +175,9 @@ function extractJsonLdTitleCandidates(document: Document): TitleCandidate[] {
       continue;
     }
 
-    const stack: Array<{ node: unknown; depth: number }> = [{ node: parsed, depth: 0 }];
+    const stack: Array<{ node: unknown; depth: number; boost: number; inGraphArray: boolean }> = [
+      { node: parsed, depth: 0, boost: 0, inGraphArray: false },
+    ];
     while (stack.length > 0 && visitedNodes < MAX_JSON_LD_NODES) {
       const current = stack.pop()!;
       if (
@@ -157,8 +190,15 @@ function extractJsonLdTitleCandidates(document: Document): TitleCandidate[] {
       visitedNodes += 1;
 
       if (Array.isArray(current.node)) {
+        // Penalise secondary entries in multi-entity lists unless explicitly matched to sourceUrl.
+        const multiItem = current.node.length > 1;
         for (let j = current.node.length - 1; j >= 0 && j >= current.node.length - 20; j -= 1) {
-          stack.push({ node: current.node[j], depth: current.depth + 1 });
+          stack.push({
+            node: current.node[j],
+            depth: current.depth + 1,
+            boost: current.boost + (multiItem && j > 0 && !current.inGraphArray ? -15 : 0),
+            inGraphArray: current.inGraphArray,
+          });
         }
         continue;
       }
@@ -166,6 +206,11 @@ function extractJsonLdTitleCandidates(document: Document): TitleCandidate[] {
       if (typeof current.node !== "object") continue;
       const obj = current.node as Record<string, unknown>;
       const types = extractSchemaTypes(obj["@type"]);
+      const isItemList = types.includes("itemlist") || types.includes("breadcrumblist");
+      if (isItemList) continue;
+
+      const matchesUrl = objectMatchesSourceUrl(obj, normalizedSourceUrl);
+      const effectiveBoost = matchesUrl ? 12 : current.boost;
 
       for (const typeName of types) {
         const spec = JSON_LD_TYPE_TITLE_FIELDS[typeName];
@@ -192,17 +237,39 @@ function extractJsonLdTitleCandidates(document: Document): TitleCandidate[] {
           ) {
             candidate = `${candidate} | ${orgName}`;
           }
-          candidates.push({ value: candidate, source: "json_ld_job", baseScore: spec.priority });
+          candidates.push({
+            value: candidate,
+            source: "json_ld_job",
+            baseScore: spec.priority + effectiveBoost,
+          });
         } else {
-          candidates.push({ value: candidate, source: "json_ld", baseScore: spec.priority });
+          candidates.push({
+            value: candidate,
+            source: "json_ld",
+            baseScore: spec.priority + effectiveBoost,
+          });
         }
       }
 
+      // Only traverse primary structural wrappers (`@graph`, `mainEntity`), avoiding secondary lists.
       if (Array.isArray(obj["@graph"])) {
-        stack.push({ node: obj["@graph"], depth: current.depth + 1 });
+        stack.push({
+          node: obj["@graph"],
+          depth: current.depth + 1,
+          boost: current.boost,
+          inGraphArray: true,
+        });
       }
       if (typeof obj["mainEntity"] === "object" && obj["mainEntity"] !== null) {
-        stack.push({ node: obj["mainEntity"], depth: current.depth + 1 });
+        const mainEntity = obj["mainEntity"];
+        if (!Array.isArray(mainEntity)) {
+          stack.push({
+            node: mainEntity,
+            depth: current.depth + 1,
+            boost: current.boost + 8,
+            inGraphArray: false,
+          });
+        }
       }
     }
   }
@@ -280,7 +347,8 @@ function selectBestTitleCandidate(
     else if (quality.sanitized.length >= 16 && quality.sanitized.length <= 120) score += 8;
     else if (quality.sanitized.length > 180) score -= 12;
 
-    // Reward candidates whose significant terms actually appear in the extracted body text.
+    // Reward candidates whose significant terms actually appear in the extracted body text,
+    // and penalise unrelated JSON-LD candidates with zero body overlap (e.g. recommendation widgets).
     if (bodyWords.size >= 8) {
       const titleWords = tokenizeSignificantWords(quality.sanitized);
       if (titleWords.size > 0) {
@@ -289,7 +357,15 @@ function selectBestTitleCandidate(
           if (bodyWords.has(w)) overlap += 1;
         }
         const ratio = overlap / titleWords.size;
-        score += Math.round(ratio * 16);
+        if (
+          (candidate.source === "json_ld" || candidate.source === "json_ld_job") &&
+          overlap === 0 &&
+          bodyWords.size >= 12
+        ) {
+          score -= 25;
+        } else {
+          score += Math.round(ratio * 16);
+        }
       }
     }
 
@@ -325,7 +401,7 @@ export function extractDocument(input: ParserInput): ParsedWebpageResult {
   const htmlLang = sanitizeLanguage(document.documentElement?.getAttribute("lang"));
 
   // Collect structured-data JSON-LD candidates & primary <h1> BEFORE stripping scripts/mutating DOM.
-  const jsonLdCandidates = extractJsonLdTitleCandidates(document);
+  const jsonLdCandidates = extractJsonLdTitleCandidates(document, input.sourceUrl);
 
   // Check login-wall and collect fallback text BEFORE Readability mutates the single DOM.
   const rawBodyText = normalizeWhitespace(document.body?.textContent ?? "");

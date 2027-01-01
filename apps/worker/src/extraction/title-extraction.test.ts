@@ -180,4 +180,80 @@ describe("Stage 23 — Structured-data, metadata, heading & content title extrac
     expect(res.status).toBe("extracted");
     expect(res.title).toBe("Safe Fallback Article Title");
   });
+
+  it("FIX-S23R-03: rejects expired job/auth-wall titles and ignores secondary JSON-LD recommendations", () => {
+    const expiredJobHtml = `<!doctype html>
+      <html>
+        <head>
+          <title>This job is no longer available | LinkedIn</title>
+          <meta property="og:title" content="The job you are looking for has been filled" />
+        </head>
+        <body><main><p>Explore other open positions on our careers portal.</p></main></body>
+      </html>`;
+    const expiredRes = extractDocument({
+      html: expiredJobHtml,
+      sourceUrl: "https://careers.example.com/jobs/cloud-engineer",
+    });
+    expect(expiredRes.title).toBeNull();
+
+    const legArticleHtml = `<!doctype html>
+      <html>
+        <head>
+          <title>How to Fix Job Not Found Errors in a Recruitment Portal</title>
+        </head>
+        <body>
+          <article>
+            <h1>How to Fix Job Not Found Errors in a Recruitment Portal</h1>
+            <p>Debugging job not found errors in a recruitment portal requires checking slug canonicalisation, expired listing redirects, and search index consistency across deploys.</p>
+          </article>
+        </body>
+      </html>`;
+    const legRes = extractDocument({
+      html: legArticleHtml,
+      sourceUrl: "https://blog.example.com/how-to-fix-job-not-found-errors",
+    });
+    expect(legRes.status).toBe("extracted");
+    expect(legRes.title).toBe("How to Fix Job Not Found Errors in a Recruitment Portal");
+
+    // Primary entity URL match beats an unrelated recommendation entry inside @graph / ItemList.
+    const recommendationHtml = `<!doctype html>
+      <html lang="en">
+        <head>
+          <title>Primary PostgreSQL Indexing Guide</title>
+          <script type="application/ld+json">
+            {
+              "@context": "https://schema.org",
+              "@graph": [
+                {
+                  "@type": "ItemList",
+                  "itemListElement": [
+                    { "@type": "Article", "headline": "Unrelated Recommended Gardening Tips" }
+                  ]
+                },
+                {
+                  "@type": "Article",
+                  "url": "https://docs.example.com/guides/postgresql-indexing",
+                  "headline": "Primary PostgreSQL Indexing Guide",
+                  "relatedLink": [
+                    { "@type": "Article", "headline": "Completely Different Sidebar Story" }
+                  ]
+                }
+              ]
+            }
+          </script>
+        </head>
+        <body>
+          <article>
+            <h1>Primary PostgreSQL Indexing Guide</h1>
+            <p>This primary PostgreSQL indexing guide covers B-tree, GIN, and partial index strategies for high-throughput relational queries and predictable cursor pagination.</p>
+          </article>
+        </body>
+      </html>`;
+    const recRes = extractDocument({
+      html: recommendationHtml,
+      sourceUrl: "https://docs.example.com/guides/postgresql-indexing",
+    });
+    expect(recRes.status).toBe("extracted");
+    expect(recRes.title).toBe("Primary PostgreSQL Indexing Guide");
+  });
 });

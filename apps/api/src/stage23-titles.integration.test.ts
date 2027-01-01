@@ -6,12 +6,16 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createVerifiedTestDbGuard } from "../../../tests/support/verified-test-db.js";
 import {
   assertSameTestDatabaseTarget,
+  beginExtractionAttempt,
+  claimJobs,
   closeDatabasePool,
+  completeJobSucceeded,
   createDatabasePool,
   loadTestDatabaseConfig,
   loadTestMigrationDatabaseUrl,
   loadTestWorkerDatabaseConfig,
   parseEffectiveConnectionTarget,
+  persistExtractionResult,
   runMigrationsUp,
   verifyConnectedDatabaseIdentity,
 } from "@saved-resources/database";
@@ -339,5 +343,167 @@ describe("Stage 23 — API summaries, effective title search, sorting, paginatio
     });
     expect(urlUpdated.statusCode).toBe(200);
     expect(urlUpdated.json<{ extraction: { title: string | null } }>().extraction.title).toBeNull();
+  });
+
+  it("FIX-S23R-05: preserves good extracted titles across failed/limited/placeholder retries, allows reliable replacement, and blocks stale URL-change writes", async () => {
+    const user = await registerVerifySignIn("RetryUser", "s23-retry@example.invalid", PASS_A);
+    const targetUrl = "https://jobs-retry.example.invalid/global/cloud-architect";
+
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/resources",
+      headers: { origin: ORIGIN, cookie: user.cookie },
+      payload: { url: targetUrl },
+    });
+    expect(created.statusCode).toBe(201);
+    const resourceId = created.json<{ id: string }>().id;
+
+    // Seed an initial good extracted title (claim specifically the job for `resourceId`).
+    const claimedJobs = await claimJobs(workerPool, {
+      workerId: "s23r-retry-w1",
+      batchSize: 10,
+      leaseDurationMs: 10_000,
+    });
+    const job1 = claimedJobs.find((j) => j.resourceId === resourceId);
+    expect(job1).toBeTruthy();
+    const fence1 = {
+      jobId: job1!.id,
+      leaseToken: job1!.leaseToken,
+      workerId: "s23r-retry-w1",
+    };
+    const p1 = job1!.payload as { resourceId: string; generation: number };
+    expect(
+      (await beginExtractionAttempt(workerPool, fence1, p1.resourceId, p1.generation)).status,
+    ).toBe("ready");
+    expect(
+      await persistExtractionResult(workerPool, fence1, p1.resourceId, p1.generation, {
+        status: "extracted",
+        errorCode: null,
+        sourceHost: "jobs-retry.example.invalid",
+        httpStatus: 200,
+        contentLengthBytes: 1200,
+        title: "Senior Cloud Architect | Example Corp",
+        description: "Initial good description",
+        siteName: "Example Corp",
+        language: "en",
+        readableText: "Initial good readable text content covering distributed systems design.",
+        wordCount: 9,
+      }),
+    ).toBe(true);
+
+    // Retry with an expired-job placeholder & limited status: title MUST be preserved while metadata updates!
+    expect(
+      await persistExtractionResult(workerPool, fence1, p1.resourceId, p1.generation, {
+        status: "limited",
+        errorCode: "LOGIN_WALL_DETECTED",
+        sourceHost: "jobs-retry.example.invalid",
+        httpStatus: 200,
+        contentLengthBytes: 400,
+        title: "This job is no longer available",
+        description: "Updated limited description",
+        siteName: "Example Corp",
+        language: "en",
+        readableText: null,
+        wordCount: 0,
+      }),
+    ).toBe(true);
+
+    const afterLimited = await app.inject({
+      method: "GET",
+      url: `/api/resources/${resourceId}`,
+      headers: { cookie: user.cookie },
+    });
+    expect(afterLimited.statusCode).toBe(200);
+    expect(
+      afterLimited.json<{ extraction: { title: string | null; description: string | null } }>()
+        .extraction,
+    ).toMatchObject({
+      title: "Senior Cloud Architect | Example Corp",
+      description: "Updated limited description",
+    });
+
+    // Retry with a failed result (empty title): good title MUST still be preserved!
+    expect(
+      await persistExtractionResult(workerPool, fence1, p1.resourceId, p1.generation, {
+        status: "failed",
+        errorCode: "HTTP_ACCESS_RESTRICTED",
+        sourceHost: "jobs-retry.example.invalid",
+        httpStatus: 403,
+        contentLengthBytes: null,
+        title: null,
+        description: null,
+        siteName: null,
+        language: null,
+        readableText: null,
+        wordCount: null,
+      }),
+    ).toBe(true);
+    const afterFailed = await app.inject({
+      method: "GET",
+      url: `/api/resources/${resourceId}`,
+      headers: { cookie: user.cookie },
+    });
+    expect(afterFailed.json<{ extraction: { title: string | null } }>().extraction.title).toBe(
+      "Senior Cloud Architect | Example Corp",
+    );
+
+    // Retry with a NEW reliable extracted result: MUST replace previous automatic title cleanly!
+    expect(
+      await persistExtractionResult(workerPool, fence1, p1.resourceId, p1.generation, {
+        status: "extracted",
+        errorCode: null,
+        sourceHost: "jobs-retry.example.invalid",
+        httpStatus: 200,
+        contentLengthBytes: 1500,
+        title: "Principal Cloud Platform Architect | Example Corp",
+        description: "Refreshed reliable description",
+        siteName: "Example Corp",
+        language: "en",
+        readableText: "Refreshed reliable readable body content describing platform architecture.",
+        wordCount: 8,
+      }),
+    ).toBe(true);
+    const afterImproved = await app.inject({
+      method: "GET",
+      url: `/api/resources/${resourceId}`,
+      headers: { cookie: user.cookie },
+    });
+    expect(afterImproved.json<{ extraction: { title: string | null } }>().extraction.title).toBe(
+      "Principal Cloud Platform Architect | Example Corp",
+    );
+
+    // URL change MUST invalidate old extracted title AND reject stale worker writes!
+    const changed = await app.inject({
+      method: "PATCH",
+      url: `/api/resources/${resourceId}`,
+      headers: { origin: ORIGIN, cookie: user.cookie },
+      payload: { expectedVersion: 1, url: "https://new-host.example.invalid/different-page" },
+    });
+    expect(changed.statusCode).toBe(200);
+    expect(changed.json<{ extraction: { title: string | null } }>().extraction.title).toBeNull();
+
+    expect(
+      await persistExtractionResult(workerPool, fence1, p1.resourceId, p1.generation, {
+        status: "extracted",
+        errorCode: null,
+        sourceHost: "jobs-retry.example.invalid",
+        httpStatus: 200,
+        contentLengthBytes: 1000,
+        title: "Stale Old URL Title Must Not Persist",
+        description: null,
+        siteName: null,
+        language: "en",
+        readableText: null,
+        wordCount: 0,
+      }),
+    ).toBe(false);
+    await completeJobSucceeded(workerPool, fence1);
+
+    const afterStale = await app.inject({
+      method: "GET",
+      url: `/api/resources/${resourceId}`,
+      headers: { cookie: user.cookie },
+    });
+    expect(afterStale.json<{ extraction: { title: string | null } }>().extraction.title).toBeNull();
   });
 });

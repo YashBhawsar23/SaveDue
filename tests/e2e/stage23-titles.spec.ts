@@ -330,6 +330,23 @@ test.describe("Stage 23 — Intelligent automatic resource titles E2E", () => {
     ).toBeVisible();
     await expect(page.getByText("Suggested automatically from the saved page")).toHaveCount(0);
 
+    // 7. FIX-S23R-02: /capture invalidates browser-captured title when URL changes.
+    const capUrlA = "https://example.com/e2e-capture-a";
+    const capUrlB = "https://example.com/e2e-capture-b";
+    await page.goto(
+      `${originUrl}/capture#url=${encodeURIComponent(capUrlA)}&title=${encodeURIComponent("Stale Browser Title A")}`,
+    );
+    await expect(page.getByLabel(/Link URL/i)).toHaveValue(capUrlA);
+    await expect(page.getByLabel(/^Title$/i)).toHaveValue("Stale Browser Title A");
+    await page.getByLabel(/Link URL/i).fill(capUrlB);
+    await expect(page.getByLabel(/^Title$/i)).toHaveValue("");
+    await expect(
+      page.getByText(/Suggested title cleared because the link URL changed/i),
+    ).toBeVisible();
+    await page.getByRole("button", { name: /^Save link$/i }).click();
+    await expect(page.getByText(/Link saved to your library/i)).toBeVisible();
+    await expect(page.getByText("Stale Browser Title A")).toHaveCount(0);
+
     await ctx.close();
   });
 });

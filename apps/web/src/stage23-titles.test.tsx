@@ -88,4 +88,32 @@ describe("Stage 23 — Web resource title resolution & email fallback", () => {
     expect(email.text).not.toMatch(/six days|6 days|\bboy\b/i);
     expect(email.html).toContain("Gurez Valley");
   });
+
+  it("FIX-S23R-01: reminder emails exclude sensitive URL path tokens, invite codes, and encoded emails", () => {
+    const sensitiveUrls = [
+      "https://app.example.com/reset-password/canary-reset-secret-99",
+      "https://app.example.com/invite/canary-invite-code-88",
+      "https://app.example.com/profile/jane.canary%40example.invalid",
+    ];
+
+    for (const url of sensitiveUrls) {
+      const email = buildReminderEmailTemplate({
+        appPublicOrigin: "https://savedue.online",
+        resourceId: "123e4567-e89b-12d3-a456-426614174000",
+        userTitle: null,
+        extractedTitle: null,
+        normalisedUrl: url,
+        sourceHost: "app.example.com",
+        userDescription: null,
+        extractedDescription: null,
+        dueAtIso: "2027-01-02T10:00:00.000Z",
+        scheduledTimezone: "UTC",
+        unsubscribeUrl: "https://savedue.online/unsubscribe?token=synthetic-token-12345",
+      });
+      expect(email.text, url).not.toMatch(/canary/i);
+      expect(email.html, url).not.toMatch(/canary/i);
+      expect(email.text, url).toContain("app.example.com");
+      expect(email.html, url).toContain("app.example.com");
+    }
+  });
 });

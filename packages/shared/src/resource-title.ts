@@ -457,13 +457,21 @@ export function sanitizeTitleCandidate(
 
 /**
  * Extracts a clean display hostname from a resource URL (stripping leading `www.`).
+ * Never returns raw malformed URLs (which could contain credentials, tokens, or query strings).
  */
 export function getTitleHostnameLabel(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
-    return parsed.hostname.replace(/^www\./i, "").toLowerCase();
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "Saved link";
+    }
+    const hostname = parsed.hostname
+      .replace(/^www\./i, "")
+      .toLowerCase()
+      .trim();
+    return hostname || "Saved link";
   } catch {
-    return rawUrl.slice(0, 120);
+    return "Saved link";
   }
 }
 
@@ -498,17 +506,34 @@ function hasExcessiveRepetition(value: string): boolean {
   return unique.size / words.length <= 0.35;
 }
 
-const EXACT_ERROR_PAGE_RE =
-  /^(?:400\s+bad\s+request|401\s+unauthorized|403\s+forbidden|404\s+(?:not\s+found|error)?|410\s+gone|429\s+too\s+many\s+requests|500\s+internal\s+server\s+error|502\s+bad\s+gateway|503\s+service\s+unavailable|504\s+gateway\s+time-?out|error\s*40[34]|page\s+not\s+found|not\s+found|access\s+denied|forbidden|permission\s+denied|request\s+blocked|error\s+page|something\s+went\s+wrong|oops[!.]?\s*something\s+went\s+wrong|this\s+page\s+(?:could\s+not|can'?t)\s+be\s+found|content\s+(?:unavailable|no\s+longer\s+available|has\s+expired)|link\s+(?:expired|not\s+found))(?:\s*[-|–—:]\s*.{0,40})?$/i;
+const REJECTED_TITLE_SUFFIX_RE = /(?:\s*[-|–—:]\s*[^-|–—:]{1,45})?$/;
 
-const BOT_CHALLENGE_RE =
-  /^(?:just\s+a\s+moment\.{0,3}|attention\s+required[!.]?|verify\s+you\s+are\s+(?:a\s+)?human|are\s+you\s+a\s+robot\??|security\s+check|checking\s+your\s+browser|ddos\s+protection|cloudflare\s*(?:ray|security)?|pardon\s+our\s+interruption|robot\s+or\s+human\??|captcha\s+challenge|human\s+verification)(?:\s*[-|–—:!].{0,40})?$/i;
+function matchesRejectedTitleWithOptionalSiteSuffix(
+  value: string,
+  coreRe: RegExp,
+  maxSuffixWords = 5,
+): boolean {
+  if (coreRe.test(value)) return true;
+  const suffixMatch = value.match(REJECTED_TITLE_SUFFIX_RE);
+  if (!suffixMatch || !suffixMatch[0]) return false;
+  const suffixBody = suffixMatch[0].replace(/^\s*[-|–—:]\s*/, "").trim();
+  if (!suffixBody || countTitleWords(suffixBody) > maxSuffixWords) return false;
+  const corePart = value.slice(0, value.length - suffixMatch[0].length).trim();
+  if (!corePart) return false;
+  return coreRe.test(corePart);
+}
+
+const EXACT_ERROR_PAGE_CORE_RE =
+  /^(?:400\s+bad\s+request|401\s+unauthorized|403\s+forbidden|404\s+(?:not\s+found|error)?|410\s+gone|429\s+too\s+many\s+requests|500\s+internal\s+server\s+error|502\s+bad\s+gateway|503\s+service\s+unavailable|504\s+gateway\s+time-?out|error\s*40[34]|page\s+not\s+found|not\s+found|access\s+denied|access\s+to\s+this\s+page\s+has\s+been\s+denied|access\s+restricted|forbidden|permission\s+denied|request\s+blocked|blocked\s+request|(?:sorry,?\s*)?you\s+have\s+been\s+blocked|error\s+page|something\s+went\s+wrong|oops[!.]?\s*something\s+went\s+wrong|(?:this\s+)?page\s+(?:could\s+not|can'?t)\s+be\s+found|(?:this\s+)?page\s+(?:has\s+expired|is\s+no\s+longer\s+available|is\s+unavailable)|(?:this\s+)?content\s+(?:is\s+)?(?:unavailable|no\s+longer\s+available|has\s+expired|has\s+been\s+removed)|(?:this\s+)?(?:link|resource|article|video|post|offer)\s+(?:is\s+)?(?:no\s+longer\s+available|unavailable|expired|has\s+expired|not\s+found|has\s+been\s+removed|deleted)|no\s+longer\s+available|(?:this\s+)?job\s+(?:is\s+)?(?:no\s+longer\s+available|not\s+found|has\s+been\s+filled|has\s+expired|expired|closed|has\s+been\s+closed|removed|has\s+been\s+removed|unavailable)|the\s+job\s+you\s+(?:are|'re)\s+looking\s+for\s+(?:has\s+been\s+filled|is\s+no\s+longer\s+available|could\s+not\s+be\s+found|has\s+expired|has\s+been\s+removed)|job\s+(?:listing|posting)\s+(?:not\s+found|expired|closed|removed|no\s+longer\s+available|unavailable)|(?:this\s+)?position\s+(?:has\s+been\s+closed|is\s+closed|is\s+no\s+longer\s+available|no\s+longer\s+available|has\s+been\s+filled|not\s+found|expired)|(?:this\s+)?listing\s+(?:is\s+)?(?:not\s+found|expired|removed|no\s+longer\s+available|unavailable)|sorry,?\s*this\s+(?:page|job|content|listing|position)\s+(?:isn'?t|is\s+not)\s+available|we\s+couldn'?t\s+find\s+(?:that|this)\s+(?:page|job|listing|content|position))[.!]?$/i;
+
+const BOT_CHALLENGE_CORE_RE =
+  /^(?:just\s+a\s+moment\.{0,3}|attention\s+required[!.]?|verify\s+you\s+are\s+(?:a\s+)?human|are\s+you\s+a\s+(?:robot|human)\??|security\s+check|checking\s+your\s+browser(?:\s+before\s+accessing.*)?|browser\s+verification(?:\s+required)?|ddos\s+protection|cloudflare\s*(?:ray|security)?|pardon\s+our\s+interruption|robot\s+or\s+human\??|captcha(?:\s+challenge)?|human\s+verification|enable\s+javascript\s+and\s+cookies\s+to\s+continue|please\s+enable\s+javascript(?:\s+to\s+continue)?)[.!]*$/i;
 
 const LOADING_PLACEHOLDER_RE =
   /^(?:loading\.{0,3}|please\s+wait\.{0,3}|redirecting\.{0,3}|one\s+moment\.{0,3}|untitled(?:\s+document|\s+page)?)$/i;
 
-const GENERIC_AUTH_WALL_RE =
-  /^(?:sign\s+in|log\s+in|login|sign\s+up|create\s+account|register|authenticate|authentication\s+required|sign\s+in\s+to\s+continue|log\s+in\s+to\s+continue)(?:\s*[-|–—:]\s*.{0,40})?$/i;
+const GENERIC_AUTH_WALL_CORE_RE =
+  /^(?:sign\s+in|log\s+in|login|sign\s+up|create\s+(?:an\s+)?account|register|authenticate|authentication\s+required|sign-?in\s+required|log-?in\s+required|member\s+login|account\s+sign\s+in|(?:please\s+)?(?:sign\s+in|log\s+in|login)\s+to\s+(?:your\s+account|continue|view|access|read|save)|(?:your\s+)?session\s+(?:has\s+)?expired)[.!]?$/i;
 
 /**
  * Contextually evaluates whether a candidate title is usable and meaningful.
@@ -540,13 +565,13 @@ export function evaluateTitleQuality(
       isGeneric: true,
     };
   }
-  if (BOT_CHALLENGE_RE.test(sanitized)) {
+  if (matchesRejectedTitleWithOptionalSiteSuffix(sanitized, BOT_CHALLENGE_CORE_RE)) {
     return { usable: false, sanitized, reason: "bot_challenge", wordCount, isGeneric: true };
   }
-  if (EXACT_ERROR_PAGE_RE.test(sanitized)) {
+  if (matchesRejectedTitleWithOptionalSiteSuffix(sanitized, EXACT_ERROR_PAGE_CORE_RE)) {
     return { usable: false, sanitized, reason: "error_page", wordCount, isGeneric: true };
   }
-  if (GENERIC_AUTH_WALL_RE.test(sanitized)) {
+  if (matchesRejectedTitleWithOptionalSiteSuffix(sanitized, GENERIC_AUTH_WALL_CORE_RE)) {
     return {
       usable: false,
       sanitized,
@@ -666,10 +691,261 @@ export function stripRedundantSiteSuffix(
   return cleaned;
 }
 
+const KNOWN_UNIT_SUFFIX_RE =
+  /^(\d{1,5}(?:\.\d{1,2})?)(kb|mb|gb|tb|pb|ghz|mhz|khz|hz|fps|px|mah|wh|kg|mg|ml|km|cm|mm|mp|oz)$/i;
+
+const UNIT_CASING_MAP = new Map<string, string>([
+  ["kb", "KB"],
+  ["mb", "MB"],
+  ["gb", "GB"],
+  ["tb", "TB"],
+  ["pb", "PB"],
+  ["ghz", "GHz"],
+  ["mhz", "MHz"],
+  ["khz", "kHz"],
+  ["hz", "Hz"],
+  ["fps", "fps"],
+  ["px", "px"],
+  ["mah", "mAh"],
+  ["wh", "Wh"],
+  ["kg", "kg"],
+  ["mg", "mg"],
+  ["ml", "mL"],
+  ["km", "km"],
+  ["cm", "cm"],
+  ["mm", "mm"],
+  ["mp", "MP"],
+  ["oz", "oz"],
+]);
+
+const EDITORIAL_PREFIX_SEGMENTS = new Set([
+  "article",
+  "articles",
+  "blog",
+  "doc",
+  "docs",
+  "documentation",
+  "guide",
+  "guides",
+  "help",
+  "learn",
+  "news",
+  "post",
+  "posts",
+  "reference",
+  "support",
+  "tutorial",
+  "tutorials",
+  "wiki",
+]);
+
+const SENSITIVE_ACTION_SEGMENTS = new Set([
+  "reset-password",
+  "password-reset",
+  "forgot-password",
+  "verify-email",
+  "email-verify",
+  "verify-account",
+  "confirm-email",
+  "email-confirm",
+  "confirm-account",
+  "activate",
+  "activation",
+  "unsubscribe",
+  "magic-link",
+  "magiclink",
+  "invite",
+  "invites",
+  "invitation",
+  "invitations",
+  "private-share",
+  "shared",
+  "share",
+  "secret",
+  "secrets",
+  "token",
+  "tokens",
+  "session",
+  "sessions",
+  "oauth",
+  "callback",
+  "sso",
+  "recovery",
+  "otp",
+  "2fa",
+  "mfa",
+  "api-key",
+  "apikey",
+  "auth-token",
+  "download-token",
+  "signed-url",
+  "presigned",
+  "one-time",
+  "reset",
+  "verify",
+  "auth",
+  "private",
+  "join",
+]);
+
+const SENSITIVE_EMBEDDED_KV_RE =
+  /(?:^|[-_:,;/])(?:token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth|auth[_-]?token|session|session[_-]?id|sid|jwt|secret|api[_-]?key|apikey|signature|sig|nonce|otp|reset|verify|invite|invitation|share[_-]?code|pass(?:word)?|pwd|credential|email)\s*[=:]\s*[^\s/]+/i;
+
+const EMBEDDED_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+const JWT_LIKE_RE = /(?:^|[-_:,;/])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{6,})?/;
+
+const WELL_KNOWN_SECRET_PREFIX_RE =
+  /(?:^|[-_:,;/])(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|xoxb|xoxp|xoxa|xoxr|glpat)[-_][A-Za-z0-9_-]{12,}|(?:^|[-_:,;/])(?:github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})/;
+
+const EMAIL_IN_PATH_RE = /[^\s/]+@[^\s/]+\.[^\s/]+/;
+
+const LONG_HEX_IN_PATH_RE = /(?:^|[^a-zA-Z0-9])[0-9a-f]{16,}(?:$|[^a-zA-Z0-9])/i;
+
+function isYearToken(token: string): boolean {
+  return /^(?:19|20)\d{2}$/.test(token);
+}
+
+function isHumanQuantityOrVersionToken(token: string): boolean {
+  if (KNOWN_UNIT_SUFFIX_RE.test(token)) return true;
+  if (/^v\d+(?:\.\d+){0,3}$/i.test(token)) return true;
+  if (/^(?:4k|8k|2k|3d|2d|5g|4g|es20\d{2})$/i.test(token)) return true;
+  return false;
+}
+
+function hasHighEntropyOpaqueToken(segment: string): boolean {
+  // Check both the entire segment and individual delimited sub-tokens.
+  const subTokens = segment.split(/[-_./:,;+=]+/).filter(Boolean);
+  for (const tok of subTokens) {
+    if (isYearToken(tok) || isHumanQuantityOrVersionToken(tok)) continue;
+    // Exact long hex / UUID.
+    if (EMBEDDED_UUID_RE.test(tok) || /^[0-9a-f]{16,}$/i.test(tok)) return true;
+    // Base64 / base64url / random credential strings (16+ chars with mixed classes or trailing '=').
+    if (tok.length >= 16) {
+      const hasUpper = /[A-Z]/.test(tok);
+      const hasLower = /[a-z]/.test(tok);
+      const hasDigit = /\d/.test(tok);
+      const hasB64Padding = /={1,2}$/.test(segment);
+      const classCount = Number(hasUpper) + Number(hasLower) + Number(hasDigit);
+      if (classCount === 3) return true;
+      if (hasDigit && (hasUpper || hasLower) && tok.length >= 16) {
+        // Distinguish natural words/models like "postgresql18" from random IDs by digit count/transitions.
+        const digits = (tok.match(/\d/g) ?? []).length;
+        const transitions = (tok.match(/[a-zA-Z]\d|\d[a-zA-Z]/g) ?? []).length;
+        if (digits >= 4 || transitions >= 3) return true;
+      }
+      if (hasB64Padding && /^[A-Za-z0-9+/_-]+=*$/.test(segment)) return true;
+      // Long mixed-case non-word identifier (e.g. random base64url token without digits).
+      if (tok.length >= 22 && hasUpper && hasLower) {
+        const caseChanges = (tok.match(/[a-z][A-Z]|[A-Z]{2}[a-z]/g) ?? []).length;
+        if (caseChanges >= 4) return true;
+      }
+      // Long consonant-heavy random lowercase token (>= 18 chars).
+      if (tok.length >= 18 && /^[a-z0-9]+$/i.test(tok)) {
+        const vowels = (tok.match(/[aeiouy]/gi) ?? []).length;
+        if (vowels / tok.length < 0.2) return true;
+      }
+    }
+  }
+
+  // Whole-segment base64url string containing '-' or '_' with mixed classes and high randomness.
+  if (
+    segment.length >= 24 &&
+    /^[A-Za-z0-9_-]+=*$/.test(segment) &&
+    /[A-Z]/.test(segment) &&
+    /[a-z]/.test(segment) &&
+    /\d/.test(segment)
+  ) {
+    const parts = segment.split(/[-_]+/).filter(Boolean);
+    const shortWords = parts.filter((p) => /^[A-Z]?[a-z]{3,}$/.test(p)).length;
+    if (shortWords < Math.max(2, parts.length - 1)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function hasAmbiguousOrMalformedPercentEncoding(rawSegment: string): boolean {
+  // Reject malformed percent escapes.
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawSegment);
+  } catch {
+    return true;
+  }
+  // Reject double-encoded or ambiguous percent escapes (e.g. %2540, %252f) and encoded NUL/control bytes.
+  if (/%25[0-9a-f]{2}/i.test(rawSegment)) return true;
+  if (/%[0-9a-f]{2}/i.test(decoded)) return true;
+  for (let i = 0; i < decoded.length; i += 1) {
+    const code = decoded.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function isSensitiveUrlPathname(rawSegments: readonly string[]): boolean {
+  const decodedSegments: string[] = [];
+  for (const rawSeg of rawSegments) {
+    if (hasAmbiguousOrMalformedPercentEncoding(rawSeg)) {
+      return true;
+    }
+    const decoded = decodeURIComponent(rawSeg);
+    decodedSegments.push(decoded);
+
+    // Check segment-level secrets regardless of route prefix (even inside /blog/ or /docs/).
+    if (
+      decoded.includes("@") ||
+      EMAIL_IN_PATH_RE.test(decoded) ||
+      JWT_LIKE_RE.test(decoded) ||
+      WELL_KNOWN_SECRET_PREFIX_RE.test(decoded) ||
+      EMBEDDED_UUID_RE.test(decoded) ||
+      LONG_HEX_IN_PATH_RE.test(decoded) ||
+      SENSITIVE_EMBEDDED_KV_RE.test(decoded) ||
+      hasHighEntropyOpaqueToken(decoded)
+    ) {
+      return true;
+    }
+  }
+
+  const lowerSegments = decodedSegments.map((s) =>
+    s
+      .toLowerCase()
+      .trim()
+      .replace(/\.(?:html?|php|aspx?|jsp)$/i, ""),
+  );
+  const firstSeg = lowerSegments[0] ?? "";
+  const isEditorialPath =
+    EDITORIAL_PREFIX_SEGMENTS.has(firstSeg) ||
+    (lowerSegments.length >= 2 && EDITORIAL_PREFIX_SEGMENTS.has(lowerSegments[1]!));
+
+  // If the URL is clearly under an editorial/documentation section (e.g. /blog/how-to-implement-password-reset-in-react),
+  // allow descriptive titles containing security words (segment-level secret checks above already ran!).
+  if (isEditorialPath) {
+    return false;
+  }
+
+  for (let i = 0; i < lowerSegments.length; i += 1) {
+    const seg = lowerSegments[i]!;
+    if (!SENSITIVE_ACTION_SEGMENTS.has(seg)) continue;
+
+    // A sensitive action route segment with a following parameter segment (e.g. /reset-password/canary,
+    // /invite/team-alpha-code, /share/private-doc-id, /s/AbCdEf12) falls back safely to hostname.
+    if (i < lowerSegments.length - 1) {
+      return true;
+    }
+    // Single-segment sensitive route (e.g. /reset-password, /login, /oauth) has no meaningful resource title.
+    return true;
+  }
+
+  return false;
+}
+
 function isOpaqueIdToken(token: string): boolean {
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)) return true;
+  if (isYearToken(token) || isHumanQuantityOrVersionToken(token)) return false;
+  if (EMBEDDED_UUID_RE.test(token)) return true;
   if (/^[0-9a-f]{12,}$/i.test(token)) return true;
-  if (/^\d{4,}[a-z]{0,3}$/i.test(token)) return true;
+  if (/^\d{5,}[a-z]{0,2}$/i.test(token)) return true;
   if (/^[a-z]{0,3}\d{5,}$/i.test(token)) return true;
   return false;
 }
@@ -695,6 +971,13 @@ function formatSlugWord(rawWord: string, isFirst: boolean, isLast: boolean): str
   const acronym = ACRONYM_MAP.get(lower);
   if (acronym) return acronym;
 
+  // Format known quantity/storage units cleanly (e.g. "256gb" -> "256GB", "120hz" -> "120Hz").
+  const unitMatch = rawWord.match(KNOWN_UNIT_SUFFIX_RE);
+  if (unitMatch) {
+    const unit = UNIT_CASING_MAP.get(unitMatch[2]!.toLowerCase()) ?? unitMatch[2]!;
+    return `${unitMatch[1]}${unit}`;
+  }
+
   // Preserve intentional mixed case already present (e.g. "iPhone", "PostgreSQL", "GitHub").
   if (/[A-Z]/.test(rawWord) && /[a-z]/.test(rawWord)) {
     return rawWord;
@@ -705,7 +988,12 @@ function formatSlugWord(rawWord: string, isFirst: boolean, isLast: boolean): str
     return rawWord;
   }
 
-  // Preserve alphanumeric model/version tokens (e.g. "v2", "3d", "s3", "es2024", "15pro").
+  // Format job-level tokens cleanly (e.g. "l6" -> "L6").
+  if (/^l\d{1,2}$/i.test(rawWord)) {
+    return rawWord.toUpperCase();
+  }
+
+  // Preserve alphanumeric model/version tokens and ISO dates (e.g. "v2", "3d", "s3", "es2024", "2026-12-31").
   if (/\d/.test(rawWord)) {
     return rawWord;
   }
@@ -722,13 +1010,7 @@ function formatSlugWord(rawWord: string, isFirst: boolean, isLast: boolean): str
 }
 
 function scorePathSegment(rawSegment: string): { cleaned: string; score: number } | null {
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(rawSegment);
-  } catch {
-    // Gracefully fall back to the raw segment on malformed percent encoding.
-    decoded = rawSegment;
-  }
+  const decoded = decodeURIComponent(rawSegment);
 
   // Remove control chars and strip common web/document extensions while keeping filename body.
   const withoutExt = stripControlChars(decoded)
@@ -750,8 +1032,19 @@ function scorePathSegment(rawSegment: string): { cleaned: string; score: number 
   const rawTokens = spaced.split(" ").filter(Boolean);
   if (rawTokens.length === 0) return null;
 
-  // Drop trailing standalone full dates (`2027 01 01`) and long opaque numeric CMS IDs (`2735999`).
   const tokens = [...rawTokens];
+
+  // Preserve a leading full ISO date (`2026-12-31-conference-schedule` -> `2026-12-31 Conference Schedule`).
+  if (
+    tokens.length >= 4 &&
+    /^(?:19|20)\d{2}$/.test(tokens[0]!) &&
+    /^(?:0[1-9]|1[0-2])$/.test(tokens[1]!) &&
+    /^(?:0[1-9]|[12]\d|3[01])$/.test(tokens[2]!)
+  ) {
+    tokens.splice(0, 3, `${tokens[0]}-${tokens[1]}-${tokens[2]}`);
+  }
+
+  // Drop trailing standalone full dates (`2027 01 01`) and long opaque numeric CMS IDs (`2735999`).
   while (tokens.length >= 4) {
     const tail3 = tokens.slice(-3).join("-");
     if (/^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/.test(tail3)) {
@@ -766,7 +1059,8 @@ function scorePathSegment(rawSegment: string): { cleaned: string; score: number 
     break;
   }
 
-  // Drop leading opaque numeric IDs when followed by descriptive words (e.g. "781086-software-engineer").
+  // Drop leading opaque numeric IDs when followed by descriptive words (e.g. "781086-software-engineer"),
+  // while preserving 4-digit years and human quantities/versions.
   while (tokens.length >= 3 && (isOpaqueIdToken(tokens[0]!) || /^\d{5,}$/.test(tokens[0]!))) {
     tokens.shift();
   }
@@ -825,6 +1119,7 @@ export function deriveTitleFromUrlSlug(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
     pathname = parsed.pathname;
   } catch {
     return null;
@@ -832,6 +1127,12 @@ export function deriveTitleFromUrlSlug(rawUrl: string): string | null {
 
   const segments = pathname.split("/").filter(Boolean);
   if (segments.length === 0) return null;
+
+  // Fail closed to hostname whenever the pathname appears to contain sensitive routes,
+  // opaque tokens, credentials, UUIDs, emails, or malformed/ambiguous percent encoding.
+  if (isSensitiveUrlPathname(segments)) {
+    return null;
+  }
 
   let best: { cleaned: string; score: number } | null = null;
   for (let i = 0; i < segments.length; i += 1) {

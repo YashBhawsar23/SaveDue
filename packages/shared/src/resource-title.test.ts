@@ -102,10 +102,25 @@ describe("Stage 23 — Centralised resource title resolution & URL-slug engine",
       deriveTitleFromUrlSlug("https://blog.example.com/how-to-improve-react-performance.html"),
     ).toBe("How to Improve React Performance");
 
-    // Preserves model numbers, versions, and quantities while skipping opaque IDs/UUIDs/dates.
+    // Preserves model numbers, versions, years, dates, and quantities while skipping opaque IDs/UUIDs/dates.
     expect(deriveTitleFromUrlSlug("https://shop.example.com/dp/iphone-15-pro-256gb")).toBe(
-      "iPhone 15 Pro 256gb",
+      "iPhone 15 Pro 256GB",
     );
+    expect(deriveTitleFromUrlSlug("https://news.example.com/sports/2027-world-cup")).toBe(
+      "2027 World Cup",
+    );
+    expect(deriveTitleFromUrlSlug("https://guides.example.com/2025-tax-return-guide")).toBe(
+      "2025 Tax Return Guide",
+    );
+    expect(
+      deriveTitleFromUrlSlug("https://events.example.com/2026-12-31-conference-schedule"),
+    ).toBe("2026-12-31 Conference Schedule");
+    expect(
+      deriveTitleFromUrlSlug("https://releases.example.com/postgresql-v18.1-release-notes"),
+    ).toBe("PostgreSQL v18.1 Release Notes");
+    expect(
+      deriveTitleFromUrlSlug("https://careers.example.com/engineering/senior-l6-backend-engineer"),
+    ).toBe("Senior L6 Backend Engineer");
     expect(
       deriveTitleFromUrlSlug("https://example.com/item/550e8400-e29b-41d4-a716-446655440000"),
     ).toBeNull();
@@ -176,6 +191,18 @@ describe("Stage 23 — Centralised resource title resolution & URL-slug engine",
       "Loading...",
       "Untitled Document",
       "Sign in",
+      "Sign in to your account",
+      "Sign in to your account | Workday",
+      "Your session has expired",
+      "Your session has expired - Portal",
+      "This job is no longer available",
+      "This job is no longer available | LinkedIn",
+      "The job you are looking for has been filled",
+      "Job not found",
+      "This position has been closed",
+      "This content is no longer available",
+      "Checking your browser before accessing example.com",
+      "Access to this page has been denied",
       "Log in to continue",
       "spam spam spam spam spam spam spam",
       "javascript:alert(1)",
@@ -194,6 +221,11 @@ describe("Stage 23 — Centralised resource title resolution & URL-slug engine",
     expect(
       evaluateTitleQuality("Building Accessible Sign In Forms with ARIA", {
         url: "https://blog.example.com/sign-in-forms",
+      }).usable,
+    ).toBe(true);
+    expect(
+      evaluateTitleQuality("How to Fix Job Not Found Errors in a Recruitment Portal", {
+        url: "https://blog.example.com/job-not-found-ats",
       }).usable,
     ).toBe(true);
 
@@ -241,5 +273,67 @@ describe("Stage 23 — Centralised resource title resolution & URL-slug engine",
       source: "url_slug",
       isUserAuthored: false,
     });
+  });
+
+  it("FIX-S23R-01: refuses sensitive URL paths, tokens, UUIDs, encoded emails, credentials, and malformed URLs", () => {
+    const sensitiveCases = [
+      { url: "https://app.example.com/reset-password/canary-reset-secret-99", canary: "canary" },
+      { url: "https://app.example.com/verify-email/canary-verify-token-42", canary: "canary" },
+      { url: "https://app.example.com/invite/private-team-alpha-canary", canary: "canary" },
+      { url: "https://app.example.com/share/doc-canary-sharing-code", canary: "canary" },
+      { url: "https://app.example.com/auth/session-canary-value", canary: "canary" },
+      { url: "https://app.example.com/api/token=canarySecretValue12345", canary: "canarySecret" },
+      {
+        url: "https://app.example.com/docs/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJjYW5hcnkifQ.signature123",
+        canary: "eyJ",
+      },
+      {
+        url: "https://app.example.com/files/aB3dE5fG7hJ9kL1mN3pQ5rS7==",
+        canary: "aB3dE5",
+      },
+      {
+        url: "https://app.example.com/items/0123456789abcdef0123456789abcdef",
+        canary: "0123456789",
+      },
+      {
+        url: "https://app.example.com/profile/jane.canary%40example.invalid/settings",
+        canary: "jane",
+      },
+      {
+        url: "https://app.example.com/files/guide-550e8400-e29b-41d4-a716-446655440000",
+        canary: "550e8400",
+      },
+      { url: "https://app.example.com/bad/%E0%A4%A", canary: "%E0" },
+      { url: "https://app.example.com/double/user%2540example.invalid", canary: "user" },
+      {
+        url: "https://canaryuser:canarypass@app.example.com/articles/private-doc",
+        canary: "canary",
+      },
+    ];
+
+    for (const tc of sensitiveCases) {
+      expect(deriveTitleFromUrlSlug(tc.url), tc.url).toBeNull();
+      const resolved = resolveResourceDisplayTitle({ url: tc.url });
+      expect(resolved.source, tc.url).toBe("hostname");
+      expect(resolved.title, tc.url).toBe("app.example.com");
+      expect(resolved.title.toLowerCase(), tc.url).not.toContain(tc.canary.toLowerCase());
+    }
+
+    // Malformed raw URLs must NEVER leak into hostname fallback.
+    const malformed = resolveResourceDisplayTitle({
+      url: "not-a-url://canaryuser:canarysecret@bad-path?token=canary99",
+    });
+    expect(malformed.title).toBe("Saved link");
+    expect(malformed.title).not.toContain("canary");
+
+    // Legitimate educational URLs containing security keywords MUST still work.
+    expect(
+      deriveTitleFromUrlSlug(
+        "https://docs.example.com/blog/how-to-implement-password-reset-in-react",
+      ),
+    ).toBe("How to Implement Password Reset in React");
+    expect(
+      deriveTitleFromUrlSlug("https://learn.example.com/docs/understanding-oauth-session-tokens"),
+    ).toBe("Understanding OAuth Session Tokens");
   });
 });

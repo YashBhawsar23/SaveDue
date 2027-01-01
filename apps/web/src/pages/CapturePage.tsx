@@ -138,6 +138,21 @@ function CaptureShell({
   );
 }
 
+function urlsMatchForCapture(a: string, b: string): boolean {
+  const norm = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    try {
+      const parsed = new URL(trimmed);
+      parsed.hash = "";
+      return parsed.href;
+    } catch {
+      return trimmed;
+    }
+  };
+  return norm(a) === norm(b);
+}
+
 function AuthenticatedCaptureForm({
   userId,
   sessionId,
@@ -169,6 +184,12 @@ function AuthenticatedCaptureForm({
 
   const [url, setUrl] = useState(initialUrl);
   const [title, setTitle] = useState(initialTitle);
+  const [titleSourceUrl, setTitleSourceUrl] = useState<string | null>(() =>
+    initialTitle && initialUrl ? initialUrl : null,
+  );
+  const [isCapturedSuggestion, setIsCapturedSuggestion] = useState(() => Boolean(initialTitle));
+  const [hasEditedTitle, setHasEditedTitle] = useState(false);
+  const [capturedTitleClearedNotice, setCapturedTitleClearedNotice] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState("");
   const [orgOpen, setOrgOpen] = useState(false);
@@ -223,7 +244,13 @@ function AuthenticatedCaptureForm({
   );
   const hasDraft = Boolean(
     !savedResource &&
-    (url.trim() || note.trim() || categoryId || tagIds.length || hasReminderInput),
+    (url.trim() ||
+      title.trim() ||
+      hasEditedTitle ||
+      note.trim() ||
+      categoryId ||
+      tagIds.length ||
+      hasReminderInput),
   );
   const hasQueryParams = detectQueryParams(url);
 
@@ -245,6 +272,10 @@ function AuthenticatedCaptureForm({
     setSavedResource(null);
     setUrl("");
     setTitle("");
+    setTitleSourceUrl(null);
+    setIsCapturedSuggestion(false);
+    setHasEditedTitle(false);
+    setCapturedTitleClearedNotice(false);
     setNote("");
     setNoteOpen(false);
     setCategoryId("");
@@ -320,9 +351,15 @@ function AuthenticatedCaptureForm({
     const capturedGen = authContext.generation;
 
     const trimmedTitle = title.trim();
+    const shouldIncludeTitle =
+      trimmedTitle.length > 0 &&
+      (hasEditedTitle ||
+        (isCapturedSuggestion &&
+          titleSourceUrl !== null &&
+          urlsMatchForCapture(urlCheck.originalUrl, titleSourceUrl)));
     const payload: CreateResourceInput = {
       url: urlCheck.originalUrl,
-      ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
+      ...(shouldIncludeTitle ? { title: trimmedTitle } : {}),
       ...(categoryId ? { categoryId } : {}),
       ...(tagIds.length > 0 ? { tagIds } : {}),
       ...(note.length > 0 ? { note } : {}),
@@ -496,6 +533,16 @@ function AuthenticatedCaptureForm({
             onChange={(e) => {
               const nextUrl = e.target.value;
               setUrl(nextUrl);
+              if (
+                isCapturedSuggestion &&
+                titleSourceUrl !== null &&
+                !urlsMatchForCapture(nextUrl, titleSourceUrl)
+              ) {
+                setTitle("");
+                setTitleSourceUrl(null);
+                setIsCapturedSuggestion(false);
+                setCapturedTitleClearedNotice(true);
+              }
               if (error) setError(null);
               if (duplicateId) setDuplicateId(null);
               if (nextUrl.trim().length > 0) {
@@ -515,28 +562,39 @@ function AuthenticatedCaptureForm({
         )}
       </FormField>
 
-      {initialTitle || title ? (
-        <FormField
-          id="capture-title"
-          label="Title"
-          hint="Suggested from your browser tab — edit it or clear to let SaveDue auto-title from the page."
-        >
-          {(ariaProps) => (
-            <TextInput
-              {...ariaProps}
-              name="title"
-              type="text"
-              maxLength={300}
-              disabled={submitting}
-              value={title}
-              onChange={(e) => {
-                setTitle(e.target.value);
-                if (error) setError(null);
-              }}
-            />
-          )}
-        </FormField>
-      ) : null}
+      <FormField
+        id="capture-title"
+        label="Title"
+        hint={
+          isCapturedSuggestion && title.trim().length > 0
+            ? "Suggested from your browser tab for this link — edit it or clear to let SaveDue auto-title from the page."
+            : capturedTitleClearedNotice && title.trim().length === 0
+              ? "Suggested title cleared because the link URL changed. Leave blank to auto-title or enter a custom title."
+              : hasEditedTitle && title.trim().length > 0
+                ? "Custom title — edit or clear it to let SaveDue auto-title from this link."
+                : "Optional — leave blank to let SaveDue generate a title automatically."
+        }
+      >
+        {(ariaProps) => (
+          <TextInput
+            {...ariaProps}
+            name="title"
+            type="text"
+            maxLength={300}
+            placeholder="Optional — leave blank to auto-title"
+            disabled={submitting}
+            value={title}
+            onChange={(e) => {
+              setTitle(e.target.value);
+              setIsCapturedSuggestion(false);
+              setTitleSourceUrl(null);
+              setHasEditedTitle(true);
+              setCapturedTitleClearedNotice(false);
+              if (error) setError(null);
+            }}
+          />
+        )}
+      </FormField>
 
       <div className="flex flex-wrap gap-2">
         <button

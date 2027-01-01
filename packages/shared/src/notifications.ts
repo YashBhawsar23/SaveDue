@@ -294,7 +294,7 @@ export function buildReminderEmailTemplate(
   });
   const title =
     sanitizeEmailField(
-      resolved.source === "hostname" ? (hostname ?? resolved.title) : resolved.title,
+      resolved.source === "hostname" ? (hostname ?? "Saved resource") : resolved.title,
       NOTIFICATION_LIMITS.MAX_EMAIL_RESOURCE_TITLE_CODE_POINTS,
     ) ??
     hostname ??
