@@ -12,6 +12,7 @@ import {
   buildAllowlistedAiInput,
   enrichmentJobPayloadSchema,
   estimateMaxEnrichmentTokens,
+  evaluateTitleQuality,
   hasPotentialSensitiveContent,
   type AiErrorCode,
 } from "@saved-resources/shared";
@@ -419,6 +420,22 @@ export function createEnrichmentHandler(options: CreateEnrichmentHandlerOptions)
       }
       const validOutput = validated as Extract<typeof validated, { ok: true }>;
 
+      // Reject obviously invalid/error/CAPTCHA/URL-only AI suggested titles
+      // without discarding the rest of a valid enrichment result.
+      let sanitizedSuggestedTitle: string | null = validOutput.value.suggestedTitle;
+      if (sanitizedSuggestedTitle !== null) {
+        const titleQuality = evaluateTitleQuality(sanitizedSuggestedTitle);
+        if (!titleQuality.usable || !titleQuality.sanitized) {
+          sanitizedSuggestedTitle = null;
+        } else {
+          sanitizedSuggestedTitle = titleQuality.sanitized;
+        }
+      }
+      const persistedOutput = {
+        ...validOutput.value,
+        suggestedTitle: sanitizedSuggestedTitle,
+      };
+
       if (ctx.signal.aborted || ctx.isLeaseLost() || ctx.remainingDeadlineMs() <= 0) {
         throw new TransientJobError("ENRICHMENT_CANCELLED", "Cancelled before persist.");
       }
@@ -434,7 +451,7 @@ export function createEnrichmentHandler(options: CreateEnrichmentHandlerOptions)
           provider: okCall.provider,
           model: okCall.model,
           isSynthetic: okCall.isSynthetic,
-          output: validOutput.value,
+          output: persistedOutput,
           expectedEnrichmentId: ready.enrichmentId,
         },
         deadlineOpts(),

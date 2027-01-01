@@ -33,6 +33,7 @@ export const extractionSummarySchema = z.object({
   hasQueryParams: z.boolean(),
   requiresQueryConsent: z.boolean(),
   canRequestExtraction: z.boolean(),
+  title: z.string().nullable(),
   siteName: z.string().nullable(),
   wordCount: z.number().int().min(0).nullable(),
   extractedAt: z.string().nullable(),
@@ -42,7 +43,6 @@ export const extractionSummarySchema = z.object({
 export type ExtractionSummary = z.infer<typeof extractionSummarySchema>;
 
 export const extractionDetailSchema = extractionSummarySchema.extend({
-  title: z.string().nullable(),
   description: z.string().nullable(),
   language: z.string().nullable(),
   readableText: z.string().nullable(),

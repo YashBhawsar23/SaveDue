@@ -42,6 +42,7 @@ import {
   getResourceHref,
   isResourceArchived,
   isSafeExternalHttpUrl,
+  resolveResourceTitleMeta,
   resourcesApi,
   type ResourceProgressStatus,
   type ResourceStatus,
@@ -367,6 +368,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
   const href = getResourceHref(resource);
   const archived = isResourceArchived(resource);
   const displayTitle = getResourceDisplayTitle(resource);
+  const titleMeta = resolveResourceTitleMeta(resource);
   const safeUrl = isSafeExternalHttpUrl(href);
   const categoryName = resource.categoryId
     ? categoryById.get(resource.categoryId)?.name
@@ -412,6 +414,13 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
           <h1 className="font-display break-words text-2xl font-bold tracking-tight text-ink sm:text-3xl">
             {displayTitle}
           </h1>
+          {!titleMeta.isUserAuthored && titleMeta.source !== "hostname" ? (
+            <p className="text-xs text-ink-muted">
+              {titleMeta.source === "url_slug"
+                ? "Suggested automatically from the link address"
+                : "Suggested automatically from the saved page"}
+            </p>
+          ) : null}
 
           <div className="space-y-1.5">
             {safeUrl ? (

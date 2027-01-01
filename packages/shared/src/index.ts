@@ -11,6 +11,7 @@ export {
 export * from "./auth-validation.js";
 export * from "./auth.js";
 export * from "./resource-url.js";
+export * from "./resource-title.js";
 export * from "./capture-handoff.js";
 export * from "./seo.js";
 export * from "./search-validation.js";

@@ -59,15 +59,22 @@ export async function handleContextMenuClick(
   options: { saveDueOrigin?: string; launcher?: BrowserLauncher } = {},
 ): Promise<"opened" | "invalid" | "ignored"> {
   let candidateUrl: string | undefined;
+  let candidateTitle: string | undefined;
   if (info.menuItemId === MENU_ID_SAVE_LINK) {
+    // Strictly never use the surrounding page's title for an unrelated hyperlink capture.
     candidateUrl = info.linkUrl;
+    candidateTitle = undefined;
   } else if (info.menuItemId === MENU_ID_SAVE_PAGE) {
     candidateUrl = info.pageUrl ?? tab?.url;
+    candidateTitle = tab?.title;
   } else {
     return "ignored";
   }
 
-  const outcome = await captureAndOpen(candidateUrl, options);
+  const outcome = await captureAndOpen(candidateUrl, {
+    ...options,
+    ...(candidateTitle ? { title: candidateTitle } : {}),
+  });
   if (outcome.ok) {
     return "opened";
   }

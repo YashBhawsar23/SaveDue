@@ -457,8 +457,9 @@ test("Stage 06 end-to-end journeys, multi-account isolation, conflicts, responsi
   // Library populated screenshot, note body NOT leaked in list, reload persistence
   await page.goto("/app");
   await expect(page.getByText("OWASP Cheat Sheets (v3)")).toBeVisible();
+  await expect(page.getByRole("link", { name: "HTTP", exact: true })).toBeVisible();
   await expect(
-    page.getByRole("link", { name: "developer.mozilla.org", exact: true }),
+    page.getByRole("link", { name: "developer.mozilla.org (opens in new tab)" }),
   ).toBeVisible();
   await expect(page.getByText("Has note")).toBeVisible();
   await expect(page.getByText("Review CSRF and session notes.")).toHaveCount(0);
@@ -470,7 +471,7 @@ test("Stage 06 end-to-end journeys, multi-account isolation, conflicts, responsi
 
   // Bulk selection screenshot + bulk archive/restore
   await page.getByRole("checkbox", { name: /Select OWASP Cheat Sheets/i }).check();
-  await page.getByRole("checkbox", { name: /Select developer\.mozilla\.org/i }).check();
+  await page.getByRole("checkbox", { name: /Select HTTP/i }).check();
   await expect(page.getByText("2 selected")).toBeVisible();
   await page.screenshot({
     path: path.join(SCREENSHOTS_DIR, "11-bulk-selection-desktop.png"),

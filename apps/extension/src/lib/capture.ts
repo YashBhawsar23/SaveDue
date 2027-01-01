@@ -47,10 +47,14 @@ export async function openFirstPartyCaptureUrl(
  */
 export async function captureAndOpen(
   rawUrl: unknown,
-  options: { saveDueOrigin?: string; launcher?: BrowserLauncher } = {},
+  options: {
+    saveDueOrigin?: string;
+    launcher?: BrowserLauncher;
+    title?: string | null | undefined;
+  } = {},
 ): Promise<OpenCaptureOutcome> {
   const origin = options.saveDueOrigin ?? getSaveDueOrigin();
-  const handoff = buildCaptureHandoffUrl(origin, rawUrl);
+  const handoff = buildCaptureHandoffUrl(origin, rawUrl, { title: options.title });
   if (!handoff.ok) {
     return { ok: false, code: handoff.code, error: handoff.error };
   }

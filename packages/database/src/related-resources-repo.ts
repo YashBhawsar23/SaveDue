@@ -13,6 +13,7 @@ interface RawRelatedRow {
   original_url: string;
   normalised_url: string;
   user_title: string | null;
+  extracted_title: string | null;
   category_id: string | null;
   tag_ids: string[];
   is_favourite: boolean;
@@ -203,6 +204,7 @@ export async function listRelatedResources(
              r.original_url,
              r.normalised_url,
              r.user_title,
+             e.extracted_title,
              r.category_id,
              r.is_favourite,
              r.status,
@@ -253,6 +255,7 @@ export async function listRelatedResources(
              original_url,
              normalised_url,
              user_title,
+             extracted_title,
              category_id,
              is_favourite,
              status,
@@ -273,6 +276,7 @@ export async function listRelatedResources(
            t.original_url,
            t.normalised_url,
            t.user_title,
+           t.extracted_title,
            t.category_id,
            COALESCE(
              (SELECT array_agg(rt2.tag_id ORDER BY rt2.tag_id)
@@ -306,6 +310,7 @@ export async function listRelatedResources(
           originalUrl: row.original_url,
           normalisedUrl: row.normalised_url,
           title: row.user_title,
+          extractedTitle: row.extracted_title ?? null,
           categoryId: row.category_id,
           tagIds: row.tag_ids,
           isFavourite: row.is_favourite,

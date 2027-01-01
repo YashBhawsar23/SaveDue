@@ -4,6 +4,11 @@ import {
   DEFAULT_RESOURCE_SORT,
   type ResourceSort,
 } from "@saved-resources/shared/search-validation";
+import {
+  getTitleHostnameLabel,
+  resolveResourceDisplayTitle,
+  type ResolvedResourceTitle,
+} from "@saved-resources/shared/resource-title";
 import { validateAndNormalizeResourceUrl } from "@saved-resources/shared/resource-url";
 import { requestJson, type ApiResult, type CapturedAuthContext } from "../api.js";
 import {
@@ -29,6 +34,7 @@ export interface ExtractionSummary {
   hasQueryParams: boolean;
   requiresQueryConsent: boolean;
   canRequestExtraction: boolean;
+  title: string | null;
   siteName: string | null;
   wordCount: number | null;
   extractedAt: string | null;
@@ -36,7 +42,6 @@ export interface ExtractionSummary {
 }
 
 export interface ExtractionDetail extends ExtractionSummary {
-  title: string | null;
   description: string | null;
   language: string | null;
   readableText: string | null;
@@ -139,21 +144,35 @@ export function isSafeExternalHttpUrl(raw: string): boolean {
 }
 
 export function getHostnameLabel(raw: string): string {
-  try {
-    const parsed = new URL(raw);
-    return parsed.hostname.replace(/^www\./i, "");
-  } catch {
-    return raw;
-  }
+  return getTitleHostnameLabel(raw);
 }
 
-export function getResourceDisplayTitle(
-  resource: Pick<ResourceSummary, "title" | "originalUrl" | "normalisedUrl">,
-): string {
-  if (resource.title && resource.title.trim().length > 0) {
-    return resource.title;
-  }
-  return getHostnameLabel(getResourceHref(resource));
+export type ResourceTitleInput = {
+  title?: string | null | undefined;
+  extractedTitle?: string | null | undefined;
+  originalUrl: string;
+  normalisedUrl: string;
+  extraction?:
+    | {
+        title?: string | null | undefined;
+        siteName?: string | null | undefined;
+      }
+    | undefined;
+};
+
+export function resolveResourceTitleMeta(resource: ResourceTitleInput): ResolvedResourceTitle {
+  const url = getResourceHref(resource);
+  const extractedTitle = resource.extraction?.title ?? resource.extractedTitle ?? null;
+  return resolveResourceDisplayTitle({
+    userTitle: resource.title,
+    extractedTitle,
+    siteName: resource.extraction?.siteName ?? null,
+    url,
+  });
+}
+
+export function getResourceDisplayTitle(resource: ResourceTitleInput): string {
+  return resolveResourceTitleMeta(resource).title;
 }
 
 export function formatTimestamp(iso: string, timezone?: string): string {

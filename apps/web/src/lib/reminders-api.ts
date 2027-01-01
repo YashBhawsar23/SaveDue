@@ -37,6 +37,7 @@ export interface ReminderListItemDto extends ReminderRecordDto {
   resource: {
     id: string;
     title: string | null;
+    extractedTitle?: string | null;
     originalUrl: string;
     normalisedUrl: string;
     status: ResourceStatus;
@@ -141,6 +142,7 @@ function isReminderListItem(value: unknown): value is ReminderListItemDto {
   return (
     typeof r.id === "string" &&
     isNullableString(r.title) &&
+    (r.extractedTitle === undefined || isNullableString(r.extractedTitle)) &&
     typeof r.originalUrl === "string" &&
     typeof r.normalisedUrl === "string" &&
     (r.status === "active" || r.status === "archived") &&

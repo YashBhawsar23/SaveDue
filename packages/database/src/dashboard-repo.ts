@@ -5,7 +5,12 @@ import type {
   NotificationKind,
   ResourceProgressStatus,
 } from "@saved-resources/shared";
-import { DASHBOARD_PREVIEW_LIMIT } from "@saved-resources/shared";
+import {
+  DASHBOARD_PREVIEW_LIMIT,
+  NOTIFICATION_LIMITS,
+  resolveResourceDisplayTitle,
+  truncateTitleCodePoints,
+} from "@saved-resources/shared";
 import type { Pool } from "pg";
 import {
   EFFECTIVE_ENRICHMENT_ERROR_FROM_JOIN_SQL,
@@ -53,6 +58,7 @@ interface RawResourcePreviewRow {
   original_url: string;
   normalised_url: string;
   user_title: string | null;
+  extracted_title: string | null;
   category_id: string | null;
   category_name: string | null;
   is_favourite: boolean;
@@ -75,6 +81,7 @@ interface RawProcessingRow {
   original_url: string;
   normalised_url: string;
   user_title: string | null;
+  extracted_title: string | null;
   category_name: string | null;
   extraction_status: ExtractionStatus;
   extraction_error_code: string | null;
@@ -95,6 +102,7 @@ interface RawReminderPreviewRow {
   source: "manual" | "ai_deadline";
   res_id: string;
   res_title: string | null;
+  res_extracted_title: string | null;
   res_original_url: string;
   res_normalised_url: string;
   res_category_name: string | null;
@@ -114,6 +122,9 @@ interface RawNotificationPreviewRow {
   resource_status: "active" | "archived";
   read_at: Date | null;
   created_at: Date;
+  res_user_title: string | null;
+  res_extracted_title: string | null;
+  res_normalised_url: string;
 }
 
 function mapResourcePreview(row: RawResourcePreviewRow) {
@@ -122,6 +133,7 @@ function mapResourcePreview(row: RawResourcePreviewRow) {
     originalUrl: row.original_url,
     normalisedUrl: row.normalised_url,
     title: row.user_title,
+    extractedTitle: row.extracted_title ?? null,
     categoryId: row.category_id,
     categoryName: row.category_name,
     isFavourite: row.is_favourite,
@@ -332,6 +344,7 @@ export async function getDashboardSnapshot(
            SELECT
              'recent'::text AS section,
              r.id, r.original_url, r.normalised_url, r.user_title,
+             e.extracted_title,
              r.category_id, cat.name AS category_name,
              r.is_favourite, r.status, r.progress_status, r.version,
              r.created_at, r.updated_at,
@@ -363,6 +376,7 @@ export async function getDashboardSnapshot(
            SELECT
              'favourites'::text AS section,
              r.id, r.original_url, r.normalised_url, r.user_title,
+             e.extracted_title,
              r.category_id, cat.name AS category_name,
              r.is_favourite, r.status, r.progress_status, r.version,
              r.created_at, r.updated_at,
@@ -394,6 +408,7 @@ export async function getDashboardSnapshot(
            SELECT
              'inbox'::text AS section,
              r.id, r.original_url, r.normalised_url, r.user_title,
+             e.extracted_title,
              r.category_id, cat.name AS category_name,
              r.is_favourite, r.status, r.progress_status, r.version,
              r.created_at, r.updated_at,
@@ -434,6 +449,7 @@ export async function getDashboardSnapshot(
              r.original_url,
              r.normalised_url,
              r.user_title,
+             e.extracted_title,
              cat.name AS category_name,
              (${EFFECTIVE_EXTRACTION_STATUS_FROM_JOIN_SQL}) AS extraction_status,
              (${EFFECTIVE_EXTRACTION_ERROR_FROM_JOIN_SQL}) AS extraction_error_code,
@@ -521,12 +537,15 @@ export async function getDashboardSnapshot(
              rm.id, rm.resource_id, rm.due_at, rm.scheduled_timezone,
              true AS is_overdue, rm.version, rm.source,
              r.id AS res_id, r.user_title AS res_title,
+             e.extracted_title AS res_extracted_title,
              r.original_url AS res_original_url, r.normalised_url AS res_normalised_url,
              cat.name AS res_category_name, r.progress_status AS res_progress_status,
              r.is_favourite AS res_is_favourite, r.version AS res_version
            FROM app.reminders rm
            JOIN app.resources r
              ON r.user_id = rm.user_id AND r.id = rm.resource_id
+           LEFT JOIN app.resource_extractions e
+             ON e.user_id = r.user_id AND e.resource_id = r.id
            LEFT JOIN app.categories cat
              ON cat.user_id = r.user_id AND cat.id = r.category_id
            WHERE rm.user_id = $1
@@ -543,12 +562,15 @@ export async function getDashboardSnapshot(
              rm.id, rm.resource_id, rm.due_at, rm.scheduled_timezone,
              false AS is_overdue, rm.version, rm.source,
              r.id AS res_id, r.user_title AS res_title,
+             e.extracted_title AS res_extracted_title,
              r.original_url AS res_original_url, r.normalised_url AS res_normalised_url,
              cat.name AS res_category_name, r.progress_status AS res_progress_status,
              r.is_favourite AS res_is_favourite, r.version AS res_version
            FROM app.reminders rm
            JOIN app.resources r
              ON r.user_id = rm.user_id AND r.id = rm.resource_id
+           LEFT JOIN app.resource_extractions e
+             ON e.user_id = r.user_id AND e.resource_id = r.id
            LEFT JOIN app.categories cat
              ON cat.user_id = r.user_id AND cat.id = r.category_id
            WHERE rm.user_id = $1
@@ -575,7 +597,10 @@ export async function getDashboardSnapshot(
            scheduled_timezone,
            resource_status,
            read_at,
-           created_at
+           created_at,
+           res_user_title,
+           res_extracted_title,
+           res_normalised_url
          FROM (
            (SELECT
               n.id,
@@ -588,10 +613,15 @@ export async function getDashboardSnapshot(
               r.status AS resource_status,
               n.read_at,
               n.created_at,
+              r.user_title AS res_user_title,
+              e.extracted_title AS res_extracted_title,
+              r.normalised_url AS res_normalised_url,
               0 AS read_rank
             FROM app.notifications n
             JOIN app.resources r
               ON r.user_id = n.user_id AND r.id = n.resource_id
+            LEFT JOIN app.resource_extractions e
+              ON e.user_id = r.user_id AND e.resource_id = r.id
             WHERE n.user_id = $1 AND n.read_at IS NULL
             ORDER BY n.created_at DESC, n.id DESC
             LIMIT $2)
@@ -607,10 +637,15 @@ export async function getDashboardSnapshot(
               r.status AS resource_status,
               n.read_at,
               n.created_at,
+              r.user_title AS res_user_title,
+              e.extracted_title AS res_extracted_title,
+              r.normalised_url AS res_normalised_url,
               1 AS read_rank
             FROM app.notifications n
             JOIN app.resources r
               ON r.user_id = n.user_id AND r.id = n.resource_id
+            LEFT JOIN app.resource_extractions e
+              ON e.user_id = r.user_id AND e.resource_id = r.id
             WHERE n.user_id = $1 AND n.read_at IS NOT NULL
             ORDER BY n.created_at DESC, n.id DESC
             LIMIT $2)
@@ -644,6 +679,7 @@ export async function getDashboardSnapshot(
           resource: {
             id: row.res_id,
             title: row.res_title,
+            extractedTitle: row.res_extracted_title ?? null,
             originalUrl: row.res_original_url,
             normalisedUrl: row.res_normalised_url,
             categoryName: row.res_category_name,
@@ -691,6 +727,7 @@ export async function getDashboardSnapshot(
             originalUrl: row.original_url,
             normalisedUrl: row.normalised_url,
             title: row.user_title,
+            extractedTitle: row.extracted_title ?? null,
             categoryName: row.category_name,
             extractionStatus: row.extraction_status,
             extractionErrorCode: row.extraction_error_code,
@@ -710,7 +747,17 @@ export async function getDashboardSnapshot(
           resourceId: row.resource_id,
           reminderId: row.reminder_id,
           kind: row.kind,
-          title: row.title,
+          title:
+            row.title === "Saved link"
+              ? truncateTitleCodePoints(
+                  resolveResourceDisplayTitle({
+                    userTitle: row.res_user_title,
+                    extractedTitle: row.res_extracted_title,
+                    url: row.res_normalised_url,
+                  }).title,
+                  NOTIFICATION_LIMITS.MAX_TITLE_LENGTH,
+                )
+              : row.title,
           dueAt: row.due_at.toISOString(),
           scheduledTimezone: row.scheduled_timezone,
           resourceStatus: row.resource_status,

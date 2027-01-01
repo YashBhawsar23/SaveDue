@@ -238,13 +238,13 @@ const SUMMARY = `${QUALIFIED_RESOURCE_COLUMNS},
  e.source_host AS ext_source_host,
  e.source_had_query AS ext_source_had_query,
  e.site_name AS ext_site_name,
+ e.extracted_title AS ext_title,
  e.word_count AS ext_word_count,
  e.extracted_at AS ext_extracted_at,
  e.updated_at AS ext_updated_at,
  ${ACTIVE_REMINDER_COLUMNS}`;
 const DETAIL = `${SUMMARY},
  pn.body AS note,
- e.extracted_title AS ext_title,
  e.extracted_description AS ext_description,
  e.language AS ext_language,
  e.readable_text AS ext_readable_text,
@@ -637,7 +637,8 @@ export type ListResourcesResult =
     };
 
 // Fixed internal allowlist of SQL sort expressions (never interpolated from user input).
-const TITLE_SORT_EXPR = `lower(COALESCE(NULLIF(btrim(resources.user_title), ''), resources.normalised_url)) COLLATE "C"`;
+// Prefers explicit user_title, then extracted webpage title, then normalised_url.
+const TITLE_SORT_EXPR = `lower(COALESCE(NULLIF(btrim(resources.user_title), ''), NULLIF(btrim(e.extracted_title), ''), resources.normalised_url)) COLLATE "C"`;
 
 const SORT_ORDER_BY: Record<ResourceSort, string> = {
   newest: "resources.created_at DESC, resources.id DESC",
@@ -651,6 +652,7 @@ const SORT_ORDER_BY: Record<ResourceSort, string> = {
 
 const SEARCH_DOC_EXPR = `(
   setweight(to_tsvector('simple', COALESCE(resources.user_title, '')), 'A') ||
+  setweight(to_tsvector('simple', COALESCE(e.extracted_title, '')), 'A') ||
   setweight(to_tsvector('simple', COALESCE(resources.user_description, '')), 'B') ||
   setweight(to_tsvector('simple', resources.original_url || ' ' || resources.normalised_url), 'C') ||
   setweight(to_tsvector('simple', COALESCE((
@@ -860,6 +862,13 @@ export async function listResources(
         const anchorRes = await tx.query<{ sort_key: string; id: string }>(
           `SELECT ${TITLE_SORT_EXPR} AS sort_key, resources.id
            FROM app.resources
+           LEFT JOIN LATERAL (
+             SELECT e_inner.extracted_title
+             FROM app.resource_extractions e_inner
+             WHERE e_inner.user_id = resources.user_id
+               AND e_inner.resource_id = resources.id
+             LIMIT 1
+           ) e ON true
            WHERE resources.user_id = $1 AND resources.id = $2::uuid`,
           [userId, input.cursor.id],
         );

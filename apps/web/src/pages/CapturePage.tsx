@@ -143,6 +143,7 @@ function AuthenticatedCaptureForm({
   sessionId,
   accountTimezone,
   initialUrl,
+  initialTitle,
   handoffNotice,
   accountSwitchedNotice,
   onClearAccountSwitchedNotice,
@@ -151,6 +152,7 @@ function AuthenticatedCaptureForm({
   sessionId: string;
   accountTimezone: string;
   initialUrl: string;
+  initialTitle: string;
   handoffNotice: string | null;
   accountSwitchedNotice: boolean;
   onClearAccountSwitchedNotice: () => void;
@@ -166,6 +168,7 @@ function AuthenticatedCaptureForm({
   const submittingRef = useRef(false);
 
   const [url, setUrl] = useState(initialUrl);
+  const [title, setTitle] = useState(initialTitle);
   const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState("");
   const [orgOpen, setOrgOpen] = useState(false);
@@ -241,6 +244,7 @@ function AuthenticatedCaptureForm({
   const handleSaveAnother = () => {
     setSavedResource(null);
     setUrl("");
+    setTitle("");
     setNote("");
     setNoteOpen(false);
     setCategoryId("");
@@ -315,8 +319,10 @@ function AuthenticatedCaptureForm({
     }
     const capturedGen = authContext.generation;
 
+    const trimmedTitle = title.trim();
     const payload: CreateResourceInput = {
       url: urlCheck.originalUrl,
+      ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
       ...(categoryId ? { categoryId } : {}),
       ...(tagIds.length > 0 ? { tagIds } : {}),
       ...(note.length > 0 ? { note } : {}),
@@ -509,6 +515,29 @@ function AuthenticatedCaptureForm({
         )}
       </FormField>
 
+      {initialTitle || title ? (
+        <FormField
+          id="capture-title"
+          label="Title"
+          hint="Suggested from your browser tab — edit it or clear to let SaveDue auto-title from the page."
+        >
+          {(ariaProps) => (
+            <TextInput
+              {...ariaProps}
+              name="title"
+              type="text"
+              maxLength={300}
+              disabled={submitting}
+              value={title}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                if (error) setError(null);
+              }}
+            />
+          )}
+        </FormField>
+      ) : null}
+
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
@@ -673,7 +702,9 @@ interface CaptureAuthState {
   hasBoundAccount: boolean;
   activeSessionIdentity: string | null;
   boundSeedUrl: string;
+  boundSeedTitle: string;
   preAuthUrl: string;
+  preAuthTitle: string;
   accountSwitched: boolean;
   sessionEndedCleared: boolean;
 }
@@ -706,7 +737,12 @@ export function CapturePage() {
     hasBoundAccount: false,
     activeSessionIdentity: null,
     boundSeedUrl: "",
+    boundSeedTitle: "",
     preAuthUrl: initialHandoff.kind === "url" ? initialHandoff.url : "",
+    preAuthTitle:
+      initialHandoff.kind === "url" && initialHandoff.capturedTitle
+        ? initialHandoff.capturedTitle
+        : "",
     accountSwitched: false,
     sessionEndedCleared: false,
   }));
@@ -731,17 +767,21 @@ export function CapturePage() {
         hasBoundAccount: true,
         activeSessionIdentity: currentSessionIdentity,
         boundSeedUrl: captureAuth.preAuthUrl,
+        boundSeedTitle: captureAuth.preAuthTitle,
         preAuthUrl: "",
+        preAuthTitle: "",
         accountSwitched: false,
         sessionEndedCleared: false,
       });
     } else if (captureAuth.activeSessionIdentity !== currentSessionIdentity) {
-      // Genuine account or session switch: wipe ALL previous draft state including URL.
+      // Genuine account or session switch: wipe ALL previous draft state including URL & title.
       setCaptureAuth({
         hasBoundAccount: true,
         activeSessionIdentity: currentSessionIdentity,
         boundSeedUrl: "",
+        boundSeedTitle: "",
         preAuthUrl: "",
+        preAuthTitle: "",
         accountSwitched: true,
         sessionEndedCleared: false,
       });
@@ -751,12 +791,14 @@ export function CapturePage() {
     captureAuth.hasBoundAccount &&
     !captureAuth.sessionEndedCleared
   ) {
-    // Sign-out / expiry after an authenticated draft existed: clear all draft state including URL.
+    // Sign-out / expiry after an authenticated draft existed: clear all draft state including URL & title.
     setCaptureAuth({
       hasBoundAccount: true,
       activeSessionIdentity: null,
       boundSeedUrl: "",
+      boundSeedTitle: "",
       preAuthUrl: "",
+      preAuthTitle: "",
       accountSwitched: false,
       sessionEndedCleared: true,
     });
@@ -870,6 +912,7 @@ export function CapturePage() {
           sessionId={account.session.id}
           accountTimezone={accountTimezone}
           initialUrl={captureAuth.boundSeedUrl}
+          initialTitle={captureAuth.boundSeedTitle}
           handoffNotice={handoffNotice}
           accountSwitchedNotice={captureAuth.accountSwitched}
           onClearAccountSwitchedNotice={() =>

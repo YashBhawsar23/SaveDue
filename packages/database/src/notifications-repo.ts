@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { NotificationKind, NotificationView } from "@saved-resources/shared/notifications";
+import { NOTIFICATION_LIMITS } from "@saved-resources/shared/notifications";
+import {
+  resolveResourceDisplayTitle,
+  truncateTitleCodePoints,
+} from "@saved-resources/shared/resource-title";
 import type { Pool } from "pg";
 import { withDeadlineTransaction } from "./jobs-repo.js";
 import { lockOwner } from "./organisation-repo.js";
@@ -48,9 +53,29 @@ interface RawNotificationRow {
   resource_status: "active" | "archived";
   read_at: Date | null;
   created_at: Date;
+  res_user_title?: string | null;
+  res_extracted_title?: string | null;
+  res_normalised_url?: string | null;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function resolveNotificationTitle(row: {
+  title: string;
+  res_user_title?: string | null | undefined;
+  res_extracted_title?: string | null | undefined;
+  res_normalised_url?: string | null | undefined;
+}): string {
+  if (row.title !== "Saved link" || !row.res_normalised_url) {
+    return row.title;
+  }
+  const resolved = resolveResourceDisplayTitle({
+    userTitle: row.res_user_title,
+    extractedTitle: row.res_extracted_title,
+    url: row.res_normalised_url,
+  });
+  return truncateTitleCodePoints(resolved.title, NOTIFICATION_LIMITS.MAX_TITLE_LENGTH);
+}
 
 function mapNotificationRow(row: RawNotificationRow): NotificationRecord {
   return {
@@ -59,7 +84,7 @@ function mapNotificationRow(row: RawNotificationRow): NotificationRecord {
     resourceId: row.resource_id,
     reminderId: row.reminder_id,
     kind: row.kind,
-    title: row.title,
+    title: resolveNotificationTitle(row),
     dueAt: row.due_at,
     scheduledTimezone: row.scheduled_timezone,
     reminderVersion: row.reminder_version,
@@ -148,11 +173,16 @@ export async function listNotifications(
          n.scheduled_timezone,
          n.reminder_version,
          r.status AS resource_status,
+         r.user_title AS res_user_title,
+         r.normalised_url AS res_normalised_url,
+         e.extracted_title AS res_extracted_title,
          n.read_at,
          n.created_at
        FROM app.notifications n
        JOIN app.resources r
          ON r.user_id = n.user_id AND r.id = n.resource_id
+       LEFT JOIN app.resource_extractions e
+         ON e.user_id = r.user_id AND e.resource_id = r.id
        WHERE ${conds.join(" AND ")}
        ORDER BY n.created_at DESC, n.id DESC
        LIMIT $${params.length}`,
@@ -225,11 +255,16 @@ export async function getNotificationById(
          n.scheduled_timezone,
          n.reminder_version,
          r.status AS resource_status,
+         r.user_title AS res_user_title,
+         r.normalised_url AS res_normalised_url,
+         e.extracted_title AS res_extracted_title,
          n.read_at,
          n.created_at
        FROM app.notifications n
        JOIN app.resources r
          ON r.user_id = n.user_id AND r.id = n.resource_id
+       LEFT JOIN app.resource_extractions e
+         ON e.user_id = r.user_id AND e.resource_id = r.id
        WHERE n.user_id = $1 AND n.id = $2`,
       [userId, notificationId],
     );
@@ -280,11 +315,16 @@ export async function markNotificationRead(
          n.scheduled_timezone,
          n.reminder_version,
          r.status AS resource_status,
+         r.user_title AS res_user_title,
+         r.normalised_url AS res_normalised_url,
+         e.extracted_title AS res_extracted_title,
          n.read_at,
          n.created_at
        FROM app.notifications n
        JOIN app.resources r
          ON r.user_id = n.user_id AND r.id = n.resource_id
+       LEFT JOIN app.resource_extractions e
+         ON e.user_id = r.user_id AND e.resource_id = r.id
        WHERE n.user_id = $1 AND n.id = $2`,
       [userId, notificationId],
     );

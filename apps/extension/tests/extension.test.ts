@@ -238,4 +238,42 @@ describe("Stage 21 / 21-R — SaveDue MV3 browser extension", () => {
     expect(createWindow).not.toHaveBeenCalled();
     expect(createTab).not.toHaveBeenCalled();
   });
+
+  it("Stage 23: captures active tab title for Save current page, NEVER for Save link", async () => {
+    const createWindow = vi.fn().mockResolvedValue({ id: 1 });
+    const createTab = vi.fn().mockResolvedValue({ id: 2 });
+    const launcher: BrowserLauncher = { createWindow, createTab };
+
+    const pageRes = await handleContextMenuClick(
+      {
+        menuItemId: MENU_ID_SAVE_PAGE,
+        pageUrl: "https://example.org/guides/postgresql-indexing",
+      },
+      {
+        url: "https://example.org/guides/postgresql-indexing",
+        title: "Introduction to PostgreSQL Indexing",
+      },
+      { saveDueOrigin: "https://savedue.online", launcher },
+    );
+    expect(pageRes).toBe("opened");
+    const pageUrl = createWindow.mock.calls[0]?.[0]?.url as string;
+    expect(pageUrl).toContain("&title=Introduction%20to%20PostgreSQL%20Indexing");
+
+    const linkRes = await handleContextMenuClick(
+      {
+        menuItemId: MENU_ID_SAVE_LINK,
+        linkUrl: "https://other.example.org/docs/redis-streams",
+        pageUrl: "https://example.org/guides/postgresql-indexing",
+      },
+      {
+        url: "https://example.org/guides/postgresql-indexing",
+        title: "Surrounding Page Title Must Not Leak",
+      },
+      { saveDueOrigin: "https://savedue.online", launcher },
+    );
+    expect(linkRes).toBe("opened");
+    const linkUrl = createWindow.mock.calls[1]?.[0]?.url as string;
+    expect(linkUrl).not.toContain("title=");
+    expect(linkUrl).not.toContain("Surrounding");
+  });
 });

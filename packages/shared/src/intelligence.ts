@@ -39,6 +39,7 @@ export const relatedResourceItemSchema = z.object({
   originalUrl: z.string().min(1),
   normalisedUrl: z.string().min(1),
   title: z.string().nullable(),
+  extractedTitle: z.string().nullable().optional(),
   categoryId: z.string().uuid().nullable(),
   tagIds: z.array(z.string().uuid()),
   isFavourite: z.boolean(),

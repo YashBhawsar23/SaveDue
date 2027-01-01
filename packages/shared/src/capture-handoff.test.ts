@@ -176,4 +176,38 @@ describe("Stage 21 / 21-R — capture-handoff URL validation & fragment encoding
     expect(preview.length).toBe(60);
     expect(preview.endsWith("…")).toBe(true);
   });
+
+  it("Stage 23: supports optional sanitised title fragment while rejecting unknown keys and error titles", () => {
+    const target = "https://example.com/articles/postgresql-indexing";
+    const built = buildCaptureHandoffUrl(DEFAULT_SAVEDUE_ORIGIN, target, {
+      title: "  Introduction to PostgreSQL <b>Indexing</b>\n  ",
+    });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const hash = built.captureUrl.slice(built.captureUrl.indexOf("#"));
+    expect(hash).toContain("&title=");
+    const parsed = parseCaptureFragment(hash, { saveDueOrigin: DEFAULT_SAVEDUE_ORIGIN });
+    expect(parsed).toEqual({
+      kind: "url",
+      url: target,
+      normalisedUrl: target,
+      hostname: "example.com",
+      capturedTitle: "Introduction to PostgreSQL Indexing",
+    });
+
+    // Error / CAPTCHA / generic titles omitted safely.
+    const captchaBuilt = buildCaptureHandoffUrl(DEFAULT_SAVEDUE_ORIGIN, target, {
+      title: "Just a moment...",
+    });
+    expect(captchaBuilt.ok).toBe(true);
+    if (captchaBuilt.ok) {
+      expect(captchaBuilt.captureUrl).not.toContain("&title=");
+    }
+
+    // Duplicate title keys or third parameter rejected.
+    expect(
+      parseCaptureFragment(`#url=${encodeURIComponent(target)}&title=One&title=Two`).kind,
+    ).toBe("rejected");
+    expect(parseCaptureFragment(`#url=${encodeURIComponent(target)}&evil=1`).kind).toBe("rejected");
+  });
 });

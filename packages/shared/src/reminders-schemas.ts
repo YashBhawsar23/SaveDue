@@ -216,6 +216,7 @@ export const reminderListItemSchema = reminderSummarySchema.extend({
   resource: z.object({
     id: z.uuid(),
     title: z.string().nullable(),
+    extractedTitle: z.string().nullable().optional(),
     originalUrl: z.string(),
     normalisedUrl: z.string(),
     status: z.enum(["active", "archived"]),

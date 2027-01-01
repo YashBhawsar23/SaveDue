@@ -93,6 +93,7 @@ export function isExtractionSummary(value: unknown): value is ExtractionSummary 
     typeof value.hasQueryParams === "boolean" &&
     typeof value.requiresQueryConsent === "boolean" &&
     typeof value.canRequestExtraction === "boolean" &&
+    (value.title === undefined || isNullableString(value.title)) &&
     isNullableString(value.siteName) &&
     isNullableNonNegativeInt(value.wordCount) &&
     isNullableString(value.extractedAt) &&
@@ -231,6 +232,15 @@ function isRelatedResourceItem(
     (!isString(value.title) ||
       value.title.length > RESOURCE_TITLE_MAX_LENGTH * 2 ||
       countCodePoints(value.title) > RESOURCE_TITLE_MAX_LENGTH)
+  ) {
+    return false;
+  }
+  if (
+    value.extractedTitle !== undefined &&
+    value.extractedTitle !== null &&
+    (!isString(value.extractedTitle) ||
+      value.extractedTitle.length > RESOURCE_TITLE_MAX_LENGTH * 2 ||
+      countCodePoints(value.extractedTitle) > RESOURCE_TITLE_MAX_LENGTH)
   ) {
     return false;
   }

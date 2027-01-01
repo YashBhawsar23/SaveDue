@@ -279,7 +279,9 @@ test.describe("Floating Quick Save panel — lifecycle, flows, responsive, axe &
     // 4. Navigate to `/app`: URL-only link saved from `/` is present; actual reload auto-opens.
     await page.goto(`${APP_URL}/app`);
     await expect(page.getByTestId("floating-quick-save-expanded")).toBeVisible();
-    await expect(page.getByText("qs-home-url-only-save")).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Qs Home URL Only Save", exact: true }),
+    ).toBeVisible();
     await page.reload();
     await expect(page.getByTestId("floating-quick-save-expanded")).toBeVisible();
 
@@ -352,7 +354,7 @@ test.describe("Floating Quick Save panel — lifecycle, flows, responsive, axe &
     await panel.getByRole("button", { name: "Save link" }).click();
     await expect(page.getByText("Link saved.")).toBeVisible();
     await expect(page.getByTestId("floating-quick-save-collapsed")).toBeVisible();
-    await expect(page.getByText(/qs-long-article-with-context-path/i).first()).toBeVisible();
+    await expect(page.getByText("Qs Long Article with Context Path").first()).toBeVisible();
     await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "03-desktop-collapsed-toast.png") });
 
     // Blocking confirmation dialog: keep draft in collapsed Quick Save, open Delete ConfirmDialog,
