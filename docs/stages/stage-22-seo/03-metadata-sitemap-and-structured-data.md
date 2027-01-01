@@ -1,4 +1,4 @@
-# Stage 22 — Metadata, Sitemap, Robots, and Structured Data
+# Stage 22 / 22-R — Metadata, Sitemap, Robots, and Structured Data
 
 ## 1. Per-Page Metadata
 
@@ -6,19 +6,19 @@
 
 - **Title:** `SaveDue – Bookmark Manager with Notes & Reminders`
 - **Meta Description:** `Save useful links, organise bookmarks, add private notes and set revisit reminders. Discover a smarter way to manage links with optional AI assistance.`
-- **Robots:** `index, follow`
+- **Robots:** `index, follow` on canonical `savedue.online`; `noindex, nofollow` on all other hosts/environments
 - **Canonical:** `https://savedue.online/`
 - **Language / Locale:** `<html lang="en-GB">`, `og:locale="en_GB"`
-- **Open Graph:** `og:type="website"`, `og:site_name="SaveDue"`, `og:title`, `og:description`, `og:url="https://savedue.online/"`, `og:image="https://savedue.online/og-image.png"`, `og:image:width="1200"`, `og:image:height="630"`, `og:image:alt`
+- **Open Graph:** `og:type="website"`, `og:site_name="SaveDue"`, `og:title`, `og:description`, `og:url`, `og:image="https://savedue.online/og-image.png"`, `og:image:width="1200"`, `og:image:height="630"`, `og:image:alt`
 - **Twitter/X:** `twitter:card="summary_large_image"`, `twitter:title`, `twitter:description`, `twitter:image`, `twitter:image:alt`
 
 ### Browser Extension Guide (`/extension`)
 
-- **Title:** `SaveDue Browser Extension – Save Links from Chrome, Edge & Brave`
-- **Meta Description:** `Install the lightweight SaveDue Manifest V3 browser extension to capture webpages and hyperlinks directly into your personal library with notes and revisit reminders.`
-- **Robots:** `index, follow`
+- **Title:** `SaveDue Browser Extension Guide – Manual Setup for Chrome, Edge & Brave`
+- **Meta Description:** `Learn how SaveDue's lightweight Manifest V3 browser extension works and how to install it manually when a release package is approved. Capture links with notes and revisit reminders.`
+- **Accuracy note:** Explicitly describes the page as a manual setup guide and does **not** imply that an unapproved public download link is available.
+- **Robots:** `index, follow` on canonical `savedue.online`; `noindex, nofollow` on all other hosts/environments
 - **Canonical:** `https://savedue.online/extension`
-- **Open Graph / Twitter/X:** Complete matching tags using the shared `1200×630` `/og-image.png`.
 
 ### Fallback SPA Shell (`apps/web/index.html`)
 
@@ -31,58 +31,28 @@ Uses neutral, non-indexable defaults so no private, auth, or unknown route ever 
 
 ## 2. JSON-LD Structured Data
 
-All JSON-LD blocks are serialised with `safeJsonLdStringify()` (escaping `<`, `>`, `&`, `\u2028`, `\u2029`) and tagged with `data-sd-seo="jsonld"` so `applyDocumentSeo()` updates or removes them cleanly on SPA navigation.
+All JSON-LD blocks are serialised with `safeJsonLdStringify()` (escaping `<`, `>`, `&`, `\u2028`, `\u2029`) and tagged with `data-sd-seo="jsonld"`.
 
-- **`/` (`@graph`):**
-  - `WebSite` (`@id: https://savedue.online/#website`, `name`, `url`, `inLanguage: "en-GB"`, `description`)
-  - `WebApplication` (`@id: https://savedue.online/#application`, `applicationCategory: "UtilitiesApplication"`, `operatingSystem: "All"`, `browserRequirements: "Requires JavaScript"`, `image: "https://savedue.online/og-image.png"`)
-- **`/extension`:**
-  - `SoftwareApplication` (`@id: https://savedue.online/extension#software`, `name: "SaveDue Browser Extension"`, `url: "https://savedue.online/extension"`, `applicationCategory: "BrowserApplication"`, `operatingSystem: "Desktop Chromium (Google Chrome, Microsoft Edge, Brave)"`, `softwareVersion: "1.0.0"`, `image: "https://savedue.online/og-image.png"`)
+- **`/` (`@graph`):** `WebSite` + `WebApplication` (`applicationCategory: "UtilitiesApplication"`, `operatingSystem: "All"`, `browserRequirements: "Requires JavaScript"`, `image: "https://savedue.online/og-image.png"`).
+- **`/extension`:** `SoftwareApplication` (`name: "SaveDue Browser Extension"`, `applicationCategory: "BrowserApplication"`, `operatingSystem: "Desktop Chromium (Google Chrome, Microsoft Edge, Brave)"`, `softwareVersion: "1.0.0"`, `image: "https://savedue.online/og-image.png"`).
 
-No fabricated ratings, reviews, pricing claims, user counts, or personal data are included.
+No fabricated ratings, reviews, pricing, user statistics, or unapproved `downloadUrl` properties are included (verified by unit tests in `packages/shared/src/seo.test.ts`).
 
-## 3. XML Sitemap (`/sitemap.xml`)
+## 3. Fail-Closed Prerender Artifact Validation (`FIX-S22R-03`)
 
-Content-Type: `application/xml; charset=utf-8` (supports `GET` and `HEAD`; `Cache-Control: public, max-age=3600` in production canonical mode, `no-cache` + `X-Robots-Tag: noindex, nofollow` otherwise).
+`validatePrerenderedRouteHtml(routePath, html)` in `packages/shared/src/seo.ts` enforces that each mandatory artifact (`seo/home.html`, `seo/extension.html`) is non-empty and contains:
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>https://savedue.online/</loc>
-  </url>
-  <url>
-    <loc>https://savedue.online/extension</loc>
-  </url>
-</urlset>
-```
+- Exact expected `<title>`, meta description, `<link rel="canonical">`, and `<meta name="robots" content="index, follow" />`
+- No unexpected `noindex` directive
+- `<script type="application/ld+json" data-sd-seo="jsonld">`
+- Non-empty `<div id="root">` containing an `<h1>` element
 
-Fabricated `<lastmod>`, `<priority>`, and `<changefreq>` elements are deliberately omitted.
+Validation runs in **both** places:
 
-## 4. `robots.txt` (`/robots.txt`)
+1. **Build time (`scripts/prerender-seo.mjs`):** Validates before and after writing each artifact; exits non-zero on failure. Render's `buildCommand` (`npm ci --include=dev && npm run build`) executes this automatically.
+2. **Startup time (`apps/api/src/static-web.ts`):** Enabled by default whenever `NODE_ENV=production` and `APP_PUBLIC_ORIGIN=https://savedue.online` (or explicitly via `requirePrerenderedSeo: true`). Missing, empty, or malformed artifacts abort startup with a clear error rather than silently serving a `noindex` SPA shell.
 
-Content-Type: `text/plain; charset=utf-8` (supports `GET` and `HEAD`).
+## 4. XML Sitemap & `robots.txt`
 
-**Production (`NODE_ENV=production` & `APP_PUBLIC_ORIGIN=https://savedue.online`):**
-
-```text
-User-agent: *
-Allow: /
-Sitemap: https://savedue.online/sitemap.xml
-```
-
-**All non-production / non-canonical origins:**
-
-```text
-User-agent: *
-Disallow: /
-```
-
-## 5. Client-Side Navigation Synchronisation
-
-`apps/web/src/lib/seo-head.ts` (`applyDocumentSeo(pathname)`) is called from `apps/web/src/App.tsx` on route changes and ensures:
-
-- Exactly one `<link rel="canonical">` on indexable routes, zero on non-indexable/unknown routes.
-- Exactly one `<script type="application/ld+json" data-sd-seo="jsonld">` on indexable routes, zero on non-indexable/unknown routes.
-- Open Graph and Twitter/X tags are updated in place on indexable routes and removed completely when navigating to private/auth/unknown routes.
-- Any pre-existing duplicate canonical or JSON-LD tags are deduplicated.
+- **`/sitemap.xml`:** Served strictly on `canonical_production` (`200`, `application/xml; charset=utf-8`), listing only `https://savedue.online/` and `https://savedue.online/extension` without fabricated `<lastmod>`, `<priority>`, or `<changefreq>`. Returns `404` + `X-Robots-Tag: noindex, nofollow` on non-canonical hosts and non-production environments.
+- **`/robots.txt`:** `canonical_production` (`Allow: /` + `Sitemap:`), `non_canonical_production_host` (`Allow: /`, no `Sitemap:`, `X-Robots-Tag: noindex, nofollow`), `non_production` (`Disallow: /`, no `Sitemap:`, `X-Robots-Tag: noindex, nofollow`).

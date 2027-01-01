@@ -1,10 +1,15 @@
 /**
  * Centralised, Zod-free, browser- and Node-safe SEO policy, route metadata,
- * sitemap, robots.txt, and JSON-LD structured-data definitions for SaveDue.
+ * sitemap, robots.txt, prerender validation, and JSON-LD structured-data
+ * definitions for SaveDue.
  *
  * Security invariants:
- * - Never derives canonical URLs, sitemap URLs, or robots URLs from untrusted
- *   request Host headers. Always uses `CANONICAL_SITE_ORIGIN`.
+ * - Never derives canonical URLs, sitemap URLs, robots URLs, or redirect
+ *   destinations from untrusted `Host` or `X-Forwarded-Host` headers.
+ *   Always uses `CANONICAL_SITE_ORIGIN`.
+ * - Request `Host` header is inspected strictly via `parseStrictRequestHostname()`
+ *   against `CANONICAL_SITE_HOST` solely to decide whether to permit indexing
+ *   (so legacy Render hostnames and unexpected hosts fail closed to `noindex`).
  * - Never includes private user data, emails, tokens, or account routes in
  *   public metadata, structured data, or sitemap output.
  * - Uses `safeJsonLdStringify()` so `<script type="application/ld+json">`
@@ -12,6 +17,7 @@
  */
 
 export const CANONICAL_SITE_ORIGIN = "https://savedue.online";
+export const CANONICAL_SITE_HOST = "savedue.online";
 export const SEO_SITE_NAME = "SaveDue";
 export const SEO_LOCALE = "en_GB";
 export const SEO_LANGUAGE = "en-GB";
@@ -23,6 +29,9 @@ export const DEFAULT_OG_IMAGE_ALT =
   "SaveDue bookmark manager preview: Save what matters. Remember why. Revisit when it counts.";
 
 export type SeoRouteClassification = "indexable" | "noindex_known" | "unknown";
+
+export type SeoIndexingMode =
+  "canonical_production" | "non_canonical_production_host" | "non_production";
 
 export interface IndexableSeoRoute {
   readonly path: "/" | "/extension";
@@ -54,9 +63,9 @@ export const INDEXABLE_SEO_ROUTES: readonly IndexableSeoRoute[] = [
   {
     path: "/extension",
     canonicalUrl: `${CANONICAL_SITE_ORIGIN}/extension`,
-    title: "SaveDue Browser Extension – Save Links from Chrome, Edge & Brave",
+    title: "SaveDue Browser Extension Guide – Manual Setup for Chrome, Edge & Brave",
     description:
-      "Install the lightweight SaveDue Manifest V3 browser extension to capture webpages and hyperlinks directly into your personal library with notes and revisit reminders.",
+      "Learn how SaveDue's lightweight Manifest V3 browser extension works and how to install it manually when a release package is approved. Capture links with notes and revisit reminders.",
     ogType: "website",
     ogImageUrl: DEFAULT_OG_IMAGE_URL,
     ogImageWidth: DEFAULT_OG_IMAGE_WIDTH,
@@ -98,15 +107,28 @@ const NOINDEX_KNOWN_EXACT_PATHS = new Map<string, string>([
 const EDIT_RESOURCE_PATH_RE = /^\/app\/resources\/[^/]+\/edit$/;
 const DETAIL_RESOURCE_PATH_RE = /^\/app\/resources\/[^/]+$/;
 
-export function normalizeSeoPathname(rawPathname: string): string {
-  const withoutQueryOrHash = rawPathname.split(/[?#]/, 1)[0] ?? "/";
-  if (!withoutQueryOrHash || withoutQueryOrHash === "/") return "/";
-  const collapsed = withoutQueryOrHash.replace(/\/{2,}/g, "/");
-  return collapsed.endsWith("/") && collapsed.length > 1 ? collapsed.slice(0, -1) : collapsed;
+/**
+ * Strips query strings and fragments while preserving the exact pathname
+ * (including trailing and duplicate slashes) so SEO classification matches
+ * the exact Fastify static router and React `switch (location.pathname)` router.
+ */
+export function stripSeoQueryAndHash(rawPathOrUrl: string): string {
+  const qIdx = rawPathOrUrl.indexOf("?");
+  const hIdx = rawPathOrUrl.indexOf("#");
+  let endIdx = rawPathOrUrl.length;
+  if (qIdx >= 0 && qIdx < endIdx) endIdx = qIdx;
+  if (hIdx >= 0 && hIdx < endIdx) endIdx = hIdx;
+  return rawPathOrUrl.slice(0, endIdx) || "/";
 }
 
+/**
+ * Classifies an exact URL pathname using the exact same matching semantics as
+ * `apps/web/src/App.tsx`. Duplicate-slash variants (e.g. `/extension//`, `//`),
+ * unexpected trailing slashes (e.g. `/sign-in/`), and removed/unknown routes
+ * classify strictly as `"unknown"` so the server returns genuine HTTP 404.
+ */
 export function classifyRouteForSeo(rawPathname: string): SeoRouteClassification {
-  const pathname = normalizeSeoPathname(rawPathname);
+  const pathname = stripSeoQueryAndHash(rawPathname);
   if (INDEXABLE_ROUTE_MAP.has(pathname)) {
     return "indexable";
   }
@@ -121,7 +143,7 @@ export function classifyRouteForSeo(rawPathname: string): SeoRouteClassification
 }
 
 export function getIndexableRouteConfig(rawPathname: string): IndexableSeoRoute | null {
-  return INDEXABLE_ROUTE_MAP.get(normalizeSeoPathname(rawPathname)) ?? null;
+  return INDEXABLE_ROUTE_MAP.get(stripSeoQueryAndHash(rawPathname)) ?? null;
 }
 
 export interface ResolvedPageSeo {
@@ -198,7 +220,7 @@ export function buildExtensionJsonLd(): Record<string, unknown> {
 }
 
 export function getRouteSeoMetadata(rawPathname: string): ResolvedPageSeo {
-  const pathname = normalizeSeoPathname(rawPathname);
+  const pathname = stripSeoQueryAndHash(rawPathname);
   const indexable = INDEXABLE_ROUTE_MAP.get(pathname);
   if (indexable) {
     return {
@@ -277,6 +299,76 @@ function escapeXml(value: string): string {
     .replace(/'/g, "&apos;");
 }
 
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function escapeHtmlText(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/**
+ * Validates that a build-time prerendered HTML artifact contains the required
+ * metadata, canonical link, robots directive, JSON-LD block, and meaningful
+ * non-empty semantic `<h1>` content inside `<div id="root">`.
+ *
+ * Returns a list of validation error messages (empty array means valid).
+ */
+export function validatePrerenderedRouteHtml(
+  routePath: "/" | "/extension",
+  html: string,
+): string[] {
+  const errors: string[] = [];
+  const route = INDEXABLE_ROUTE_MAP.get(routePath);
+  if (!route) {
+    return [`Unknown indexable route "${routePath}"`];
+  }
+  if (!html || !html.trim()) {
+    return [`Prerendered HTML for "${routePath}" is empty`];
+  }
+
+  const expectedTitle = `<title>${escapeHtmlText(route.title)}</title>`;
+  if (!html.includes(expectedTitle)) {
+    errors.push(`Missing or mismatched <title> for "${routePath}"`);
+  }
+
+  const expectedDesc = `<meta name="description" content="${escapeHtmlAttr(route.description)}" />`;
+  if (!html.includes(expectedDesc)) {
+    errors.push(`Missing or mismatched meta description for "${routePath}"`);
+  }
+
+  const expectedCanonical = `<link rel="canonical" href="${escapeHtmlAttr(route.canonicalUrl)}" />`;
+  if (!html.includes(expectedCanonical)) {
+    errors.push(`Missing or mismatched canonical link for "${routePath}"`);
+  }
+
+  if (!html.includes('<meta name="robots" content="index, follow" />')) {
+    errors.push(`Missing index, follow robots directive for "${routePath}"`);
+  }
+
+  if (/content=["'][^"']*noindex/i.test(html)) {
+    errors.push(`Unexpected noindex directive inside prerendered "${routePath}"`);
+  }
+
+  if (!html.includes('<script type="application/ld+json" data-sd-seo="jsonld">')) {
+    errors.push(`Missing JSON-LD structured data block for "${routePath}"`);
+  }
+
+  const rootMatch = /<div id="root">([\s\S]*?)<\/div>\s*<\/body>/i.exec(html);
+  const rootInner = rootMatch?.[1]?.trim() ?? "";
+  if (!rootInner) {
+    errors.push(`Empty <div id="root"> container in prerendered "${routePath}"`);
+  } else if (!/<h1[\s>]/i.test(rootInner)) {
+    errors.push(`Missing <h1> heading inside <div id="root"> for "${routePath}"`);
+  }
+
+  return errors;
+}
+
 /**
  * Generates the standards-compliant XML sitemap listing ONLY approved,
  * canonical, indexable public URLs. Omits fabricated `lastmod`, `priority`,
@@ -296,8 +388,11 @@ export function buildSitemapXml(): string {
 }
 
 /**
- * Returns true strictly for the live production canonical origin so staging,
- * preview, Render-subdomain, and local environments never request indexing.
+ * Returns true strictly when server configuration targets the live production
+ * canonical origin (`NODE_ENV=production` and `APP_PUBLIC_ORIGIN=https://savedue.online`).
+ * Note: This alone does NOT authorise indexing for an individual request —
+ * use `resolveRequestIndexingMode()` so legacy Render or unexpected request
+ * `Host` headers are strictly excluded.
  */
 export function isProductionCanonicalEnvironment(
   nodeEnv: string | undefined,
@@ -308,14 +403,90 @@ export function isProductionCanonicalEnvironment(
 }
 
 /**
- * Generates `robots.txt` for production (allowing crawlers and declaring the
- * absolute sitemap URL) or non-production environments (disallowing crawling).
+ * Strictly parses an HTTP `Host` header into a lowercase DNS hostname,
+ * permitting an optional `:443` port for HTTPS canonical host matching.
+ * Rejects multi-value, whitespace-containing, non-443 explicit ports, IPv6,
+ * or malformed host values (returning `null`, which fails closed to `noindex`).
  */
-export function buildRobotsTxt(options: { allowIndexing: boolean }): string {
-  if (!options.allowIndexing) {
-    return ["User-agent: *", "Disallow: /", ""].join("\n");
+export function parseStrictCanonicalCandidateHost(
+  rawHostHeader: string | undefined,
+): string | null {
+  if (!rawHostHeader) return null;
+  const trimmed = rawHostHeader.trim();
+  if (!trimmed || trimmed.includes(",") || /\s/.test(trimmed)) return null;
+  const match = /^([a-z0-9.-]+)(?::(\d{1,5}))?$/i.exec(trimmed);
+  if (!match) return null;
+  const port = match[2];
+  if (port !== undefined && port !== "443") return null;
+  const hostname = match[1]!.toLowerCase();
+  const normalized = hostname.endsWith(".") ? hostname.slice(0, -1) : hostname;
+  return normalized || null;
+}
+
+/**
+ * Resolves the indexing policy for a single HTTP request.
+ *
+ * Security invariant: Inspects ONLY the server's configured `NODE_ENV`,
+ * `APP_PUBLIC_ORIGIN`, and the immediate HTTP `Host` header — never
+ * `X-Forwarded-Host`. On Render, custom-domain routing matches strictly on
+ * `Host` (`savedue.online` vs `savedue-private-beta.onrender.com`).
+ */
+export function resolveRequestIndexingMode(
+  nodeEnv: string | undefined,
+  appPublicOrigin: string | undefined,
+  rawHostHeader: string | undefined,
+): SeoIndexingMode {
+  if (!isProductionCanonicalEnvironment(nodeEnv, appPublicOrigin)) {
+    return "non_production";
   }
-  return ["User-agent: *", "Allow: /", `Sitemap: ${CANONICAL_SITE_ORIGIN}/sitemap.xml`, ""].join(
-    "\n",
+  const hostname = parseStrictCanonicalCandidateHost(rawHostHeader);
+  if (hostname === CANONICAL_SITE_HOST) {
+    return "canonical_production";
+  }
+  return "non_canonical_production_host";
+}
+
+/**
+ * Rewrites `<meta name="robots" content="index, follow" />` inside a served
+ * prerendered HTML document to `noindex, nofollow` when responding on a
+ * non-canonical host or non-production environment so HTML meta and HTTP
+ * `X-Robots-Tag` headers never contradict each other.
+ */
+export function applyNoindexToPrerenderedHtml(html: string): string {
+  return html.replace(
+    /<meta\s+name="robots"\s+content="index,\s*follow"\s*\/?>/i,
+    '<meta name="robots" content="noindex, nofollow" />',
   );
+}
+
+/**
+ * Generates `robots.txt` for each indexing mode:
+ * - `canonical_production`: allows crawling and declares the canonical sitemap.
+ * - `non_canonical_production_host` (e.g. legacy `*.onrender.com` hostname):
+ *   allows crawling WITHOUT a sitemap so search engines can reliably discover
+ *   the `X-Robots-Tag: noindex, nofollow` header and `<meta name="robots">`
+ *   tag (rather than leaving URLs "indexed, though blocked by robots.txt").
+ * - `non_production`: disallows crawling and omits the sitemap (paired with
+ *   `X-Robots-Tag: noindex, nofollow` on every response).
+ */
+export function buildRobotsTxt(
+  options: { mode: SeoIndexingMode } | { allowIndexing: boolean },
+): string {
+  const mode: SeoIndexingMode =
+    "mode" in options
+      ? options.mode
+      : options.allowIndexing
+        ? "canonical_production"
+        : "non_production";
+
+  if (mode === "canonical_production") {
+    return ["User-agent: *", "Allow: /", `Sitemap: ${CANONICAL_SITE_ORIGIN}/sitemap.xml`, ""].join(
+      "\n",
+    );
+  }
+  if (mode === "non_canonical_production_host") {
+    // Allow crawlers to fetch and observe X-Robots-Tag: noindex, nofollow.
+    return ["User-agent: *", "Allow: /", ""].join("\n");
+  }
+  return ["User-agent: *", "Disallow: /", ""].join("\n");
 }

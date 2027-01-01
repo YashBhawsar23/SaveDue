@@ -6,9 +6,9 @@ afterEach(() => {
   document.title = "";
 });
 
-describe("Stage 22 — Client-side SPA <head> SEO synchronisation", () => {
-  it("updates metadata, canonical, OG, Twitter, and JSON-LD cleanly with zero duplicate or stale tags", () => {
-    applyDocumentSeo("/");
+describe("Stage 22 / 22-R — Client-side SPA <head> SEO synchronisation", () => {
+  it("updates metadata, canonical, OG, Twitter, and JSON-LD cleanly on canonical host with zero duplicate or stale tags", () => {
+    applyDocumentSeo("/", { hostname: "savedue.online" });
     expect(document.title).toBe("SaveDue – Bookmark Manager with Notes & Reminders");
     expect(document.head.querySelectorAll('link[rel="canonical"]')).toHaveLength(1);
     expect(document.head.querySelector('link[rel="canonical"]')?.getAttribute("href")).toBe(
@@ -25,8 +25,8 @@ describe("Stage 22 — Client-side SPA <head> SEO synchronisation", () => {
     ).toHaveLength(1);
 
     // Navigate to /extension — updates in place without duplicating tags
-    applyDocumentSeo("/extension");
-    expect(document.title).toContain("SaveDue Browser Extension");
+    applyDocumentSeo("/extension", { hostname: "savedue.online" });
+    expect(document.title).toContain("SaveDue Browser Extension Guide");
     expect(document.head.querySelectorAll('link[rel="canonical"]')).toHaveLength(1);
     expect(document.head.querySelector('link[rel="canonical"]')?.getAttribute("href")).toBe(
       "https://savedue.online/extension",
@@ -40,8 +40,17 @@ describe("Stage 22 — Client-side SPA <head> SEO synchronisation", () => {
     ) as { "@type": string };
     expect(extLd["@type"]).toBe("SoftwareApplication");
 
+    // Duplicate-slash path /extension// MUST stay noindex with no canonical or JSON-LD
+    applyDocumentSeo("/extension//", { hostname: "savedue.online" });
+    expect(document.title).toBe("Not found · SaveDue");
+    expect(document.head.querySelector('meta[name="robots"]')?.getAttribute("content")).toBe(
+      "noindex, nofollow",
+    );
+    expect(document.head.querySelectorAll('link[rel="canonical"]')).toHaveLength(0);
+    expect(document.head.querySelectorAll('script[type="application/ld+json"]')).toHaveLength(0);
+
     // Navigate to /sign-in — strips canonical, OG, Twitter, and JSON-LD and applies noindex
-    applyDocumentSeo("/sign-in");
+    applyDocumentSeo("/sign-in", { hostname: "savedue.online" });
     expect(document.title).toBe("Sign in · SaveDue");
     expect(document.head.querySelector('meta[name="robots"]')?.getAttribute("content")).toBe(
       "noindex, nofollow",
@@ -50,16 +59,15 @@ describe("Stage 22 — Client-side SPA <head> SEO synchronisation", () => {
     expect(document.head.querySelectorAll('meta[property^="og:"]')).toHaveLength(0);
     expect(document.head.querySelectorAll('meta[name^="twitter:"]')).toHaveLength(0);
     expect(document.head.querySelectorAll('script[type="application/ld+json"]')).toHaveLength(0);
+  });
 
-    // Navigate to /app and /unknown — stays noindex with zero stale tags
-    applyDocumentSeo("/app");
+  it("forces noindex, nofollow on non-canonical hostnames even on / and /extension", () => {
+    applyDocumentSeo("/", { hostname: "savedue-private-beta.onrender.com" });
     expect(document.head.querySelector('meta[name="robots"]')?.getAttribute("content")).toBe(
       "noindex, nofollow",
     );
-    expect(document.head.querySelectorAll('link[rel="canonical"]')).toHaveLength(0);
 
-    applyDocumentSeo("/does-not-exist");
-    expect(document.title).toBe("Not found · SaveDue");
+    applyDocumentSeo("/extension", { hostname: "localhost" });
     expect(document.head.querySelector('meta[name="robots"]')?.getAttribute("content")).toBe(
       "noindex, nofollow",
     );
@@ -73,7 +81,7 @@ describe("Stage 22 — Client-side SPA <head> SEO synchronisation", () => {
       '<script type="application/ld+json" data-sd-seo="jsonld">{}</script>',
     ].join("");
 
-    applyDocumentSeo("/");
+    applyDocumentSeo("/", { hostname: "savedue.online" });
     expect(document.head.querySelectorAll('link[rel="canonical"]')).toHaveLength(1);
     expect(document.head.querySelector('link[rel="canonical"]')?.getAttribute("href")).toBe(
       "https://savedue.online/",

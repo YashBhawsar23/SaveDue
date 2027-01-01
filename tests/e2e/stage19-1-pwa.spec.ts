@@ -680,17 +680,79 @@ test.describe("Stage 19.1 — Real-browser production PWA verification", () => {
       })
       .toBeNull();
 
-    // Verify failed Build C update (missing precache asset) leaves Build B active & intact and removes partial Build C cache.
+    // Verify failed Build C update (missing precache asset) starts, reaches the
+    // terminal `redundant` state, deletes Build C's partial cache, and leaves
+    // Build B active & intact alongside the unrelated origin cache.
     const brokenAsset = path.join(upgradeDistDir, "assets", "missing-buildc.js");
     fs.writeFileSync(brokenAsset, "/* build-c-broken */", "utf8");
     const buildC = emitServiceWorker(upgradeDistDir);
     expect(buildC.buildVersion).not.toBe(buildB.buildVersion);
     fs.unlinkSync(brokenAsset); // Server will return 404 for this allowlisted asset during install.
-    await pageC.evaluate(async () => {
+
+    const failedInstallOutcome = await pageC.evaluate(async () => {
       const reg = await navigator.serviceWorker.getRegistration("/");
-      await reg?.update().catch(() => {});
+      if (!reg) {
+        throw new Error("Expected active Build B service worker registration.");
+      }
+      const activeBefore = reg.active;
+      const activeScriptBefore = activeBefore?.scriptURL ?? null;
+
+      let sawUpdateFound = false;
+
+      const installTerminalPromise = new Promise<ServiceWorkerState | "timeout">((resolve) => {
+        const timeoutId = window.setTimeout(() => resolve("timeout"), 15_000);
+        const onUpdateFound = () => {
+          sawUpdateFound = true;
+          const installing = reg.installing;
+          if (!installing) {
+            window.clearTimeout(timeoutId);
+            reg.removeEventListener("updatefound", onUpdateFound);
+            resolve("timeout");
+            return;
+          }
+          const onStateChange = () => {
+            if (installing.state === "redundant" || installing.state === "installed") {
+              installing.removeEventListener("statechange", onStateChange);
+              reg.removeEventListener("updatefound", onUpdateFound);
+              window.clearTimeout(timeoutId);
+              resolve(installing.state);
+            }
+          };
+          if (installing.state === "redundant" || installing.state === "installed") {
+            reg.removeEventListener("updatefound", onUpdateFound);
+            window.clearTimeout(timeoutId);
+            resolve(installing.state);
+            return;
+          }
+          installing.addEventListener("statechange", onStateChange);
+        };
+        reg.addEventListener("updatefound", onUpdateFound);
+      });
+
+      await reg.update().catch(() => {});
+      const terminalState = await installTerminalPromise;
+
+      return {
+        sawUpdateFound,
+        terminalState,
+        activeScriptBefore,
+        activeScriptAfter: reg.active?.scriptURL ?? null,
+        hasActiveController: Boolean(navigator.serviceWorker.controller),
+      };
     });
-    await pageC.waitForTimeout(500);
+
+    expect(failedInstallOutcome.sawUpdateFound).toBe(true);
+    expect(failedInstallOutcome.terminalState).toBe("redundant");
+    expect(failedInstallOutcome.activeScriptBefore).not.toBeNull();
+    expect(failedInstallOutcome.activeScriptAfter).toBe(failedInstallOutcome.activeScriptBefore);
+    expect(failedInstallOutcome.hasActiveController).toBe(true);
+
+    // Confirm Build C's partial cache is deleted after waitUntil() settles,
+    // while Build B and unrelated origin caches remain preserved.
+    await expect
+      .poll(async () => pageC.evaluate(() => caches.keys()), { timeout: 10_000 })
+      .not.toContain(`savedue-static-${buildC.buildVersion}`);
+
     const afterFailedUpdate = await pageC.evaluate(async () => ({
       caches: await caches.keys(),
       hasActiveController: Boolean(navigator.serviceWorker.controller),

@@ -1,4 +1,9 @@
-import { getRouteSeoMetadata, safeJsonLdStringify } from "@saved-resources/shared/seo";
+import {
+  CANONICAL_SITE_HOST,
+  getRouteSeoMetadata,
+  parseStrictCanonicalCandidateHost,
+  safeJsonLdStringify,
+} from "@saved-resources/shared/seo";
 
 const SEO_MANAGED_ATTR = "data-sd-seo";
 
@@ -64,18 +69,32 @@ function syncJsonLd(jsonLd: Record<string, unknown> | null): void {
   }
 }
 
+export interface ApplyDocumentSeoOptions {
+  /** Override hostname for deterministic unit tests (defaults to `window.location.hostname`). */
+  hostname?: string;
+}
+
 /**
  * Synchronises document `<head>` SEO metadata, canonical link, Open Graph,
  * Twitter/X cards, and JSON-LD structured data during client-side navigation
  * without creating duplicate or stale tags.
+ *
+ * Non-canonical hosts (e.g. `savedue-private-beta.onrender.com`, localhost)
+ * always receive `noindex, nofollow` so client-side DOM matches the server's
+ * `X-Robots-Tag: noindex, nofollow` header.
  */
-export function applyDocumentSeo(pathname: string): void {
+export function applyDocumentSeo(pathname: string, options: ApplyDocumentSeoOptions = {}): void {
   if (typeof document === "undefined") return;
   const seo = getRouteSeoMetadata(pathname);
+  const rawHost =
+    options.hostname ?? (typeof window !== "undefined" ? window.location.hostname : undefined);
+  const isCanonicalHost = parseStrictCanonicalCandidateHost(rawHost) === CANONICAL_SITE_HOST;
+  const effectiveRobots =
+    seo.classification === "indexable" && isCanonicalHost ? seo.robots : "noindex, nofollow";
 
   document.title = seo.title;
   upsertMeta("name", "description", seo.description);
-  upsertMeta("name", "robots", seo.robots);
+  upsertMeta("name", "robots", effectiveRobots);
   upsertCanonical(seo.canonicalUrl);
 
   if (seo.og) {

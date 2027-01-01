@@ -6,6 +6,7 @@ import {
   INDEXABLE_SEO_ROUTES,
   getRouteSeoMetadata,
   safeJsonLdStringify,
+  validatePrerenderedRouteHtml,
 } from "../packages/shared/dist/seo.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -139,13 +140,28 @@ async function runPrerender() {
         .replace(/ {2}<\/head>/i, `    ${headTags}\n  </head>`)
         .replace('<div id="root"></div>', `<div id="root">${renderedBody}</div>`);
 
+      const validationErrors = validatePrerenderedRouteHtml(route.path, html);
+      if (validationErrors.length > 0) {
+        throw new Error(
+          `Prerendered HTML validation failed for "${route.path}": ${validationErrors.join("; ")}`,
+        );
+      }
+
       const outPath = path.join(WEB_DIST_DIR, route.prerenderFile);
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
       fs.writeFileSync(outPath, html, "utf8");
+
+      const writtenHtml = fs.readFileSync(outPath, "utf8");
+      const postWriteErrors = validatePrerenderedRouteHtml(route.path, writtenHtml);
+      if (postWriteErrors.length > 0) {
+        throw new Error(
+          `Post-write verification failed for "${route.prerenderFile}": ${postWriteErrors.join("; ")}`,
+        );
+      }
       generated.push({
         route: route.path,
         file: route.prerenderFile,
-        bytes: Buffer.byteLength(html, "utf8"),
+        bytes: Buffer.byteLength(writtenHtml, "utf8"),
       });
     }
 

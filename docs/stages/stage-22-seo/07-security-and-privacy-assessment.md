@@ -1,38 +1,32 @@
-# Stage 22 — Security and Privacy Assessment
+# Stage 22 / 22-R — Security and Privacy Assessment
 
 ## 1. Content Security Policy (CSP) Integrity
 
 `PRODUCTION_HTML_CSP` in `apps/api/src/app.ts` remains **completely unchanged** — `script-src 'self'` and `style-src 'self'` are strictly preserved with **no** `'unsafe-inline'`, **no** `'unsafe-eval'`, and **no** wildcard sources.
 
-### CSP Defect Found and Remediated During Stage 22
+### Inline Style Remediation (Stage 22)
 
-When Playwright opened the build-time prerendered homepage (`/`) with strict `style-src 'self'`, the browser blocked 4 pre-existing inline `style={{ ... }}` attributes on `HeroSection.tsx` icon badges and organised-grid headings (previously masked when React applied styles via CSSOM at runtime).
-
-- **Impact:** Under JS-disabled rendering, hero card icon badges rendered without their pastel background tints and logged CSP console errors.
-- **Fix:** Added `inkClass` Tailwind tokens to `HOME_CATEGORIES` in `apps/web/src/components/home/home-data.ts` and replaced all 4 inline `style` attributes in `apps/web/src/components/home/HeroSection.tsx` with existing Tailwind utility classes.
-- **Outcome:** Full pastel badge colours render identically with JS enabled or disabled, with **0 CSP violations**.
+Replaced 4 pre-existing inline `style` attributes in `apps/web/src/components/home/HeroSection.tsx` with Tailwind `inkClass` tokens in `home-data.ts`, eliminating `style-src 'self'` CSP violations on prerendered HTML while preserving pastel badge colours with JS disabled.
 
 ### JSON-LD Compatibility with `script-src 'self'`
 
-Per CSP Level 3, `<script type="application/ld+json">` is a non-executable data block and is **not** blocked by `script-src 'self'`. Confirmed in Chromium via `tests/e2e/stage22-seo.spec.ts` with 0 CSP violations.
+Per CSP Level 3, `<script type="application/ld+json">` is a non-executable data block and is **not** blocked by `script-src 'self'`. Verified in Chromium with **0 CSP violations**.
 
-## 2. Host Header Spoofing & Open Redirect Safety
+## 2. Host Header, `X-Forwarded-Host`, and Proxy Security (`FIX-S22R-01`)
 
-- `CANONICAL_SITE_ORIGIN` is hardcoded to `https://savedue.online` in `packages/shared/src/seo.ts`.
-- `/robots.txt`, `/sitemap.xml`, canonical links, OG URLs, and JSON-LD `@id`/`url` fields never read `request.headers.host` or `x-forwarded-host`.
-- Verified by unit/API test sending `Host: evil.example.invalid` against `/`, `/robots.txt`, and `/sitemap.xml`.
-- The `/extension/` → `/extension` `301` redirect uses a static relative `Location: /extension` target (no open redirect possible).
+- **Fastify `trustProxy` stays `false`** — no blanket proxy trust enabled.
+- `CANONICAL_SITE_ORIGIN` (`https://savedue.online`) and `CANONICAL_SITE_HOST` (`savedue.online`) are hardcoded in `packages/shared/src/seo.ts`.
+- **Never** constructs canonical URLs, sitemap entries, robots sitemap URLs, or redirect destinations from `Host` or `X-Forwarded-Host`.
+- `resolveRequestIndexingMode()` inspects the immediate HTTP `Host` header **solely** via strict allowlist matching (`parseStrictCanonicalCandidateHost()`, rejecting multi-value headers, whitespace, IPv6, malformed strings, and non-443 ports) to decide indexing eligibility.
+- **`X-Forwarded-Host` is completely ignored:** Verified via tests sending `Host: savedue-private-beta.onrender.com` + `X-Forwarded-Host: savedue.online` (receives `noindex, nofollow` + `sitemap.xml` `404`), and `Host: savedue.online` + `X-Forwarded-Host: evil.example.invalid` (emits only `https://savedue.online`).
 
-## 3. Static File & Prerender Directory Protection
+## 3. Redirect, Token & Static-File Protection (`FIX-S22R-02` & `FIX-S22R-03`)
 
-- `apps/api/src/static-web.ts` explicitly rejects any direct request to `/seo` or `/seo/*` with HTTP `404` + `X-Robots-Tag: noindex, nofollow`.
-- Prerendered files are loaded through `resolveSafeStaticFile()` (blocking traversal, encoded separators, null bytes, and symlink escapes).
-- Missing API/internal/operational routes continue to return JSON `404` with `Cache-Control: no-store` and `X-Robots-Tag: noindex, nofollow`.
-
-## 4. XSS & Data-Leakage Safeguards
-
-- `safeJsonLdStringify()` escapes `<`, `>`, `&`, `\u2028`, and `\u2029` inside `<script type="application/ld+json">` blocks so JSON-LD payloads cannot break out of their script element.
-- `scripts/prerender-seo.mjs` escapes all HTML attribute and text values inserted into prerendered `<head>` tags.
-- Prerendering uses a static unauthenticated `AuthContext` (`account: null`, `status: "unauthenticated"`) so zero user emails, notes, URLs, tokens, or session data can ever enter generated HTML.
-- No analytics scripts, third-party fonts, tracking pixels, or cookies were added.
-- `apps/api/src/stage22-seo.test.ts` and `tests/e2e/stage22-seo.spec.ts` use non-secret synthetic config values (no real API keys or `xkeysib-` prefixes).
+- The only server-side redirect is `/extension/` → `/extension` (`301`), preserving safe query parameters (control characters rejected; relative path target prevents open redirects).
+- Authentication, password-reset (`/reset-password?token=...`), email-verification (`/verify-email?token=...`), capture (`/capture#url=...`), and unsubscribe (`/unsubscribe?token=...`) routes are never redirected or modified by SEO logic.
+- Duplicate-slash variants (`/extension//`, `//`) return genuine HTTP `404` + `X-Robots-Tag: noindex, nofollow` rather than leaking homepage HTML.
+- Direct requests to `/seo` or `/seo/*` return `404` + `X-Robots-Tag: noindex, nofollow`.
+- Prerendered files are validated by `validatePrerenderedRouteHtml()` at **both** build time and canonical production startup (`requirePrerenderedSeo` defaults to `true`), failing closed on missing, empty, or malformed artifacts.
+- `safeJsonLdStringify()` escapes `<`, `>`, `&`, `\u2028`, and `\u2029`.
+- Zero analytics scripts, trackers, cookies, or third-party fonts were added.
+- Prerendering runs with a static unauthenticated `AuthContext` (`status: "unauthenticated"`, `account: null`), preventing any user data from entering generated HTML.

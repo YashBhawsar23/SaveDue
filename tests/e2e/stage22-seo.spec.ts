@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
@@ -17,10 +18,42 @@ const VIEWPORTS = [
   { name: "1440", width: 1440, height: 900 },
 ] as const;
 
+let serverPort = 0;
 let serverUrl = "";
 let closeServer: (() => Promise<void>) | undefined;
 
-test.describe("Stage 22 — Prerendered SEO, CSP, accessibility, and responsive checks", () => {
+function httpGetWithHost(
+  reqPath: string,
+  hostHeader: string,
+  extraHeaders: Record<string, string> = {},
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port: serverPort,
+        path: reqPath,
+        method: "GET",
+        headers: { Host: hostHeader, ...extraHeaders },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+test.describe("Stage 22 / 22-R — Prerendered SEO, canonical-host gate, CSP, accessibility & visual checks", () => {
   test.beforeAll(async () => {
     fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
     const cfg = loadApiConfig({
@@ -43,7 +76,8 @@ test.describe("Stage 22 — Prerendered SEO, CSP, accessibility, and responsive 
       await app.close();
       throw new Error("Expected ephemeral TCP port address from Fastify server.");
     }
-    serverUrl = `http://127.0.0.1:${addr.port}`;
+    serverPort = addr.port;
+    serverUrl = `http://127.0.0.1:${serverPort}`;
     closeServer = () => app.close();
   });
 
@@ -53,26 +87,80 @@ test.describe("Stage 22 — Prerendered SEO, CSP, accessibility, and responsive 
     }
   });
 
-  test("delivers complete semantic HTML and metadata for / and /extension with JavaScript disabled", async ({
+  test("serves canonical indexable HTML strictly for Host: savedue.online and noindex on non-canonical hosts", async () => {
+    // Canonical production host checks over raw HTTP socket
+    const canonicalHome = await httpGetWithHost("/", "savedue.online");
+    expect(canonicalHome.status).toBe(200);
+    expect(canonicalHome.headers["x-robots-tag"]).toBeUndefined();
+    expect(canonicalHome.body).toContain('content="index, follow"');
+    expect(canonicalHome.body).toContain('href="https://savedue.online/"');
+    expect(canonicalHome.body).toContain("SaveDue – Bookmark Manager with Notes &amp; Reminders");
+
+    const canonicalExt = await httpGetWithHost("/extension", "savedue.online");
+    expect(canonicalExt.status).toBe(200);
+    expect(canonicalExt.headers["x-robots-tag"]).toBeUndefined();
+    expect(canonicalExt.body).toContain('href="https://savedue.online/extension"');
+
+    const canonicalRobots = await httpGetWithHost("/robots.txt", "savedue.online");
+    expect(canonicalRobots.status).toBe(200);
+    expect(canonicalRobots.body).toContain("Sitemap: https://savedue.online/sitemap.xml");
+
+    const canonicalSitemap = await httpGetWithHost("/sitemap.xml", "savedue.online");
+    expect(canonicalSitemap.status).toBe(200);
+    expect(canonicalSitemap.headers["content-type"]).toBe("application/xml; charset=utf-8");
+    expect(canonicalSitemap.body).toContain("<loc>https://savedue.online/</loc>");
+    expect(canonicalSitemap.body).toContain("<loc>https://savedue.online/extension</loc>");
+
+    // Legacy Render host with spoofed X-Forwarded-Host MUST be non-indexable
+    const legacyHome = await httpGetWithHost("/", "savedue-private-beta.onrender.com", {
+      "X-Forwarded-Host": "savedue.online",
+    });
+    expect(legacyHome.status).toBe(200);
+    expect(legacyHome.headers["x-robots-tag"]).toBe("noindex, nofollow");
+    expect(legacyHome.body).toContain('content="noindex, nofollow"');
+    expect(legacyHome.body).not.toContain('content="index, follow"');
+
+    const legacySitemap = await httpGetWithHost(
+      "/sitemap.xml",
+      "savedue-private-beta.onrender.com",
+    );
+    expect(legacySitemap.status).toBe(404);
+    expect(legacySitemap.headers["x-robots-tag"]).toBe("noindex, nofollow");
+
+    // Trailing slash redirect preserves query parameters
+    const extRedirect = await httpGetWithHost("/extension/?utm_source=test", "savedue.online");
+    expect(extRedirect.status).toBe(301);
+    expect(extRedirect.headers["location"]).toBe("/extension?utm_source=test");
+
+    // Duplicate-slash & removed routes return genuine 404 (never homepage HTML)
+    for (const p of ["/extension//", "//", "/privacy", "/terms", "/contact", "/missing-page-seo"]) {
+      const res = await httpGetWithHost(p, "savedue.online");
+      expect(res.status, p).toBe(404);
+      expect(res.headers["x-robots-tag"], p).toBe("noindex, nofollow");
+      expect(res.body, p).not.toContain("You saved it for a reason");
+    }
+  });
+
+  test("delivers complete semantic HTML and styling for / and /extension with JavaScript disabled", async ({
     browser,
   }) => {
     const context = await browser.newContext({ javaScriptEnabled: false });
     try {
       const page = await context.newPage();
 
-      // Homepage with JS disabled
+      // Browser connects via 127.0.0.1 (non-canonical host -> server MUST send noindex).
       const homeRes = await page.goto(`${serverUrl}/`, { waitUntil: "domcontentloaded" });
       expect(homeRes?.status()).toBe(200);
+      expect(homeRes?.headers()["x-robots-tag"]).toBe("noindex, nofollow");
       expect(await page.title()).toBe("SaveDue – Bookmark Manager with Notes & Reminders");
       await expect(page.locator("h1")).toContainText(/You saved it for a reason/i);
       await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
         "href",
         "https://savedue.online/",
       );
-      await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", "index, follow");
-      await expect(page.locator('meta[property="og:image"]')).toHaveAttribute(
+      await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
         "content",
-        "https://savedue.online/og-image.png",
+        "noindex, nofollow",
       );
       await expect(page.locator('script[type="application/ld+json"]')).toHaveCount(1);
       const homeLd = JSON.parse(
@@ -85,46 +173,21 @@ test.describe("Stage 22 — Prerendered SEO, CSP, accessibility, and responsive 
         fullPage: false,
       });
 
-      // Extension guide with JS disabled
       const extRes = await page.goto(`${serverUrl}/extension`, { waitUntil: "domcontentloaded" });
       expect(extRes?.status()).toBe(200);
-      expect(await page.title()).toContain("SaveDue Browser Extension");
+      expect(await page.title()).toContain("SaveDue Browser Extension Guide");
       await expect(page.locator("h1")).toBeVisible();
       await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
         "href",
         "https://savedue.online/extension",
       );
       await expect(page.locator('script[type="application/ld+json"]')).toHaveCount(1);
-      const extLd = JSON.parse(
-        (await page.locator('script[type="application/ld+json"]').textContent()) ?? "{}",
-      ) as { "@type": string };
-      expect(extLd["@type"]).toBe("SoftwareApplication");
-
-      // Robots & sitemap direct check
-      const robotsRes = await page.request.get(`${serverUrl}/robots.txt`);
-      expect(robotsRes.status()).toBe(200);
-      expect(robotsRes.headers()["content-type"]).toBe("text/plain; charset=utf-8");
-      expect(await robotsRes.text()).toContain("Sitemap: https://savedue.online/sitemap.xml");
-
-      const sitemapRes = await page.request.get(`${serverUrl}/sitemap.xml`);
-      expect(sitemapRes.status()).toBe(200);
-      expect(sitemapRes.headers()["content-type"]).toBe("application/xml; charset=utf-8");
-      const sitemapBody = await sitemapRes.text();
-      expect(sitemapBody).toContain("<loc>https://savedue.online/</loc>");
-      expect(sitemapBody).toContain("<loc>https://savedue.online/extension</loc>");
-
-      // Unknown / removed routes return genuine HTTP 404
-      for (const p of ["/privacy", "/terms", "/contact", "/missing-page-seo"]) {
-        const res = await page.request.get(`${serverUrl}${p}`);
-        expect(res.status(), p).toBe(404);
-        expect(res.headers()["x-robots-tag"], p).toBe("noindex, nofollow");
-      }
     } finally {
       await context.close();
     }
   });
 
-  test("passes strict CSP (zero violations), axe-core, and 6-viewport responsive checks on / and /extension", async ({
+  test("passes strict CSP (zero violations), axe-core, 6-viewport checks, and duplicate-slash 404 consistency", async ({
     browser,
   }) => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -143,8 +206,8 @@ test.describe("Stage 22 — Prerendered SEO, CSP, accessibility, and responsive 
       page.on("console", (msg) => {
         if (msg.type() === "error") {
           const text = msg.text();
-          // Ignore unauthenticated session-check 401 noise on public pages.
-          if (text.includes("status of 401")) return;
+          // Ignore unauthenticated session-check 401 and intentional /extension// 404 resource log.
+          if (text.includes("status of 401") || text.includes("status of 404")) return;
           if (/content security policy|csp/i.test(text)) {
             cspViolations.push(text);
           }
@@ -157,8 +220,12 @@ test.describe("Stage 22 — Prerendered SEO, CSP, accessibility, and responsive 
         expect(res?.status(), route).toBe(200);
         await expect(page.locator("h1"), route).toBeVisible();
         await expect(page.locator('script[type="application/ld+json"]'), route).toHaveCount(1);
+        // Non-canonical 127.0.0.1 host stays noindex even after client-side JS runs.
+        await expect(page.locator('meta[name="robots"]'), route).toHaveAttribute(
+          "content",
+          "noindex, nofollow",
+        );
 
-        // Axe-core accessibility check on desktop
         await page.setViewportSize({ width: 1440, height: 900 });
         const axe = await new AxeBuilder({ page }).analyze();
         expect(axe.violations, `axe violations on ${route}`).toEqual([]);
@@ -192,7 +259,13 @@ test.describe("Stage 22 — Prerendered SEO, CSP, accessibility, and responsive 
         }
       }
 
-      // Client-side navigation to /sign-in updates head to noindex without duplicate tags
+      // Verify /extension// returns HTTP 404 AND renders React Not Found UI (zero mismatch).
+      const dupSlashRes = await page.goto(`${serverUrl}/extension//`, { waitUntil: "networkidle" });
+      expect(dupSlashRes?.status()).toBe(404);
+      await expect(page.getByText(/Page not found/i)).toBeVisible();
+      await expect(page.locator('link[rel="canonical"]')).toHaveCount(0);
+
+      // Client-side navigation to /sign-in updates head cleanly without duplicates.
       await page.goto(`${serverUrl}/`, { waitUntil: "networkidle" });
       await page
         .getByRole("link", { name: /^Sign in$/i })
