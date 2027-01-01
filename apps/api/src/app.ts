@@ -283,12 +283,21 @@ export async function buildApp(
     const pathname = stripUrlQuery(request.url);
     const isApiRoute = pathname === "/api" || pathname.startsWith("/api/");
     const isInternalRoute = pathname === "/internal" || pathname.startsWith("/internal/");
+    const isDocsRoute = pathname.startsWith("/docs") || pathname === "/openapi.json";
+    const isOpsRoute = pathname === "/health" || pathname === "/ready";
     if (isApiRoute) {
       applyAuthSecurityHeaders(reply);
+      reply.header("x-robots-tag", "noindex, nofollow");
     } else if (isInternalRoute) {
       reply.header("cache-control", "no-store");
-    } else if (!pathname.startsWith("/docs") && pathname !== "/openapi.json") {
+      reply.header("x-robots-tag", "noindex, nofollow");
+    } else if (isDocsRoute || isOpsRoute) {
+      reply.header("x-robots-tag", "noindex, nofollow");
+    } else {
       reply.header("content-security-policy", PRODUCTION_HTML_CSP);
+      if (pathname === "/offline.html") {
+        reply.header("x-robots-tag", "noindex, nofollow");
+      }
     }
     return payload;
   });
@@ -1763,6 +1772,8 @@ export async function buildApp(
   if (config.SERVE_STATIC_WEB) {
     registerStaticWeb(app, {
       webDistDir: config.WEB_DIST_DIR ?? resolveDefaultWebDistDir(),
+      nodeEnv: config.NODE_ENV,
+      appPublicOrigin: config.APP_PUBLIC_ORIGIN,
     });
   } else {
     app.setNotFoundHandler((request, reply) => {

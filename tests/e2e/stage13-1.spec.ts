@@ -227,7 +227,7 @@ test.describe("Refined official homepage E2E, geometry, axe & screenshots", () =
         name: /You saved it for a reason\. Do you remember why\?/i,
       }),
     ).toBeVisible();
-    await expect(page).toHaveTitle(/SaveDue — Save What Matters\. Revisit When It Counts\./);
+    await expect(page).toHaveTitle("SaveDue – Bookmark Manager with Notes & Reminders");
 
     // Confirm removed text, sections, marquee controls, and obsolete anchors are absent.
     await expect(page.getByText(/Your internet, organised\./i)).toHaveCount(0);

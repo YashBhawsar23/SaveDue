@@ -1,4 +1,3 @@
-import { APP_DISPLAY_NAME } from "@saved-resources/shared/constants";
 import {
   lazy,
   Suspense,
@@ -34,6 +33,7 @@ import { useToast } from "./components/ui/toast-hooks.js";
 import { DirtyGuardProvider } from "./lib/dirty-guard.js";
 import { useDirtyGuard } from "./lib/dirty-guard-hooks.js";
 import { deriveClientSearchScope } from "./lib/search-params.js";
+import { applyDocumentSeo } from "./lib/seo-head.js";
 import { HomePage } from "./pages/HomePage.js";
 import { Link, RouterProvider } from "./router.js";
 import { useRouter } from "./router-hooks.js";
@@ -236,41 +236,6 @@ export function ProtectedWorkspace({
   );
 }
 
-function getPageTitle(pathname: string): string {
-  if (pathname === "/") return `${APP_DISPLAY_NAME} — Save What Matters. Revisit When It Counts.`;
-  if (pathname === "/register") return `Create account · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/sign-in") return `Sign in · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/forgot-password") return `Reset password · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/reset-password") return `Choose new password · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/verify-email-pending" || pathname === "/verify-email") {
-    return `Verify email · ${APP_DISPLAY_NAME}`;
-  }
-  if (pathname === "/account-deleted") return `Account deleted · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/app/dashboard") return `Dashboard · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/app/owner") return `Owner overview · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/app") return `Library · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/app/reminders") return `Reminders · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/app/notifications") return `Notifications · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/unsubscribe") return `Unsubscribe · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/capture") return `Quick capture · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/extension") return `Browser extension · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/app/resources/new") return `Save link · ${APP_DISPLAY_NAME}`;
-  if (/^\/app\/resources\/[^/]+\/edit$/.test(pathname)) return `Edit link · ${APP_DISPLAY_NAME}`;
-  if (/^\/app\/resources\/[^/]+$/.test(pathname)) return `Saved link · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/app/categories") return `Categories · ${APP_DISPLAY_NAME}`;
-  if (pathname === "/app/tags") return `Tags · ${APP_DISPLAY_NAME}`;
-  if (
-    pathname === "/settings" ||
-    pathname === "/settings/profile" ||
-    pathname === "/settings/password" ||
-    pathname === "/settings/sessions"
-  ) {
-    return `Account Settings · ${APP_DISPLAY_NAME}`;
-  }
-  if (pathname === "/settings/delete-account") return `Delete account · ${APP_DISPLAY_NAME}`;
-  return `Not found · ${APP_DISPLAY_NAME}`;
-}
-
 function LegacySettingsRedirect({ hash }: { hash: "#profile" | "#password" | "#sessions" }) {
   const { navigate } = useRouter();
   useEffect(() => {
@@ -285,7 +250,7 @@ function AppRoutes() {
   const pathname = location.pathname;
 
   useEffect(() => {
-    document.title = getPageTitle(pathname);
+    applyDocumentSeo(pathname);
   }, [pathname]);
 
   switch (pathname) {
