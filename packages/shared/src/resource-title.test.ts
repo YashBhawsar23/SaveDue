@@ -352,4 +352,87 @@ describe("Stage 23 — Centralised resource title resolution & URL-slug engine",
       deriveTitleFromUrlSlug("https://learn.example.com/docs/understanding-oauth-session-tokens"),
     ).toBe("Understanding OAuth Session Tokens");
   });
+
+  it("FIX-S23R3: supports recognised Medium public author-handle article URLs while keeping privacy checks strict", () => {
+    // 1. Exact supplied production Medium article URL.
+    const mediumUrl =
+      "https://medium.com/@bharatkalra244/complete-computer-networking-guide-for-software-engineers-everything-to-crack-your-next-interview-a3879cce4cd9";
+    const expectedTitle =
+      "Complete Computer Networking Guide for Software Engineers Everything to Crack Your Next Interview";
+    expect(deriveTitleFromUrlSlug(mediumUrl)).toBe(expectedTitle);
+    expect(resolveResourceDisplayTitle({ url: mediumUrl })).toEqual({
+      title: expectedTitle,
+      source: "url_slug",
+      isUserAuthored: false,
+    });
+    expect(expectedTitle.toLowerCase()).not.toContain("bharatkalra");
+    expect(expectedTitle.toLowerCase()).not.toContain("a3879cce4cd9");
+
+    // 2. Valid www.medium.com public author-handle article URL.
+    expect(
+      deriveTitleFromUrlSlug(
+        "https://www.medium.com/@jane_doe/understanding-postgresql-indexes-in-2027-abcdef123456",
+      ),
+    ).toBe("Understanding PostgreSQL Indexes in 2027");
+
+    // 3. Author profile URL without descriptive article slug falls back safely to hostname.
+    expect(deriveTitleFromUrlSlug("https://medium.com/@bharatkalra244")).toBeNull();
+    expect(deriveTitleFromUrlSlug("https://medium.com/@bharatkalra244/")).toBeNull();
+    expect(resolveResourceDisplayTitle({ url: "https://medium.com/@bharatkalra244" })).toEqual({
+      title: "medium.com",
+      source: "hostname",
+      isUserAuthored: false,
+    });
+
+    // 4. Actual email addresses embedded in Medium or other URL paths stay rejected.
+    expect(
+      deriveTitleFromUrlSlug("https://medium.com/@bharatkalra244/contact-jane@example.com"),
+    ).toBeNull();
+    expect(
+      deriveTitleFromUrlSlug("https://medium.com/user@example.com/some-article-slug"),
+    ).toBeNull();
+    expect(
+      deriveTitleFromUrlSlug("https://medium.com/@jane@example.com/some-article-slug"),
+    ).toBeNull();
+
+    // 5. Malformed or percent-encoded author segments stay rejected.
+    expect(
+      deriveTitleFromUrlSlug("https://medium.com/%40bharatkalra244/some-article-slug"),
+    ).toBeNull();
+    expect(deriveTitleFromUrlSlug("https://medium.com/@bad%2fhandle/some-article-slug")).toBeNull();
+    expect(deriveTitleFromUrlSlug("https://medium.com/@bad..handle/some-article-slug")).toBeNull();
+
+    // 6. Sensitive routes following an author segment stay rejected.
+    expect(
+      deriveTitleFromUrlSlug("https://medium.com/@bharatkalra244/reset-password/RoseGardenCode"),
+    ).toBeNull();
+    expect(
+      deriveTitleFromUrlSlug("https://medium.com/@bharatkalra244/invite/TeamAlphaCode"),
+    ).toBeNull();
+    expect(
+      deriveTitleFromUrlSlug("https://medium.com/@bharatkalra244/share/RoseGardenAccessCode"),
+    ).toBeNull();
+
+    // 7. Lookalike or spoofed Medium hostnames stay rejected.
+    expect(
+      deriveTitleFromUrlSlug("https://medium.com.evil.example/@alice/some-article-title"),
+    ).toBeNull();
+    expect(deriveTitleFromUrlSlug("https://notmedium.com/@alice/some-article-title")).toBeNull();
+    expect(deriveTitleFromUrlSlug("https://evil-medium.com/@alice/some-article-title")).toBeNull();
+
+    // 8. Manual titles and reliable extracted titles still take precedence over URL slug.
+    expect(
+      resolveResourceDisplayTitle({ userTitle: "My Networking Notes", url: mediumUrl }),
+    ).toEqual({ title: "My Networking Notes", source: "manual", isUserAuthored: true });
+    expect(
+      resolveResourceDisplayTitle({
+        extractedTitle: "Official Extracted Networking Title",
+        url: mediumUrl,
+      }),
+    ).toEqual({
+      title: "Official Extracted Networking Title",
+      source: "metadata",
+      isUserAuthored: false,
+    });
+  });
 });
