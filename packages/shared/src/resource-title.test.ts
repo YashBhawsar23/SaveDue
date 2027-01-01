@@ -309,6 +309,22 @@ describe("Stage 23 — Centralised resource title resolution & URL-slug engine",
         url: "https://canaryuser:canarypass@app.example.com/articles/private-doc",
         canary: "canary",
       },
+      // Stage 23-R2 exact independently reproduced bypass cases:
+      { url: "https://app.example.com/blog/share/RoseGardenAccessCode", canary: "rosegarden" },
+      { url: "https://app.example.com/docs/invite/TeamAlphaCode", canary: "teamalpha" },
+      {
+        url: "https://app.example.com/private%2Fshare%2FRoseGardenAccessCode",
+        canary: "rosegarden",
+      },
+      { url: "https://app.example.com/reset-password%2frose-garden-code", canary: "rose" },
+      { url: "https://app.example.com/auth%5creset%5cRoseGardenAccessCode", canary: "rosegarden" },
+      { url: "https://app.example.com/s/TeamAlphaCode", canary: "teamalpha" },
+      { url: "https://app.example.com/login/TeamAlphaCode", canary: "teamalpha" },
+      { url: "https://app.example.com/share;code=RoseGardenAccessCode", canary: "rosegarden" },
+      {
+        url: "https://app.example.com/docs/engineering-guide/verify-email/TeamAlphaCode",
+        canary: "teamalpha",
+      },
     ];
 
     for (const tc of sensitiveCases) {

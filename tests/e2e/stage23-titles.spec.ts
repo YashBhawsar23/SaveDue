@@ -330,9 +330,9 @@ test.describe("Stage 23 — Intelligent automatic resource titles E2E", () => {
     ).toBeVisible();
     await expect(page.getByText("Suggested automatically from the saved page")).toHaveCount(0);
 
-    // 7. FIX-S23R-02: /capture invalidates browser-captured title when URL changes.
-    const capUrlA = "https://example.com/e2e-capture-a";
-    const capUrlB = "https://example.com/e2e-capture-b";
+    // 7. FIX-S23R-02 / FIX-S23R2-02: /capture preserves meaningful URL fragments when binding captured titles.
+    const capUrlA = "https://example.com/app#/job/1";
+    const capUrlB = "https://example.com/app#/job/2";
     await page.goto(
       `${originUrl}/capture#url=${encodeURIComponent(capUrlA)}&title=${encodeURIComponent("Stale Browser Title A")}`,
     );

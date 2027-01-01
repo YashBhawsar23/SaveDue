@@ -67,7 +67,7 @@ describe("Stage 23 — Web resource title resolution & email fallback", () => {
     expect(el.textContent).toContain("Safe Article Title");
   });
 
-  it("reminder emails use URL-slug fallback when userTitle and extractedTitle are absent without inventing facts", () => {
+  it("reminder emails intentionally exclude unverified URL-slug fallback titles and fall back to safe hostname", () => {
     const email = buildReminderEmailTemplate({
       appPublicOrigin: "https://savedue.online",
       resourceId: "123e4567-e89b-12d3-a456-426614174000",
@@ -83,17 +83,26 @@ describe("Stage 23 — Web resource title resolution & email fallback", () => {
       unsubscribeUrl: "https://savedue.online/unsubscribe?token=synthetic-token-12345",
     });
 
-    expect(email.text).toContain("Kashmir");
-    expect(email.text).toContain("Gurez Valley");
-    expect(email.text).not.toMatch(/six days|6 days|\bboy\b/i);
-    expect(email.html).toContain("Gurez Valley");
+    expect(email.text).toContain("Title: www.aajtak.in");
+    expect(email.text).not.toMatch(/Kashmir|Gurez|six days|6 days|\bboy\b/i);
+    expect(email.html).toContain("www.aajtak.in");
+    expect(email.html).not.toMatch(/Kashmir|Gurez/i);
   });
 
-  it("FIX-S23R-01: reminder emails exclude sensitive URL path tokens, invite codes, and encoded emails", () => {
+  it("FIX-S23R-01 / FIX-S23R2-01: reminder emails exclude all sensitive URL path canaries from HTML and plain text", () => {
     const sensitiveUrls = [
       "https://app.example.com/reset-password/canary-reset-secret-99",
       "https://app.example.com/invite/canary-invite-code-88",
       "https://app.example.com/profile/jane.canary%40example.invalid",
+      "https://app.example.com/blog/share/RoseGardenAccessCode",
+      "https://app.example.com/docs/invite/TeamAlphaCode",
+      "https://app.example.com/private%2Fshare%2FRoseGardenAccessCode",
+      "https://app.example.com/reset-password%2frose-garden-code",
+      "https://app.example.com/auth%5creset%5cRoseGardenAccessCode",
+      "https://app.example.com/s/TeamAlphaCode",
+      "https://app.example.com/login/TeamAlphaCode",
+      "https://app.example.com/share;code=RoseGardenAccessCode",
+      "https://app.example.com/docs/engineering-guide/verify-email/TeamAlphaCode",
     ];
 
     for (const url of sensitiveUrls) {
@@ -110,8 +119,8 @@ describe("Stage 23 — Web resource title resolution & email fallback", () => {
         scheduledTimezone: "UTC",
         unsubscribeUrl: "https://savedue.online/unsubscribe?token=synthetic-token-12345",
       });
-      expect(email.text, url).not.toMatch(/canary/i);
-      expect(email.html, url).not.toMatch(/canary/i);
+      expect(email.text, url).not.toMatch(/canary|rosegarden|teamalpha|rose-garden/i);
+      expect(email.html, url).not.toMatch(/canary|rosegarden|teamalpha|rose-garden/i);
       expect(email.text, url).toContain("app.example.com");
       expect(email.html, url).toContain("app.example.com");
     }

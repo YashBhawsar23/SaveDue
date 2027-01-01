@@ -16,6 +16,7 @@ import {
   loadTestWorkerDatabaseConfig,
   parseEffectiveConnectionTarget,
   persistExtractionResult,
+  requestManualExtraction,
   runMigrationsUp,
   verifyConnectedDatabaseIdentity,
 } from "@saved-resources/database";
@@ -345,7 +346,7 @@ describe("Stage 23 — API summaries, effective title search, sorting, paginatio
     expect(urlUpdated.json<{ extraction: { title: string | null } }>().extraction.title).toBeNull();
   });
 
-  it("FIX-S23R-05: preserves good extracted titles across failed/limited/placeholder retries, allows reliable replacement, and blocks stale URL-change writes", async () => {
+  it("FIX-S23R-05 / FIX-S23R2-03: preserves good extracted titles across real scheduled retries (fresh generation, claim, processing status), blocks generic downgrades, allows reliable replacement, and blocks stale URL-change writes", async () => {
     const user = await registerVerifySignIn("RetryUser", "s23-retry@example.invalid", PASS_A);
     const targetUrl = "https://jobs-retry.example.invalid/global/cloud-architect";
 
@@ -358,25 +359,54 @@ describe("Stage 23 — API summaries, effective title search, sorting, paginatio
     expect(created.statusCode).toBe(201);
     const resourceId = created.json<{ id: string }>().id;
 
-    // Seed an initial good extracted title (claim specifically the job for `resourceId`).
-    const claimedJobs = await claimJobs(workerPool, {
-      workerId: "s23r-retry-w1",
+    // Helper executing a genuine retry cycle: schedule -> fresh generation -> claim -> beginExtractionAttempt ('processing') -> persist -> complete.
+    let currentGen = 1;
+    const scheduleAndBeginNextRetry = async () => {
+      const req = await requestManualExtraction(pool, {
+        userId: user.userId,
+        resourceId,
+        allowQueryParams: false,
+        cooldownSeconds: 0,
+      });
+      expect(req.ok).toBe(true);
+      if (!req.ok) throw new Error("Expected retry to queue");
+      expect(req.outcome).toBe("queued");
+      expect(req.generation).toBeGreaterThan(currentGen);
+      currentGen = req.generation;
+
+      const claimed = await claimJobs(workerPool, {
+        workerId: `s23r2-retry-g${currentGen}`,
+        batchSize: 10,
+        leaseDurationMs: 10_000,
+      });
+      const job = claimed.find((j) => j.id === req.jobId && j.resourceId === resourceId);
+      expect(job).toBeTruthy();
+      const fence = {
+        jobId: job!.id,
+        leaseToken: job!.leaseToken,
+        workerId: `s23r2-retry-g${currentGen}`,
+      };
+      const begun = await beginExtractionAttempt(workerPool, fence, resourceId, currentGen);
+      expect(begun.status).toBe("ready");
+      return { fence, generation: currentGen };
+    };
+
+    // Generation 1: seed initial meaningful extracted title.
+    const claimedInitial = await claimJobs(workerPool, {
+      workerId: "s23r2-retry-g1",
       batchSize: 10,
       leaseDurationMs: 10_000,
     });
-    const job1 = claimedJobs.find((j) => j.resourceId === resourceId);
+    const job1 = claimedInitial.find((j) => j.resourceId === resourceId);
     expect(job1).toBeTruthy();
     const fence1 = {
       jobId: job1!.id,
       leaseToken: job1!.leaseToken,
-      workerId: "s23r-retry-w1",
+      workerId: "s23r2-retry-g1",
     };
-    const p1 = job1!.payload as { resourceId: string; generation: number };
+    expect((await beginExtractionAttempt(workerPool, fence1, resourceId, 1)).status).toBe("ready");
     expect(
-      (await beginExtractionAttempt(workerPool, fence1, p1.resourceId, p1.generation)).status,
-    ).toBe("ready");
-    expect(
-      await persistExtractionResult(workerPool, fence1, p1.resourceId, p1.generation, {
+      await persistExtractionResult(workerPool, fence1, resourceId, 1, {
         status: "extracted",
         errorCode: null,
         sourceHost: "jobs-retry.example.invalid",
@@ -390,10 +420,13 @@ describe("Stage 23 — API summaries, effective title search, sorting, paginatio
         wordCount: 9,
       }),
     ).toBe(true);
+    await completeJobSucceeded(workerPool, fence1);
 
-    // Retry with an expired-job placeholder & limited status: title MUST be preserved while metadata updates!
+    // Generation 2 (status transitions extracted -> queued -> processing):
+    // limited + expired placeholder MUST preserve title while updating metadata!
+    const g2 = await scheduleAndBeginNextRetry();
     expect(
-      await persistExtractionResult(workerPool, fence1, p1.resourceId, p1.generation, {
+      await persistExtractionResult(workerPool, g2.fence, resourceId, g2.generation, {
         status: "limited",
         errorCode: "LOGIN_WALL_DETECTED",
         sourceHost: "jobs-retry.example.invalid",
@@ -407,13 +440,13 @@ describe("Stage 23 — API summaries, effective title search, sorting, paginatio
         wordCount: 0,
       }),
     ).toBe(true);
+    await completeJobSucceeded(workerPool, g2.fence);
 
     const afterLimited = await app.inject({
       method: "GET",
       url: `/api/resources/${resourceId}`,
       headers: { cookie: user.cookie },
     });
-    expect(afterLimited.statusCode).toBe(200);
     expect(
       afterLimited.json<{ extraction: { title: string | null; description: string | null } }>()
         .extraction,
@@ -422,9 +455,10 @@ describe("Stage 23 — API summaries, effective title search, sorting, paginatio
       description: "Updated limited description",
     });
 
-    // Retry with a failed result (empty title): good title MUST still be preserved!
+    // Generation 3: failed retry with empty title MUST preserve prior title!
+    const g3 = await scheduleAndBeginNextRetry();
     expect(
-      await persistExtractionResult(workerPool, fence1, p1.resourceId, p1.generation, {
+      await persistExtractionResult(workerPool, g3.fence, resourceId, g3.generation, {
         status: "failed",
         errorCode: "HTTP_ACCESS_RESTRICTED",
         sourceHost: "jobs-retry.example.invalid",
@@ -438,6 +472,7 @@ describe("Stage 23 — API summaries, effective title search, sorting, paginatio
         wordCount: null,
       }),
     ).toBe(true);
+    await completeJobSucceeded(workerPool, g3.fence);
     const afterFailed = await app.inject({
       method: "GET",
       url: `/api/resources/${resourceId}`,
@@ -447,9 +482,42 @@ describe("Stage 23 — API summaries, effective title search, sorting, paginatio
       "Senior Cloud Architect | Example Corp",
     );
 
-    // Retry with a NEW reliable extracted result: MUST replace previous automatic title cleanly!
+    // Generation 4: generic 1-word extracted downgrade during real retry (`processing` state)
+    // MUST preserve prior meaningful title!
+    const g4 = await scheduleAndBeginNextRetry();
     expect(
-      await persistExtractionResult(workerPool, fence1, p1.resourceId, p1.generation, {
+      await persistExtractionResult(workerPool, g4.fence, resourceId, g4.generation, {
+        status: "extracted",
+        errorCode: null,
+        sourceHost: "jobs-retry.example.invalid",
+        httpStatus: 200,
+        contentLengthBytes: 900,
+        title: "Acme",
+        description: "Generic downgrade description",
+        siteName: "Example Corp",
+        language: "en",
+        readableText: "Short generic body text returned by a degraded endpoint during retry.",
+        wordCount: 11,
+      }),
+    ).toBe(true);
+    await completeJobSucceeded(workerPool, g4.fence);
+    const afterGeneric = await app.inject({
+      method: "GET",
+      url: `/api/resources/${resourceId}`,
+      headers: { cookie: user.cookie },
+    });
+    expect(
+      afterGeneric.json<{ extraction: { title: string | null; description: string | null } }>()
+        .extraction,
+    ).toMatchObject({
+      title: "Senior Cloud Architect | Example Corp",
+      description: "Generic downgrade description",
+    });
+
+    // Generation 5: genuinely reliable new extracted result MUST replace previous automatic title!
+    const g5 = await scheduleAndBeginNextRetry();
+    expect(
+      await persistExtractionResult(workerPool, g5.fence, resourceId, g5.generation, {
         status: "extracted",
         errorCode: null,
         sourceHost: "jobs-retry.example.invalid",
@@ -463,6 +531,7 @@ describe("Stage 23 — API summaries, effective title search, sorting, paginatio
         wordCount: 8,
       }),
     ).toBe(true);
+    await completeJobSucceeded(workerPool, g5.fence);
     const afterImproved = await app.inject({
       method: "GET",
       url: `/api/resources/${resourceId}`,
@@ -472,7 +541,8 @@ describe("Stage 23 — API summaries, effective title search, sorting, paginatio
       "Principal Cloud Platform Architect | Example Corp",
     );
 
-    // URL change MUST invalidate old extracted title AND reject stale worker writes!
+    // Generation 6 in-flight when URL changes: stale write MUST be rejected & old title cleared!
+    const g6 = await scheduleAndBeginNextRetry();
     const changed = await app.inject({
       method: "PATCH",
       url: `/api/resources/${resourceId}`,
@@ -483,7 +553,7 @@ describe("Stage 23 — API summaries, effective title search, sorting, paginatio
     expect(changed.json<{ extraction: { title: string | null } }>().extraction.title).toBeNull();
 
     expect(
-      await persistExtractionResult(workerPool, fence1, p1.resourceId, p1.generation, {
+      await persistExtractionResult(workerPool, g6.fence, resourceId, g6.generation, {
         status: "extracted",
         errorCode: null,
         sourceHost: "jobs-retry.example.invalid",
@@ -497,7 +567,7 @@ describe("Stage 23 — API summaries, effective title search, sorting, paginatio
         wordCount: 0,
       }),
     ).toBe(false);
-    await completeJobSucceeded(workerPool, fence1);
+    await completeJobSucceeded(workerPool, g6.fence);
 
     const afterStale = await app.inject({
       method: "GET",

@@ -718,27 +718,6 @@ const UNIT_CASING_MAP = new Map<string, string>([
   ["oz", "oz"],
 ]);
 
-const EDITORIAL_PREFIX_SEGMENTS = new Set([
-  "article",
-  "articles",
-  "blog",
-  "doc",
-  "docs",
-  "documentation",
-  "guide",
-  "guides",
-  "help",
-  "learn",
-  "news",
-  "post",
-  "posts",
-  "reference",
-  "support",
-  "tutorial",
-  "tutorials",
-  "wiki",
-]);
-
 const SENSITIVE_ACTION_SEGMENTS = new Set([
   "reset-password",
   "password-reset",
@@ -761,12 +740,20 @@ const SENSITIVE_ACTION_SEGMENTS = new Set([
   "private-share",
   "shared",
   "share",
+  "s",
   "secret",
   "secrets",
   "token",
   "tokens",
   "session",
   "sessions",
+  "login",
+  "signin",
+  "sign-in",
+  "logout",
+  "signup",
+  "sign-up",
+  "register",
   "oauth",
   "callback",
   "sso",
@@ -788,8 +775,11 @@ const SENSITIVE_ACTION_SEGMENTS = new Set([
   "join",
 ]);
 
+const SENSITIVE_MATRIX_PARAM_RE =
+  /;(?:code|token|access[_-]?token|refresh[_-]?token|id[_-]?token|key|api[_-]?key|apikey|sig|signature|secret|auth|session|sid|jwt|nonce|otp|invite|reset|verify|pass(?:word)?|pwd|email|access)=/i;
+
 const SENSITIVE_EMBEDDED_KV_RE =
-  /(?:^|[-_:,;/])(?:token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth|auth[_-]?token|session|session[_-]?id|sid|jwt|secret|api[_-]?key|apikey|signature|sig|nonce|otp|reset|verify|invite|invitation|share[_-]?code|pass(?:word)?|pwd|credential|email)\s*[=:]\s*[^\s/]+/i;
+  /(?:^|[-_:,;/])(?:token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth|auth[_-]?token|session|session[_-]?id|sid|jwt|secret|api[_-]?key|apikey|signature|sig|nonce|otp|reset|verify|invite|invitation|share[_-]?code|code|pass(?:word)?|pwd|credential|email)\s*[=:]\s*[^\s/]+/i;
 
 const EMBEDDED_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
@@ -867,6 +857,8 @@ function hasHighEntropyOpaqueToken(segment: string): boolean {
 }
 
 function hasAmbiguousOrMalformedPercentEncoding(rawSegment: string): boolean {
+  // Reject encoded path separators and literal/encoded backslashes (e.g. %2F, %5C, \).
+  if (/%2f|%5c|\\/i.test(rawSegment)) return true;
   // Reject malformed percent escapes.
   let decoded: string;
   try {
@@ -877,6 +869,7 @@ function hasAmbiguousOrMalformedPercentEncoding(rawSegment: string): boolean {
   // Reject double-encoded or ambiguous percent escapes (e.g. %2540, %252f) and encoded NUL/control bytes.
   if (/%25[0-9a-f]{2}/i.test(rawSegment)) return true;
   if (/%[0-9a-f]{2}/i.test(decoded)) return true;
+  if (decoded.includes("/") || decoded.includes("\\")) return true;
   for (let i = 0; i < decoded.length; i += 1) {
     const code = decoded.charCodeAt(i);
     if (code <= 0x1f || code === 0x7f) return true;
@@ -885,15 +878,13 @@ function hasAmbiguousOrMalformedPercentEncoding(rawSegment: string): boolean {
 }
 
 function isSensitiveUrlPathname(rawSegments: readonly string[]): boolean {
-  const decodedSegments: string[] = [];
   for (const rawSeg of rawSegments) {
     if (hasAmbiguousOrMalformedPercentEncoding(rawSeg)) {
       return true;
     }
     const decoded = decodeURIComponent(rawSeg);
-    decodedSegments.push(decoded);
 
-    // Check segment-level secrets regardless of route prefix (even inside /blog/ or /docs/).
+    // Check segment-level secrets and matrix-style sensitive parameters at every depth.
     if (
       decoded.includes("@") ||
       EMAIL_IN_PATH_RE.test(decoded) ||
@@ -901,41 +892,24 @@ function isSensitiveUrlPathname(rawSegments: readonly string[]): boolean {
       WELL_KNOWN_SECRET_PREFIX_RE.test(decoded) ||
       EMBEDDED_UUID_RE.test(decoded) ||
       LONG_HEX_IN_PATH_RE.test(decoded) ||
+      SENSITIVE_MATRIX_PARAM_RE.test(decoded) ||
       SENSITIVE_EMBEDDED_KV_RE.test(decoded) ||
       hasHighEntropyOpaqueToken(decoded)
     ) {
       return true;
     }
-  }
 
-  const lowerSegments = decodedSegments.map((s) =>
-    s
-      .toLowerCase()
-      .trim()
-      .replace(/\.(?:html?|php|aspx?|jsp)$/i, ""),
-  );
-  const firstSeg = lowerSegments[0] ?? "";
-  const isEditorialPath =
-    EDITORIAL_PREFIX_SEGMENTS.has(firstSeg) ||
-    (lowerSegments.length >= 2 && EDITORIAL_PREFIX_SEGMENTS.has(lowerSegments[1]!));
-
-  // If the URL is clearly under an editorial/documentation section (e.g. /blog/how-to-implement-password-reset-in-react),
-  // allow descriptive titles containing security words (segment-level secret checks above already ran!).
-  if (isEditorialPath) {
-    return false;
-  }
-
-  for (let i = 0; i < lowerSegments.length; i += 1) {
-    const seg = lowerSegments[i]!;
-    if (!SENSITIVE_ACTION_SEGMENTS.has(seg)) continue;
-
-    // A sensitive action route segment with a following parameter segment (e.g. /reset-password/canary,
-    // /invite/team-alpha-code, /share/private-doc-id, /s/AbCdEf12) falls back safely to hostname.
-    if (i < lowerSegments.length - 1) {
+    // Check sensitive action/auth/share segments at EVERY pathname depth (no editorial bypass).
+    // Strip matrix parameters (`;code=...`) and common document extensions before comparison.
+    const baseSeg =
+      decoded
+        .toLowerCase()
+        .split(";")[0]
+        ?.trim()
+        .replace(/\.(?:html?|php|aspx?|jsp)$/i, "") ?? "";
+    if (SENSITIVE_ACTION_SEGMENTS.has(baseSeg)) {
       return true;
     }
-    // Single-segment sensitive route (e.g. /reset-password, /login, /oauth) has no meaningful resource title.
-    return true;
   }
 
   return false;

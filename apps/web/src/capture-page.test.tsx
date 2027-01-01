@@ -451,4 +451,37 @@ describe("Stage 21 / 21-R — CapturePage & ExtensionGuidePage", () => {
     await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(2));
     expect(createSpy.mock.calls[1]?.[0]).toEqual({ url: urlB });
   });
+
+  it("FIX-S23R2-02: preserves meaningful URL fragments when binding captured titles and keeps equivalent normalised URLs bound", async () => {
+    const fragA = "https://example.com/app#/job/1";
+    const fragB = "https://example.com/app#/job/2";
+    const equivalentA = "https://EXAMPLE.COM:443/app#/job/1";
+    window.history.replaceState(
+      { __srIdx: 0 },
+      "",
+      `/capture#url=${encodeURIComponent(fragA)}&title=${encodeURIComponent("Job One Title")}`,
+    );
+
+    const createSpy = vi
+      .spyOn(resourcesApi, "create")
+      .mockResolvedValue({ ok: true, status: 201, data: makeResource("res-frag", fragB) });
+
+    renderWithProviders(<CapturePage />, createAuthValue());
+    const urlInput = screen.getByLabelText(/Link URL/i) as HTMLInputElement;
+    const titleInput = screen.getByLabelText(/^Title$/i) as HTMLInputElement;
+    expect(titleInput.value).toBe("Job One Title");
+
+    // Equivalent normalised URL (scheme/host casing + default :443 port) keeps captured title!
+    fireEvent.change(urlInput, { target: { value: equivalentA } });
+    expect(titleInput.value).toBe("Job One Title");
+
+    // Changing only the meaningful non-empty fragment MUST clear the captured title!
+    fireEvent.change(urlInput, { target: { value: fragB } });
+    expect(titleInput.value).toBe("");
+    expect(screen.getByText(/Suggested title cleared because the link URL changed/i)).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Save link$/i }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    expect(createSpy.mock.calls[0]?.[0]).toEqual({ url: fragB });
+  });
 });

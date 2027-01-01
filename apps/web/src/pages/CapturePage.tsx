@@ -11,7 +11,10 @@ import {
   countCodePoints,
   validateNoteText,
 } from "@saved-resources/shared/organisation-validation";
-import { utf8ByteLength } from "@saved-resources/shared/resource-url";
+import {
+  utf8ByteLength,
+  validateAndNormalizeResourceUrl,
+} from "@saved-resources/shared/resource-url";
 import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { captureExpectedAuthContext } from "../api.js";
@@ -139,18 +142,12 @@ function CaptureShell({
 }
 
 function urlsMatchForCapture(a: string, b: string): boolean {
-  const norm = (raw: string): string => {
-    const trimmed = raw.trim();
-    if (!trimmed) return "";
-    try {
-      const parsed = new URL(trimmed);
-      parsed.hash = "";
-      return parsed.href;
-    } catch {
-      return trimmed;
-    }
-  };
-  return norm(a) === norm(b);
+  const normA = validateAndNormalizeResourceUrl(a);
+  const normB = validateAndNormalizeResourceUrl(b);
+  if (!normA.valid || !normB.valid) {
+    return a.trim() === b.trim();
+  }
+  return normA.normalisedUrl === normB.normalisedUrl;
 }
 
 function AuthenticatedCaptureForm({

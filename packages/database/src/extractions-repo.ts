@@ -532,6 +532,7 @@ export async function requestManualExtraction(
       extraction_status: ExtractionStatus;
       requested_at: Date | null;
       extracted_at: Date | null;
+      extracted_title: string | null;
       active_job_id: string | null;
       job_status: string | null;
       job_lease_expires_at: Date | null;
@@ -541,6 +542,7 @@ export async function requestManualExtraction(
          e.extraction_status,
          e.requested_at,
          e.extracted_at,
+         e.extracted_title,
          e.active_job_id,
          j.status AS job_status,
          j.lease_expires_at AS job_lease_expires_at
@@ -580,7 +582,11 @@ export async function requestManualExtraction(
     }
 
     const preserveExistingResult = Boolean(
-      existing && (existing.extraction_status === "extracted" || existing.extracted_at !== null),
+      existing &&
+      (existing.extraction_status === "extracted" ||
+        existing.extracted_at !== null ||
+        (typeof existing.extracted_title === "string" &&
+          existing.extracted_title.trim().length > 0)),
     );
 
     const scheduled = await scheduleResourceExtractionTx(tx, {
@@ -915,17 +921,17 @@ export async function persistExtractionResult(
       });
 
       let effectiveTitle: string | null;
+      const hasPriorUsableTitle = prevTitleQuality.usable && prevTitleQuality.sanitized !== null;
       if (nextTitleQuality.usable && nextTitleQuality.sanitized) {
+        // Do NOT rely on `ext.extraction_status === "extracted"` because retries set it to
+        // `queued` / `processing` before persistence; use the durable prior title quality instead.
         const isInferiorLimited =
           result.status === "limited" &&
-          prevTitleQuality.usable &&
-          prevTitleQuality.sanitized !== null &&
+          hasPriorUsableTitle &&
           (!prevTitleQuality.isGeneric || nextTitleQuality.isGeneric);
         const isGenericDowngrade =
-          ext.extraction_status === "extracted" &&
           result.status === "extracted" &&
-          prevTitleQuality.usable &&
-          prevTitleQuality.sanitized !== null &&
+          hasPriorUsableTitle &&
           !prevTitleQuality.isGeneric &&
           nextTitleQuality.isGeneric;
 
@@ -937,7 +943,7 @@ export async function persistExtractionResult(
           // parser-worker.ts already sanitises real extracted webpage metadata.
           effectiveTitle = title;
         }
-      } else if (prevTitleQuality.usable && prevTitleQuality.sanitized) {
+      } else if (hasPriorUsableTitle) {
         effectiveTitle = ext.extracted_title;
       } else {
         effectiveTitle = null;
