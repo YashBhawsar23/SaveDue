@@ -4,6 +4,7 @@ export interface HomeCategoryMeta {
   id: HomeCategoryId;
   label: string;
   bgClass: string;
+  inkClass: string;
   barColor: string;
   inkColor: string;
   softBg: string;
@@ -14,6 +15,7 @@ export const HOME_CATEGORIES: readonly HomeCategoryMeta[] = [
     id: "opportunities",
     label: "Opportunities",
     bgClass: "bg-[#e7ecff]",
+    inkClass: "text-[#1a2f9e]",
     barColor: "#2441d5",
     inkColor: "#1a2f9e",
     softBg: "#e7ecff",
@@ -22,6 +24,7 @@ export const HOME_CATEGORIES: readonly HomeCategoryMeta[] = [
     id: "reading",
     label: "Read later",
     bgClass: "bg-[#efe8fb]",
+    inkClass: "text-[#4b2b8a]",
     barColor: "#6d47b8",
     inkColor: "#4b2b8a",
     softBg: "#efe8fb",
@@ -30,6 +33,7 @@ export const HOME_CATEGORIES: readonly HomeCategoryMeta[] = [
     id: "tools",
     label: "Useful tools",
     bgClass: "bg-[#fdece1]",
+    inkClass: "text-[#8a320e]",
     barColor: "#c24b1c",
     inkColor: "#8a320e",
     softBg: "#fdece1",
@@ -38,6 +42,7 @@ export const HOME_CATEGORIES: readonly HomeCategoryMeta[] = [
     id: "personal",
     label: "Personal",
     bgClass: "bg-[#e2f3ea]",
+    inkClass: "text-[#14532d]",
     barColor: "#15803d",
     inkColor: "#14532d",
     softBg: "#e2f3ea",

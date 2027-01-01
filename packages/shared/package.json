@@ -25,6 +25,10 @@
       "types": "./dist/capture-handoff.d.ts",
       "import": "./dist/capture-handoff.js"
     },
+    "./seo": {
+      "types": "./dist/seo.d.ts",
+      "import": "./dist/seo.js"
+    },
     "./organisation-validation": {
       "types": "./dist/organisation-validation.d.ts",
       "import": "./dist/organisation-validation.js"

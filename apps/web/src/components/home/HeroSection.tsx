@@ -222,8 +222,7 @@ export function HeroSection() {
     return (
       <div className="flex items-start gap-2 sm:gap-2.5">
         <span
-          className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg sm:h-8 sm:w-8"
-          style={{ backgroundColor: cat.softBg, color: cat.inkColor }}
+          className={`mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg sm:h-8 sm:w-8 ${cat.bgClass} ${cat.inkClass}`}
           aria-hidden="true"
         >
           <CategoryIcon category={item.category} className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
@@ -235,8 +234,7 @@ export function HeroSection() {
           </p>
           {inOrganisedGrid && item.revisitDate ? (
             <p
-              className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold"
-              style={{ color: cat.inkColor }}
+              className={`mt-1 inline-flex items-center gap-1 text-[11px] font-semibold ${cat.inkClass}`}
             >
               <HomeIconCalendar className="h-3 w-3 shrink-0" />
               <span>{formatDemoRevisitDate(item.revisitDate, todayIso)}</span>
@@ -394,15 +392,13 @@ export function HeroSection() {
                     >
                       <div className="mb-2 flex items-center justify-between gap-2">
                         <h2
-                          className="sd-font-display inline-flex items-center gap-1.5 text-sm font-bold"
-                          style={{ color: category.inkColor }}
+                          className={`sd-font-display inline-flex items-center gap-1.5 text-sm font-bold ${category.inkClass}`}
                         >
                           <CategoryIcon category={category.id} className="h-4 w-4" />
                           <span>{category.label}</span>
                         </h2>
                         <span
-                          className="sd-font-mono inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-white px-2 text-xs font-bold"
-                          style={{ color: category.inkColor }}
+                          className={`sd-font-mono inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-white px-2 text-xs font-bold ${category.inkClass}`}
                         >
                           {items.length}
                         </span>
