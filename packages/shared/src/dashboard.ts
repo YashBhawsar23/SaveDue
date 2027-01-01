@@ -35,6 +35,7 @@ export const dashboardResourcePreviewSchema = z.object({
   originalUrl: z.string().min(1).max(2048),
   normalisedUrl: z.string().min(1).max(2048),
   title: nullableCodePointMaxString(RESOURCE_TITLE_MAX_LENGTH),
+  extractedTitle: nullableCodePointMaxString(RESOURCE_TITLE_MAX_LENGTH).optional(),
   categoryId: z.string().uuid().nullable(),
   categoryName: nullableCodePointMaxString(CATEGORY_NAME_MAX),
   isFavourite: z.boolean(),
@@ -54,6 +55,7 @@ export const dashboardProcessingPreviewSchema = z.object({
   originalUrl: z.string().min(1).max(2048),
   normalisedUrl: z.string().min(1).max(2048),
   title: nullableCodePointMaxString(RESOURCE_TITLE_MAX_LENGTH),
+  extractedTitle: nullableCodePointMaxString(RESOURCE_TITLE_MAX_LENGTH).optional(),
   categoryName: nullableCodePointMaxString(CATEGORY_NAME_MAX),
   extractionStatus: extractionStatusSchema,
   extractionErrorCode: z.string().max(64).nullable(),
@@ -75,6 +77,7 @@ export const dashboardReminderPreviewSchema = z.object({
   resource: z.object({
     id: z.string().uuid(),
     title: nullableCodePointMaxString(RESOURCE_TITLE_MAX_LENGTH),
+    extractedTitle: nullableCodePointMaxString(RESOURCE_TITLE_MAX_LENGTH).optional(),
     originalUrl: z.string().min(1).max(2048),
     normalisedUrl: z.string().min(1).max(2048),
     categoryName: nullableCodePointMaxString(CATEGORY_NAME_MAX),

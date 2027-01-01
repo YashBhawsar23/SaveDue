@@ -8,6 +8,7 @@ import {
   type ExtractionErrorCode,
   type ExtractionStatus,
 } from "@saved-resources/shared/extraction";
+import { evaluateTitleQuality } from "@saved-resources/shared/resource-title";
 import type { Pool } from "pg";
 import {
   enqueueJob,
@@ -531,6 +532,7 @@ export async function requestManualExtraction(
       extraction_status: ExtractionStatus;
       requested_at: Date | null;
       extracted_at: Date | null;
+      extracted_title: string | null;
       active_job_id: string | null;
       job_status: string | null;
       job_lease_expires_at: Date | null;
@@ -540,6 +542,7 @@ export async function requestManualExtraction(
          e.extraction_status,
          e.requested_at,
          e.extracted_at,
+         e.extracted_title,
          e.active_job_id,
          j.status AS job_status,
          j.lease_expires_at AS job_lease_expires_at
@@ -579,7 +582,11 @@ export async function requestManualExtraction(
     }
 
     const preserveExistingResult = Boolean(
-      existing && (existing.extraction_status === "extracted" || existing.extracted_at !== null),
+      existing &&
+      (existing.extraction_status === "extracted" ||
+        existing.extracted_at !== null ||
+        (typeof existing.extracted_title === "string" &&
+          existing.extracted_title.trim().length > 0)),
     );
 
     const scheduled = await scheduleResourceExtractionTx(tx, {
@@ -856,8 +863,11 @@ export async function persistExtractionResult(
         generation: number;
         active_job_id: string | null;
         extracted_at: Date | null;
+        extraction_status: ExtractionStatus;
+        extracted_title: string | null;
+        site_name: string | null;
       }>(
-        `SELECT generation, active_job_id, extracted_at
+        `SELECT generation, active_job_id, extracted_at, extraction_status, extracted_title, site_name
          FROM app.resource_extractions
          WHERE user_id = $1 AND resource_id = $2
          FOR UPDATE`,
@@ -868,11 +878,12 @@ export async function persistExtractionResult(
         return false;
       }
 
-      const resCheck = await tx.query<{ id: string }>(
-        `SELECT id FROM app.resources WHERE user_id = $1 AND id = $2`,
+      const resCheck = await tx.query<{ id: string; normalised_url: string }>(
+        `SELECT id, normalised_url FROM app.resources WHERE user_id = $1 AND id = $2`,
         [job.user_id, resourceId],
       );
-      if ((resCheck.rowCount ?? 0) !== 1) {
+      const resourceRow = resCheck.rows[0];
+      if (!resourceRow) {
         return false;
       }
 
@@ -895,6 +906,47 @@ export async function persistExtractionResult(
           [job.user_id, resourceId, generation, result.errorCode],
         );
         return (keepRes.rowCount ?? 0) === 1;
+      }
+
+      // FIX-S23R-05: Protect a previously usable extracted title from being replaced by
+      // empty, failed, expired/error, CAPTCHA, login-wall, or inferior limited results
+      // without preserving unrelated obsolete metadata.
+      const prevTitleQuality = evaluateTitleQuality(ext.extracted_title, {
+        url: resourceRow.normalised_url,
+        siteName: ext.site_name,
+      });
+      const nextTitleQuality = evaluateTitleQuality(title, {
+        url: resourceRow.normalised_url,
+        siteName: siteName ?? ext.site_name,
+      });
+
+      let effectiveTitle: string | null;
+      const hasPriorUsableTitle = prevTitleQuality.usable && prevTitleQuality.sanitized !== null;
+      if (nextTitleQuality.usable && nextTitleQuality.sanitized) {
+        // Do NOT rely on `ext.extraction_status === "extracted"` because retries set it to
+        // `queued` / `processing` before persistence; use the durable prior title quality instead.
+        const isInferiorLimited =
+          result.status === "limited" &&
+          hasPriorUsableTitle &&
+          (!prevTitleQuality.isGeneric || nextTitleQuality.isGeneric);
+        const isGenericDowngrade =
+          result.status === "extracted" &&
+          hasPriorUsableTitle &&
+          !prevTitleQuality.isGeneric &&
+          nextTitleQuality.isGeneric;
+
+        if (isInferiorLimited || isGenericDowngrade) {
+          effectiveTitle = ext.extracted_title;
+        } else {
+          // Keep the bounded incoming title verbatim when quality passes so plain-text
+          // escaping tests (e.g. Stage 09) verify exact storage & safe rendering;
+          // parser-worker.ts already sanitises real extracted webpage metadata.
+          effectiveTitle = title;
+        }
+      } else if (hasPriorUsableTitle) {
+        effectiveTitle = ext.extracted_title;
+      } else {
+        effectiveTitle = null;
       }
 
       const updateRes = await tx.query(
@@ -929,7 +981,7 @@ export async function persistExtractionResult(
           generation,
           result.status,
           result.sourceHost ? result.sourceHost.slice(0, 253) : null,
-          title,
+          effectiveTitle,
           description,
           siteName,
           language,

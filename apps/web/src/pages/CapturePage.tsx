@@ -11,7 +11,10 @@ import {
   countCodePoints,
   validateNoteText,
 } from "@saved-resources/shared/organisation-validation";
-import { utf8ByteLength } from "@saved-resources/shared/resource-url";
+import {
+  utf8ByteLength,
+  validateAndNormalizeResourceUrl,
+} from "@saved-resources/shared/resource-url";
 import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { captureExpectedAuthContext } from "../api.js";
@@ -138,11 +141,21 @@ function CaptureShell({
   );
 }
 
+function urlsMatchForCapture(a: string, b: string): boolean {
+  const normA = validateAndNormalizeResourceUrl(a);
+  const normB = validateAndNormalizeResourceUrl(b);
+  if (!normA.valid || !normB.valid) {
+    return a.trim() === b.trim();
+  }
+  return normA.normalisedUrl === normB.normalisedUrl;
+}
+
 function AuthenticatedCaptureForm({
   userId,
   sessionId,
   accountTimezone,
   initialUrl,
+  initialTitle,
   handoffNotice,
   accountSwitchedNotice,
   onClearAccountSwitchedNotice,
@@ -151,6 +164,7 @@ function AuthenticatedCaptureForm({
   sessionId: string;
   accountTimezone: string;
   initialUrl: string;
+  initialTitle: string;
   handoffNotice: string | null;
   accountSwitchedNotice: boolean;
   onClearAccountSwitchedNotice: () => void;
@@ -166,6 +180,13 @@ function AuthenticatedCaptureForm({
   const submittingRef = useRef(false);
 
   const [url, setUrl] = useState(initialUrl);
+  const [title, setTitle] = useState(initialTitle);
+  const [titleSourceUrl, setTitleSourceUrl] = useState<string | null>(() =>
+    initialTitle && initialUrl ? initialUrl : null,
+  );
+  const [isCapturedSuggestion, setIsCapturedSuggestion] = useState(() => Boolean(initialTitle));
+  const [hasEditedTitle, setHasEditedTitle] = useState(false);
+  const [capturedTitleClearedNotice, setCapturedTitleClearedNotice] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState("");
   const [orgOpen, setOrgOpen] = useState(false);
@@ -220,7 +241,13 @@ function AuthenticatedCaptureForm({
   );
   const hasDraft = Boolean(
     !savedResource &&
-    (url.trim() || note.trim() || categoryId || tagIds.length || hasReminderInput),
+    (url.trim() ||
+      title.trim() ||
+      hasEditedTitle ||
+      note.trim() ||
+      categoryId ||
+      tagIds.length ||
+      hasReminderInput),
   );
   const hasQueryParams = detectQueryParams(url);
 
@@ -241,6 +268,11 @@ function AuthenticatedCaptureForm({
   const handleSaveAnother = () => {
     setSavedResource(null);
     setUrl("");
+    setTitle("");
+    setTitleSourceUrl(null);
+    setIsCapturedSuggestion(false);
+    setHasEditedTitle(false);
+    setCapturedTitleClearedNotice(false);
     setNote("");
     setNoteOpen(false);
     setCategoryId("");
@@ -315,8 +347,16 @@ function AuthenticatedCaptureForm({
     }
     const capturedGen = authContext.generation;
 
+    const trimmedTitle = title.trim();
+    const shouldIncludeTitle =
+      trimmedTitle.length > 0 &&
+      (hasEditedTitle ||
+        (isCapturedSuggestion &&
+          titleSourceUrl !== null &&
+          urlsMatchForCapture(urlCheck.originalUrl, titleSourceUrl)));
     const payload: CreateResourceInput = {
       url: urlCheck.originalUrl,
+      ...(shouldIncludeTitle ? { title: trimmedTitle } : {}),
       ...(categoryId ? { categoryId } : {}),
       ...(tagIds.length > 0 ? { tagIds } : {}),
       ...(note.length > 0 ? { note } : {}),
@@ -490,6 +530,16 @@ function AuthenticatedCaptureForm({
             onChange={(e) => {
               const nextUrl = e.target.value;
               setUrl(nextUrl);
+              if (
+                isCapturedSuggestion &&
+                titleSourceUrl !== null &&
+                !urlsMatchForCapture(nextUrl, titleSourceUrl)
+              ) {
+                setTitle("");
+                setTitleSourceUrl(null);
+                setIsCapturedSuggestion(false);
+                setCapturedTitleClearedNotice(true);
+              }
               if (error) setError(null);
               if (duplicateId) setDuplicateId(null);
               if (nextUrl.trim().length > 0) {
@@ -504,6 +554,40 @@ function AuthenticatedCaptureForm({
               } else {
                 setUrlError(null);
               }
+            }}
+          />
+        )}
+      </FormField>
+
+      <FormField
+        id="capture-title"
+        label="Title"
+        hint={
+          isCapturedSuggestion && title.trim().length > 0
+            ? "Suggested from your browser tab for this link — edit it or clear to let SaveDue auto-title from the page."
+            : capturedTitleClearedNotice && title.trim().length === 0
+              ? "Suggested title cleared because the link URL changed. Leave blank to auto-title or enter a custom title."
+              : hasEditedTitle && title.trim().length > 0
+                ? "Custom title — edit or clear it to let SaveDue auto-title from this link."
+                : "Optional — leave blank to let SaveDue generate a title automatically."
+        }
+      >
+        {(ariaProps) => (
+          <TextInput
+            {...ariaProps}
+            name="title"
+            type="text"
+            maxLength={300}
+            placeholder="Optional — leave blank to auto-title"
+            disabled={submitting}
+            value={title}
+            onChange={(e) => {
+              setTitle(e.target.value);
+              setIsCapturedSuggestion(false);
+              setTitleSourceUrl(null);
+              setHasEditedTitle(true);
+              setCapturedTitleClearedNotice(false);
+              if (error) setError(null);
             }}
           />
         )}
@@ -673,7 +757,9 @@ interface CaptureAuthState {
   hasBoundAccount: boolean;
   activeSessionIdentity: string | null;
   boundSeedUrl: string;
+  boundSeedTitle: string;
   preAuthUrl: string;
+  preAuthTitle: string;
   accountSwitched: boolean;
   sessionEndedCleared: boolean;
 }
@@ -706,7 +792,12 @@ export function CapturePage() {
     hasBoundAccount: false,
     activeSessionIdentity: null,
     boundSeedUrl: "",
+    boundSeedTitle: "",
     preAuthUrl: initialHandoff.kind === "url" ? initialHandoff.url : "",
+    preAuthTitle:
+      initialHandoff.kind === "url" && initialHandoff.capturedTitle
+        ? initialHandoff.capturedTitle
+        : "",
     accountSwitched: false,
     sessionEndedCleared: false,
   }));
@@ -731,17 +822,21 @@ export function CapturePage() {
         hasBoundAccount: true,
         activeSessionIdentity: currentSessionIdentity,
         boundSeedUrl: captureAuth.preAuthUrl,
+        boundSeedTitle: captureAuth.preAuthTitle,
         preAuthUrl: "",
+        preAuthTitle: "",
         accountSwitched: false,
         sessionEndedCleared: false,
       });
     } else if (captureAuth.activeSessionIdentity !== currentSessionIdentity) {
-      // Genuine account or session switch: wipe ALL previous draft state including URL.
+      // Genuine account or session switch: wipe ALL previous draft state including URL & title.
       setCaptureAuth({
         hasBoundAccount: true,
         activeSessionIdentity: currentSessionIdentity,
         boundSeedUrl: "",
+        boundSeedTitle: "",
         preAuthUrl: "",
+        preAuthTitle: "",
         accountSwitched: true,
         sessionEndedCleared: false,
       });
@@ -751,12 +846,14 @@ export function CapturePage() {
     captureAuth.hasBoundAccount &&
     !captureAuth.sessionEndedCleared
   ) {
-    // Sign-out / expiry after an authenticated draft existed: clear all draft state including URL.
+    // Sign-out / expiry after an authenticated draft existed: clear all draft state including URL & title.
     setCaptureAuth({
       hasBoundAccount: true,
       activeSessionIdentity: null,
       boundSeedUrl: "",
+      boundSeedTitle: "",
       preAuthUrl: "",
+      preAuthTitle: "",
       accountSwitched: false,
       sessionEndedCleared: true,
     });
@@ -870,6 +967,7 @@ export function CapturePage() {
           sessionId={account.session.id}
           accountTimezone={accountTimezone}
           initialUrl={captureAuth.boundSeedUrl}
+          initialTitle={captureAuth.boundSeedTitle}
           handoffNotice={handoffNotice}
           accountSwitchedNotice={captureAuth.accountSwitched}
           onClearAccountSwitchedNotice={() =>

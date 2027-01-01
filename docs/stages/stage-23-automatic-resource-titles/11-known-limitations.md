@@ -1,0 +1,8 @@
+# Stage 23 — Known Limitations
+
+1. **Inaccessible, JS-only, or login-walled sites:** SaveDue intentionally uses lightweight LinkeDOM + Readability without headless browsers. Sites requiring client-side JavaScript rendering, authentication, or anti-bot challenges may yield no extracted content; in those cases SaveDue uses the best available URL-slug fallback or hostname.
+2. **Conservative deterministic rewriting:** Without AI, URL-slug fallback cleans, separates, and formats words present in the pathname — it does not perform free-form natural-language paraphrasing or invent facts absent from the URL.
+3. **Exact SQL fallback-title sorting:** `title-asc` and `title-desc` sort by `COALESCE(user_title, extracted_title, normalised_url)`. Sorting directly by computed URL-slug fallback titles in SQL would require a DB column/migration or duplicated PL/pgSQL slug logic and was deliberately deferred to preserve zero-migration scope.
+4. **No automatic bulk backfill:** Existing saved resources with stored `extracted_title` immediately benefit without any backfill; existing resources lacking extraction rows use URL-slug fallback until manually extracted or retried.
+5. **Pre-existing `/capture` unauthenticated preview:** Browser-captured titles are shown in the editable `Title` field only after sign-in inside the bound account session (preserving existing auth isolation guarantees).
+6. **External live webpage variability:** Automated tests use deterministic local HTML fixtures to avoid flaky external websites. Real-world third-party sites may restrict automated fetchers (`403`, CAPTCHAs, rate limits).

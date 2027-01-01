@@ -116,6 +116,7 @@ export async function initPopupController(
       try {
         const outcome = await captureAndOpen(capturableUrl, {
           saveDueOrigin: deps.saveDueOrigin,
+          title: activeTab?.title,
           ...(deps.launcher ? { launcher: deps.launcher } : {}),
         });
         if (!outcome.ok) {

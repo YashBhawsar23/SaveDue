@@ -1,4 +1,5 @@
 import { isValidIanaTimezone } from "./auth-validation.js";
+import { resolveResourceDisplayTitle } from "./resource-title.js";
 import { APP_DISPLAY_NAME } from "./constants.js";
 import {
   EMAIL_THEME,
@@ -286,12 +287,19 @@ export function buildReminderEmailTemplate(
   const unsubscribeUrl = validateUnsubscribeUrlForOrigin(input.unsubscribeUrl, baseOrigin);
 
   const hostname = deriveSafeEmailHostname(input.normalisedUrl, input.sourceHost);
+  const resolved = resolveResourceDisplayTitle({
+    userTitle: input.userTitle,
+    extractedTitle: input.extractedTitle,
+    url: input.normalisedUrl ?? "",
+  });
+  // Outbound reminder emails intentionally exclude unverified URL-slug-derived titles
+  // for stronger privacy: prefer user-authored title, reliable extracted title, or safe hostname.
+  const emailSafeTitle =
+    resolved.source === "url_slug" || resolved.source === "hostname"
+      ? (hostname ?? "Saved resource")
+      : resolved.title;
   const title =
-    sanitizeEmailField(input.userTitle, NOTIFICATION_LIMITS.MAX_EMAIL_RESOURCE_TITLE_CODE_POINTS) ??
-    sanitizeEmailField(
-      input.extractedTitle,
-      NOTIFICATION_LIMITS.MAX_EMAIL_RESOURCE_TITLE_CODE_POINTS,
-    ) ??
+    sanitizeEmailField(emailSafeTitle, NOTIFICATION_LIMITS.MAX_EMAIL_RESOURCE_TITLE_CODE_POINTS) ??
     hostname ??
     "Saved resource";
 

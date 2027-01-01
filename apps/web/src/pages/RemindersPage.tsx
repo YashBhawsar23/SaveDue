@@ -26,7 +26,11 @@ import {
   type ReminderListItemDto,
   type ReminderSnoozeMode,
 } from "../lib/reminders-api.js";
-import { formatTimestamp, getHostnameLabel, isSafeExternalHttpUrl } from "../lib/resources-api.js";
+import {
+  formatTimestamp,
+  getResourceDisplayTitle,
+  isSafeExternalHttpUrl,
+} from "../lib/resources-api.js";
 import { Link } from "../router.js";
 
 interface EditingReminderSnapshot {
@@ -248,7 +252,7 @@ export function RemindersPage() {
   const effectiveTimezone = listQuery.data?.pages[0]?.accountTimezone ?? accountTimezone;
 
   const openEditModal = (item: ReminderListItemDto) => {
-    const title = item.resource.title?.trim() || getHostnameLabel(item.resource.normalisedUrl);
+    const title = getResourceDisplayTitle(item.resource);
     const local = formatUtcToLocalInputs(item.dueAt, effectiveTimezone);
     setEditError(null);
     setEditDraft({
@@ -358,8 +362,7 @@ export function RemindersPage() {
             aria-label={view === "upcoming" ? "Upcoming reminders" : "Overdue reminders"}
           >
             {items.map((item) => {
-              const title =
-                item.resource.title?.trim() || getHostnameLabel(item.resource.normalisedUrl);
+              const title = getResourceDisplayTitle(item.resource);
               const isBusy = busyId === item.id;
               const safeUrl = isSafeExternalHttpUrl(item.resource.normalisedUrl);
               const tzDiffers = item.scheduledTimezone !== effectiveTimezone;

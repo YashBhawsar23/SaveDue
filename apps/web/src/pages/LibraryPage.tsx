@@ -686,7 +686,9 @@ export function LibraryPage() {
                               rel="noopener noreferrer"
                               className="inline-flex max-w-full items-center gap-1 truncate font-medium text-ink-secondary hover:text-accent hover:underline"
                             >
-                              <span className="truncate">{resource.title ? hostname : href}</span>
+                              <span className="truncate">
+                                {displayTitle !== hostname ? hostname : href}
+                              </span>
                               <IconExternalLink className="h-3 w-3 shrink-0" />
                               <span className="sr-only"> (opens in new tab)</span>
                             </a>

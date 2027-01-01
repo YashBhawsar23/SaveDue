@@ -43,6 +43,7 @@ export interface ReminderListRecord extends ReminderRecord {
   resource: {
     id: string;
     title: string | null;
+    extractedTitle: string | null;
     originalUrl: string;
     normalisedUrl: string;
     status: "active" | "archived";
@@ -77,6 +78,7 @@ interface RawReminderRow {
 interface RawReminderListRow extends RawReminderRow {
   res_id: string;
   res_title: string | null;
+  res_extracted_title: string | null;
   res_original_url: string;
   res_normalised_url: string;
   res_status: "active" | "archived";
@@ -921,6 +923,7 @@ export async function listReminders(
          rm.source_deadline_label, rm.completed_at, rm.cancelled_at,
          rm.created_at, rm.updated_at,
          res.id AS res_id, res.user_title AS res_title,
+         e.extracted_title AS res_extracted_title,
          res.original_url AS res_original_url, res.normalised_url AS res_normalised_url,
          res.status AS res_status, res.progress_status AS res_progress_status,
          res.is_favourite AS res_is_favourite, res.category_id AS res_category_id,
@@ -928,6 +931,8 @@ export async function listReminders(
        FROM app.reminders rm
        JOIN app.resources res
          ON res.user_id = rm.user_id AND res.id = rm.resource_id
+       LEFT JOIN app.resource_extractions e
+         ON e.user_id = res.user_id AND e.resource_id = res.id
        WHERE ${where.join("\n         AND ")}
        ORDER BY rm.due_at ASC, rm.id ASC
        LIMIT $${params.length}`,
@@ -941,6 +946,7 @@ export async function listReminders(
       resource: {
         id: row.res_id,
         title: row.res_title,
+        extractedTitle: row.res_extracted_title ?? null,
         originalUrl: row.res_original_url,
         normalisedUrl: row.res_normalised_url,
         status: row.res_status,

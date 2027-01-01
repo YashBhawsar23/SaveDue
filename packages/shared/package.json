@@ -21,6 +21,10 @@
       "types": "./dist/resource-url.d.ts",
       "import": "./dist/resource-url.js"
     },
+    "./resource-title": {
+      "types": "./dist/resource-title.d.ts",
+      "import": "./dist/resource-title.js"
+    },
     "./capture-handoff": {
       "types": "./dist/capture-handoff.d.ts",
       "import": "./dist/capture-handoff.js"

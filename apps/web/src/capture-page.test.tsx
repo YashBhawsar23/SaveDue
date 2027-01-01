@@ -402,4 +402,86 @@ describe("Stage 21 / 21-R — CapturePage & ExtensionGuidePage", () => {
     expect(screen.getByText("contextMenus")).toBeVisible();
     expect(screen.queryByRole("link", { name: /download.*\.zip/i })).toBeNull();
   });
+
+  it("FIX-S23R-02: invalidates browser-captured title when URL changes, allows edit/clear, and preserves explicit custom title", async () => {
+    const urlA = "https://example.com/article-a";
+    const urlB = "https://example.com/article-b";
+    window.history.replaceState(
+      { __srIdx: 0 },
+      "",
+      `/capture#url=${encodeURIComponent(urlA)}&title=${encodeURIComponent("Suggested Title A")}`,
+    );
+
+    const createSpy = vi
+      .spyOn(resourcesApi, "create")
+      .mockResolvedValue({ ok: true, status: 201, data: makeResource("res-b", urlB) });
+
+    renderWithProviders(<CapturePage />, createAuthValue());
+
+    const urlInput = screen.getByLabelText(/Link URL/i) as HTMLInputElement;
+    const titleInput = screen.getByLabelText(/^Title$/i) as HTMLInputElement;
+    expect(urlInput.value).toBe(urlA);
+    expect(titleInput.value).toBe("Suggested Title A");
+
+    // Changing URL invalidates the automatic captured title from URL A.
+    fireEvent.change(urlInput, { target: { value: urlB } });
+    expect(titleInput.value).toBe("");
+    expect(screen.getByText(/Suggested title cleared because the link URL changed/i)).toBeVisible();
+
+    // Submitting sends URL B with NO stale title from URL A.
+    fireEvent.click(screen.getByRole("button", { name: /^Save link$/i }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    expect(createSpy.mock.calls[0]?.[0]).toEqual({ url: urlB });
+
+    // Save another resets all title state cleanly.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Save another link/i })).toBeVisible(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Save another link/i }));
+    expect((screen.getByLabelText(/^Title$/i) as HTMLInputElement).value).toBe("");
+
+    // Explicitly entered custom title is preserved across URL changes and can be cleared.
+    fireEvent.change(screen.getByLabelText(/Link URL/i), { target: { value: urlA } });
+    fireEvent.change(screen.getByLabelText(/^Title$/i), { target: { value: "My Custom Title" } });
+    fireEvent.change(screen.getByLabelText(/Link URL/i), { target: { value: urlB } });
+    expect((screen.getByLabelText(/^Title$/i) as HTMLInputElement).value).toBe("My Custom Title");
+
+    fireEvent.change(screen.getByLabelText(/^Title$/i), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Save link$/i }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(2));
+    expect(createSpy.mock.calls[1]?.[0]).toEqual({ url: urlB });
+  });
+
+  it("FIX-S23R2-02: preserves meaningful URL fragments when binding captured titles and keeps equivalent normalised URLs bound", async () => {
+    const fragA = "https://example.com/app#/job/1";
+    const fragB = "https://example.com/app#/job/2";
+    const equivalentA = "https://EXAMPLE.COM:443/app#/job/1";
+    window.history.replaceState(
+      { __srIdx: 0 },
+      "",
+      `/capture#url=${encodeURIComponent(fragA)}&title=${encodeURIComponent("Job One Title")}`,
+    );
+
+    const createSpy = vi
+      .spyOn(resourcesApi, "create")
+      .mockResolvedValue({ ok: true, status: 201, data: makeResource("res-frag", fragB) });
+
+    renderWithProviders(<CapturePage />, createAuthValue());
+    const urlInput = screen.getByLabelText(/Link URL/i) as HTMLInputElement;
+    const titleInput = screen.getByLabelText(/^Title$/i) as HTMLInputElement;
+    expect(titleInput.value).toBe("Job One Title");
+
+    // Equivalent normalised URL (scheme/host casing + default :443 port) keeps captured title!
+    fireEvent.change(urlInput, { target: { value: equivalentA } });
+    expect(titleInput.value).toBe("Job One Title");
+
+    // Changing only the meaningful non-empty fragment MUST clear the captured title!
+    fireEvent.change(urlInput, { target: { value: fragB } });
+    expect(titleInput.value).toBe("");
+    expect(screen.getByText(/Suggested title cleared because the link URL changed/i)).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Save link$/i }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    expect(createSpy.mock.calls[0]?.[0]).toEqual({ url: fragB });
+  });
 });

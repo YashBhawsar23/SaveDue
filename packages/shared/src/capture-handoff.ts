@@ -16,6 +16,7 @@
  * - Never mutates legitimate external resource URLs.
  */
 
+import { evaluateTitleQuality } from "./resource-title.js";
 import {
   RESOURCE_URL_MAX_BYTES,
   utf8ByteLength,
@@ -26,6 +27,7 @@ import {
 export const DEFAULT_SAVEDUE_ORIGIN = "https://savedue.online";
 export const CAPTURE_ROUTE_PATH = "/capture";
 export const CAPTURE_FRAGMENT_KEY = "url";
+export const CAPTURE_TITLE_FRAGMENT_KEY = "title";
 export const CAPTURE_INVALID_FRAGMENT = "invalid=1";
 export const CAPTURE_MAX_FRAGMENT_LENGTH = 6144;
 export const EXTENSION_DISPLAY_MAX_URL_LENGTH = 140;
@@ -102,7 +104,13 @@ export type CaptureUrlValidationResult =
 export type CaptureFragmentParseResult =
   | { kind: "empty" }
   | { kind: "invalid_marker"; error: string }
-  | { kind: "url"; url: string; normalisedUrl: string; hostname: string }
+  | {
+      kind: "url";
+      url: string;
+      normalisedUrl: string;
+      hostname: string;
+      capturedTitle?: string;
+    }
   | { kind: "rejected"; code: CaptureUrlErrorCode; error: string };
 
 const RESTRICTED_SCHEME_PREFIXES = [
@@ -310,12 +318,15 @@ export function validateCapturableUrl(
 }
 
 /**
- * Builds the first-party `/capture#url=...` handoff URL for a validated webpage
- * or hyperlink. Returns `null` if the URL or target origin fails validation.
+ * Builds the first-party `/capture#url=...` (and optional `&title=...`) handoff
+ * URL for a validated webpage or hyperlink. Only current-page captures should
+ * supply `options.title` — never pass a surrounding page's title for an
+ * unrelated hyperlink capture.
  */
 export function buildCaptureHandoffUrl(
   saveDueOrigin: string,
   rawUrl: unknown,
+  options: { title?: string | null | undefined } = {},
 ):
   | {
       ok: true;
@@ -339,13 +350,23 @@ export function buildCaptureHandoffUrl(
   }
 
   const encoded = encodeURIComponent(validation.originalUrl);
-  const fragment = `${CAPTURE_FRAGMENT_KEY}=${encoded}`;
+  let fragment = `${CAPTURE_FRAGMENT_KEY}=${encoded}`;
   if (fragment.length > CAPTURE_MAX_FRAGMENT_LENGTH) {
     return {
       ok: false,
       code: "FRAGMENT_TOO_LONG",
       error: "This link is too long to pass safely to SaveDue.",
     };
+  }
+
+  if (typeof options.title === "string") {
+    const quality = evaluateTitleQuality(options.title, { url: validation.originalUrl });
+    if (quality.usable && quality.sanitized && !quality.isGeneric) {
+      const candidateFragment = `${fragment}&${CAPTURE_TITLE_FRAGMENT_KEY}=${encodeURIComponent(quality.sanitized)}`;
+      if (candidateFragment.length <= CAPTURE_MAX_FRAGMENT_LENGTH) {
+        fragment = candidateFragment;
+      }
+    }
   }
 
   return {
@@ -396,17 +417,34 @@ export function parseCaptureFragment(
         "That page or link cannot be saved to SaveDue. Only standard http and https links are supported.",
     };
   }
-  // Reject multiple parameters, duplicate keys, or unexpected keys.
+  // Accept strictly `url=<value>` or `url=<value>&title=<value>` (no unknown/duplicate keys).
+  if (stripped.includes("#")) {
+    return {
+      kind: "rejected",
+      code: "MALFORMED_FRAGMENT",
+      error: "The capture request contained unexpected parameters and was safely ignored.",
+    };
+  }
+  const parts = stripped.split("&");
+  if (parts.length > 2) {
+    return {
+      kind: "rejected",
+      code: "MALFORMED_FRAGMENT",
+      error: "The capture request contained unexpected parameters and was safely ignored.",
+    };
+  }
+
+  const urlPart = parts[0]!;
   const prefix = `${CAPTURE_FRAGMENT_KEY}=`;
-  if (!stripped.startsWith(prefix)) {
+  if (!urlPart.startsWith(prefix)) {
     return {
       kind: "rejected",
       code: "MALFORMED_FRAGMENT",
       error: "The capture request format was invalid and was safely ignored.",
     };
   }
-  const encodedValue = stripped.slice(prefix.length);
-  if (!encodedValue || encodedValue.includes("&") || encodedValue.includes("#")) {
+  const encodedValue = urlPart.slice(prefix.length);
+  if (!encodedValue) {
     return {
       kind: "rejected",
       code: "MALFORMED_FRAGMENT",
@@ -434,11 +472,38 @@ export function parseCaptureFragment(
     };
   }
 
+  let capturedTitle: string | undefined;
+  if (parts.length === 2) {
+    const titlePart = parts[1]!;
+    const titlePrefix = `${CAPTURE_TITLE_FRAGMENT_KEY}=`;
+    if (!titlePart.startsWith(titlePrefix)) {
+      return {
+        kind: "rejected",
+        code: "MALFORMED_FRAGMENT",
+        error: "The capture request contained unexpected parameters and was safely ignored.",
+      };
+    }
+    const encodedTitle = titlePart.slice(titlePrefix.length);
+    if (encodedTitle.length > 0) {
+      try {
+        const decodedTitle = decodeURIComponent(encodedTitle);
+        const quality = evaluateTitleQuality(decodedTitle, { url: check.originalUrl });
+        if (quality.usable && quality.sanitized && !quality.isGeneric) {
+          capturedTitle = quality.sanitized;
+        }
+      } catch {
+        // Ignore malformed optional title without discarding a valid captured URL.
+        capturedTitle = undefined;
+      }
+    }
+  }
+
   return {
     kind: "url",
     url: check.originalUrl,
     normalisedUrl: check.normalisedUrl,
     hostname: check.hostname,
+    ...(capturedTitle ? { capturedTitle } : {}),
   };
 }
 

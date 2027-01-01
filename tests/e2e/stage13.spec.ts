@@ -245,7 +245,9 @@ test.describe("Stage 13 — Dashboard & integrated UX E2E + axe", () => {
     const inboxSection = page.locator("section", { hasText: "Inbox triage" });
     await inboxSection.getByRole("button", { name: "Favourite" }).click();
     await expect(
-      page.locator("section", { hasText: "Favourites" }).getByText("example.com"),
+      page
+        .locator("section", { hasText: "Favourites" })
+        .getByText("s13 e2e Guide", { exact: true }),
     ).toBeVisible();
     await inboxSection.getByRole("button", { name: "Mark reviewed" }).click();
     await expect(inboxSection.getByText("Inbox is empty")).toBeVisible();
@@ -335,5 +337,6 @@ test.describe("Stage 13 — Dashboard & integrated UX E2E + axe", () => {
     await registerVerifyAndSignIn(page, request, "Bob Dash", emailB);
     await expect(page.getByText("Welcome to SaveDue")).toBeVisible();
     await expect(page.getByText("s13-e2e-guide")).toHaveCount(0);
+    await expect(page.getByText("s13 e2e Guide")).toHaveCount(0);
   });
 });
